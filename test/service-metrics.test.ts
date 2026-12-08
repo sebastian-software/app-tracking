@@ -55,6 +55,37 @@ test("functional version statistics contain only reviewed route and response cat
   assert.equal((await throwing(request(path))).status, 200);
 });
 
+test("version statistics extract only a stable Palamedes product version", async () => {
+  const versions: (string | undefined)[] = [];
+  const handle = createHandler(
+    { now: () => NOW, fetch: async () => Response.json(metricsDocument()) },
+    (value) => versions.push(value.clientVersion),
+  );
+  const route = "/v1/versions/palamedes/github/stable";
+  for (const agent of [
+    "Palamedes/2.1.1",
+    "Palamedes/2.1.1+local",
+    "Palamedes/2.1.1 suffix",
+    "Palamedes/2.1.1, Palamedes/2.1.1",
+    "Palamedes/02.1.1",
+    "Palamedes/2.12345.1",
+  ]) {
+    assert.equal((await handle(request(route, { headers: { "User-Agent": agent } }))).status, 200);
+  }
+  await handle(request(path, { headers: { "User-Agent": "Palamedes/2.1.1" } }));
+  for (const name of ["DNT", "Sec-GPC"])
+    await handle(request(route, { headers: { "User-Agent": "Palamedes/2.1.1", [name]: "1" } }));
+  assert.deepEqual(versions, [
+    "2.1.1",
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]);
+});
+
 test("statistics do not wait for writes, bound pending work, and recover after failure", async () => {
   const work: Promise<unknown>[] = [];
   let release: () => void = () => {};

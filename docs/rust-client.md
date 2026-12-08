@@ -64,7 +64,7 @@ never execute it. This library does not replace binaries.
 ## Cadence, state, and failure behavior
 
 A fresh successful response suppresses another request for at least one hour.
-The installed version remains local and is compared using SemVer precedence:
+The client compares the running version locally using SemVer precedence:
 a stable release can supersede a prerelease of that same version, an older
 stable release cannot downgrade a newer prerelease, and build metadata alone
 never triggers a notice. The current service returns only stable releases.

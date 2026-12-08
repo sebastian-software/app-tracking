@@ -55,9 +55,11 @@ not require a separate mapping for every package manager.
 Paths are exact and case-sensitive. Encoded names, extra path segments, and
 trailing slashes are rejected. Nonempty query strings, request
 bodies, and transfer-encoded GETs are rejected. An empty `?` is equivalent to no query because Bunny normalizes it before cache lookup. Only GET is supported; there is
-no legacy `/check` route or telemetry endpoint in this slice. The installed
-version, repository URL/hash, installation identity, and invocation counts are
-never request inputs.
+no legacy `/check` route or telemetry endpoint in this slice. For optional
+[service statistics](service-statistics.md), eligible Palamedes requests may
+carry `User-Agent: Palamedes/<version>`. The response and cache policy do not
+vary by User-Agent. Repository URL/hash, installation identity, and invocation
+counts are never request inputs.
 
 ## Successful response
 

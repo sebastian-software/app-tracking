@@ -1,4 +1,5 @@
 import type { Distribution } from "./catalog.ts";
+import { isPalamedesVersion } from "./palamedes-version.ts";
 
 export type VersionStatus = 200 | 304 | 503;
 export interface VersionObservation {
@@ -6,27 +7,32 @@ export interface VersionObservation {
   distribution: string;
   channel: string;
   status: VersionStatus;
+  clientVersion?: string;
 }
 export type VersionObserver = (observation: VersionObservation) => void;
 export interface ServiceMetricsStorage {
   countVersionRequest(observation: VersionObservation, signal: AbortSignal): Promise<unknown>;
 }
 
-// Only catalog values and response categories cross this boundary. Never pass a
-// Request, URL, client address, header, or reporting identity to storage.
+// Only reviewed categories cross this boundary. Never pass a request, URL,
+// address, raw header, or reporting identity to storage.
 export function observeVersion(
   request: Request,
   entry: Distribution,
   status: VersionStatus,
   observer?: VersionObserver,
 ) {
-  if (request.headers.get("dnt") === "1" || request.headers.get("sec-gpc") === "1") return;
+  if (!observer || request.headers.get("dnt") === "1" || request.headers.get("sec-gpc") === "1")
+    return;
+  const agent = entry.tool === "palamedes" ? request.headers.get("user-agent") : null;
+  const version = agent?.startsWith("Palamedes/") ? agent.slice("Palamedes/".length) : undefined;
   try {
-    observer?.({
+    observer({
       tool: entry.tool,
       distribution: entry.distribution,
       channel: entry.channel,
       status,
+      ...(isPalamedesVersion(version) ? { clientVersion: version } : {}),
     });
   } catch {
     // Optional statistics must never change update availability.

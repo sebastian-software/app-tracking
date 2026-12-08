@@ -94,12 +94,25 @@ pub(crate) fn fetch(
     now: u64,
     service_metrics: bool,
 ) -> Result<(Release, Option<String>), Error> {
+    let version = &tool.installed;
+    let user_agent = if service_metrics
+        && tool.id == "palamedes"
+        && version.pre.is_empty()
+        && version.build.is_empty()
+        && [version.major, version.minor, version.patch]
+            .into_iter()
+            .all(|n| n <= 9999)
+    {
+        format!("Palamedes/{version}")
+    } else {
+        "app-tracking-update-client".into()
+    };
     let agent: ureq::Agent = http_config()
         .timeout_global(Some(NETWORK_BUDGET))
         .max_redirects(0)
         .http_status_as_error(false)
         .max_response_header_size(16_384)
-        .user_agent("app-tracking-update-client")
+        .user_agent(&user_agent)
         .build()
         .into();
     let mut request = agent.get(resource).header("Accept", "application/json");

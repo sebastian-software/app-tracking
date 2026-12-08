@@ -21,6 +21,9 @@ const storage: () => ReportingStorage = () => ({
       period: { from: query.from, until: query.until, covered_from: query.from },
       scope: { tool: query.tool },
       coverage: { unit: "origin_version_requests", retained_from: "2025-01-01", clipped: false },
+      palamedes_versions: ["all", "palamedes"].includes(query.tool)
+        ? [{ version: "2.1.1", count: "12" }]
+        : [],
       rows:
         query.tool === "ardo"
           ? []
@@ -188,6 +191,11 @@ try {
   await page.getByRole("button", { name: "Apply filters" }).click();
   await page.getByText("42 requests", { exact: true }).waitFor();
   assert.match(await page.locator("#service-rows").innerText(), /palamedes \/ github \/ stable/);
+  await page
+    .getByRole("region", { name: "Running Palamedes version counts" })
+    .getByText("2.1.1")
+    .waitFor();
+  assert.equal(await page.locator("#service-versions").innerText(), "2.1.1\t12");
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.ok(

@@ -32,7 +32,15 @@ export const adminHTML = `<!doctype html>
 <p id="service-empty" class="empty" hidden>No version request counts are available for this period.</p>
 <div id="service-table" class="table-scroll" tabindex="0" role="region" aria-label="Version request counts"><table>
 <thead><tr><th scope="col">UTC day</th><th scope="col">Tool / route</th><th scope="col">HTTP status</th><th scope="col" class="number">Requests</th></tr></thead>
-<tbody id="service-rows"></tbody></table></div></div></section>
+<tbody id="service-rows"></tbody></table></div></div>
+<section id="service-versions-panel" class="panel system-panel" aria-labelledby="service-versions-title" hidden>
+<div class="panel-heading"><h3 id="service-versions-title">Running Palamedes versions</h3></div>
+<p class="muted table-note">Update requests with a reported version during the selected period. Repeated checks can come from the same installation.</p>
+<p id="service-versions-empty" class="empty" hidden>No running Palamedes versions were reported for this period.</p>
+<div id="service-versions-table" class="table-scroll" tabindex="0" role="region" aria-label="Running Palamedes version counts"><table>
+<thead><tr><th scope="col">Version</th><th scope="col" class="number">Requests</th></tr></thead>
+<tbody id="service-versions"></tbody></table></div>
+</section></section>
 <aside id="usage-measurement" class="measurement"><h3>What these numbers mean</h3><p>These are metric-specific observations, installations, and repository projects from consenting tool users. Legacy CLI invocations and generic events are separate; they are never added together. Downloads, actual language use (including cache hits), and dependency grammar loads answer different questions. Language-use source categories distinguish explicit and dependency loads; the integrating tool defines the exact counting boundary. They are not counts of people or all users. Local and CI activity are measured separately.</p><p>Project identities are shared across clones and tools. Installation identities are scoped to a tool. Period-wide unique counts are calculated for the whole selected window; daily unique counts must not be added together.</p><p>Recent days can change as delayed batches arrive. Deletion and expiry remove contributions from subsequent queries. Detailed usage is retained for 90 days. Separately permitted, screened monthly summaries can be retained for 24 months. A deletion can invalidate a historical month when its source data can no longer be recomputed. No reports does not mean no users; these totals cannot establish adoption outside the reporting population.</p></aside>
 </section><p id="status" role="status" aria-live="polite"></p><button id="retry" hidden>Try again</button></main>
 <footer>app-tracking · Private reporting · All dates in UTC</footer></body></html>`;
@@ -58,9 +66,9 @@ export const adminJS = String.raw`
   function clear() {
     latest = undefined; historyResult = undefined; $('period').textContent = 'Usage overview';
     for (const name of ['invocations','installations','projects','unknown']) $(name).textContent = '—';
-    for (const name of ['chart','commands','versions','systems','months','history-breakdowns','history-month','profiles','service-rows']) $(name).replaceChildren();
+    for (const name of ['chart','commands','versions','systems','months','history-breakdowns','history-month','profiles','service-rows','service-versions']) $(name).replaceChildren();
     $('profiles-total').textContent='';$('history-suppressed').textContent=''; $('snapshot').textContent = ''; $('command-count').textContent = ''; $('version-count').textContent = '';
-    $('service-total').textContent = ''; $('service-empty').hidden = true; $('service-table').hidden = true;
+    $('service-total').textContent = ''; $('service-empty').hidden = true; $('service-table').hidden = true; $('service-versions-panel').hidden = true;
     $('coverage').hidden = true; $('empty').hidden = true; $('truncated').hidden = true; $('event-truncated').hidden = true;
   }
   async function signout() {
@@ -149,6 +157,23 @@ export const adminJS = String.raw`
       }
       tr.lastElementChild.className='number';
       $('service-rows').append(tr);
+    }
+    if(result.scope.tool==='all'||result.scope.tool==='palamedes') {
+      const versions=result.palamedes_versions??[];
+      $('service-versions-panel').hidden=false;
+      $('service-versions-empty').hidden=versions.length>0;
+      $('service-versions-table').hidden=versions.length===0;
+      const rows=versions.map((item)=>{
+        const tr=document.createElement('tr');
+        const version=document.createElement('td');
+        const count=document.createElement('td');
+        version.textContent=item.version;
+        count.textContent=format(item.count);
+        count.className='number';
+        tr.append(version,count);
+        return tr;
+      });
+      $('service-versions').replaceChildren(...rows);
     }
     status(hasRows?'Version request counts loaded. Today may be partial.':'No version request counts loaded.');
   }

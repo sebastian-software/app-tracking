@@ -2230,6 +2230,39 @@ test("installed update client applies local precedence and hourly successful-che
   }
 });
 
+test("installed Palamedes client sends its version only for eligible service statistics", async () => {
+  for (const {
+    installed: version,
+    service_metrics: serviceMetrics,
+    user_agent: expected,
+  } of updateContract.palamedes_user_agents) {
+    const s = await server((req, res) => {
+      assert.equal(req.url, "/v1/versions/palamedes/github/stable");
+      assert.equal(req.headers["user-agent"], expected);
+      assert.equal(req.headers.dnt, serviceMetrics ? undefined : "1");
+      res.setHeader("content-type", "application/json");
+      res.end(
+        JSON.stringify({
+          ...freshRelease(),
+          tool_id: "palamedes",
+          latest_version: "3.0.0",
+          release_url:
+            "https://github.com/sebastian-software/palamedes/releases/tag/palamedes-v3.0.0",
+        }),
+      );
+    });
+    try {
+      const root = await fs.mkdtemp(join(fixture, "palamedes-version-"));
+      const updates = new UpdateClient(
+        updateOptions(s.origin, root, { tool: "palamedes", version, serviceMetrics }),
+      );
+      await updates.check("enabled");
+    } finally {
+      await s.close();
+    }
+  }
+});
+
 test("shared conditional-response cases preserve opaque ETags and original checked_at", async () => {
   for (const c of updateContract.conditional) {
     let headers;

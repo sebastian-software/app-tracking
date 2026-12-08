@@ -50,8 +50,9 @@ withdrawal, then shows deletion as unverified if it was not acknowledged.
 
 A separate [service-statistics path](docs/service-statistics.md) can count
 functional version requests by day, tool, distribution/channel, and response
-category without usage consent. It stores shared counters, with no client
-identifier or device query, and honors DNT/GPC. Rust uses
+category without usage consent. Eligible Palamedes clients can also supply
+their running stable version for a daily counter. The service stores shared
+counters without a client identifier and honors DNT/GPC. Rust uses
 `UpdateClient::with_service_metrics(false)`; Node uses `serviceMetrics: false`.
 Both retain functional update checks.
 The path has its own deployment switch and private reporting API; it measures

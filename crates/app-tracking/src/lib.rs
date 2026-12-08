@@ -58,7 +58,7 @@ pub enum Mode {
     Offline,
 }
 
-/// Validated host identity. Installed versions remain local.
+/// Validated host identity and running version for the update client.
 #[derive(Debug, Clone)]
 pub struct Tool {
     id: String,
@@ -169,7 +169,8 @@ impl UpdateClient {
         })
     }
 
-    /// Allow aggregate statistics about functional version requests. False sends
+    /// Allow aggregate statistics about functional version requests, including
+    /// the stable Palamedes version. False uses a generic User-Agent and sends
     /// `DNT: 1` while preserving update checks. Map host analytics opt-out and
     /// `DO_NOT_TRACK` here; this does not authorize additional usage reporting.
     pub fn with_service_metrics(mut self, enabled: bool) -> Self {

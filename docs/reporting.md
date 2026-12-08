@@ -178,7 +178,9 @@ series through the same authenticated session. The [service contract](service-st
 owns query fields, 24-month retention, origin-only coverage, and deployment.
 Select **Version requests** in the dashboard to see the same daily counts by
 route and response status. They describe requests reaching the version service,
-with no installation, project, or local/CI attribution. An empty date range
+with no installation, project, or local/CI attribution. For Palamedes, the
+report also shows counts by running version for the selected period. These
+are version-bearing checks. An empty date range
 can reflect disabled collection or a lack of eligible requests. Client and CDN
 cache hits can bypass the service. Keep these counts separate from CLI and
 event counts.

@@ -262,7 +262,7 @@ const updates = new UpdateClient({
   origin: "https://app-tracking.example.com",
   cacheRoot: "/private/host-owned/update-cache", // Absolute; scoped to this endpoint.
   tool: "ardo",
-  version: "1.0.0", // Installed SemVer stays local.
+  version: "1.0.0", // Running SemVer for local comparison.
   distribution: "github", // Shared release feed, independent of installation method.
   channel: "stable",
   serviceMetrics: false, // DNT: 1; functional updates remain available.
@@ -281,8 +281,9 @@ try {
 
 `check` accepts `enabled`, `disabled`, or `offline`. The last two perform no
 filesystem or network work. `DO_NOT_TRACK` and `serviceMetrics: false` suppress
-service statistics, never functional checks. Reporting refusal has no effect on
-updates. Results contain `latestVersion`, `releaseUrl`, and `stale`; no remote
+service statistics and use the generic User-Agent while preserving functional
+checks. When service statistics are allowed, Palamedes uses its stable version
+in the User-Agent. Reporting refusal has no effect on updates. Results contain `latestVersion`, `releaseUrl`, and `stale`; no remote
 shell command is accepted, installed, or executed.
 
 There is one HTTP attempt per due call with the same **200 ms total network

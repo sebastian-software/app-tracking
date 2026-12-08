@@ -140,9 +140,11 @@ if let Ok(Some(update)) = client.check(Mode::Enabled) {
 
 The example origin is a placeholder. The host selects its service endpoint,
 cache directory, eligibility, and installation-specific instructions. Only tool,
-distribution, and channel are sent in the GET path, with a fixed user agent and
-an optional opaque ETag. Installed versions are compared locally using SemVer
-precedence, including prereleases; build metadata cannot trigger an update.
+distribution, and channel are sent in the GET path, with an optional opaque
+ETag. When service statistics are allowed, Palamedes sends its stable version
+in the User-Agent. Other requests use the generic client User-Agent.
+Version comparison runs locally using SemVer precedence. Build metadata
+cannot trigger an update.
 
 A due call has one request with a 200 ms total network deadline, including DNS,
 connection, TLS, headers, and body. It completes before returning. There is no

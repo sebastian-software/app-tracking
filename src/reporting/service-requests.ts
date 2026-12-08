@@ -1,4 +1,5 @@
 import { catalog } from "../catalog.ts";
+import { isPalamedesVersion } from "../palamedes-version.ts";
 import { utcDay } from "./contract.ts";
 import { record } from "../telemetry/contract.ts";
 
@@ -20,6 +21,7 @@ export interface ServiceRequestResult {
     status: number;
     count: string;
   }[];
+  palamedes_versions?: { version: string; count: string }[];
 }
 export function serviceQuery(url: URL): ServiceQuery {
   for (const key of url.searchParams.keys()) {
@@ -101,6 +103,27 @@ export function checkedServiceRequests(value: unknown, query: ServiceQuery): Ser
       count: row.count,
     };
   });
+  let versions: ServiceRequestResult["palamedes_versions"];
+  if (value.palamedes_versions !== undefined) {
+    const days = (Date.parse(query.until) - Date.parse(coveredFrom)) / 86_400_000;
+    const maxRows = query.tool === "all" || query.tool === "palamedes" ? days * 128 : 0;
+    if (!Array.isArray(value.palamedes_versions) || value.palamedes_versions.length > maxRows)
+      throw invalid();
+    const seenVersions = new Set<string>();
+    versions = value.palamedes_versions.map((row) => {
+      if (
+        !record(row) ||
+        !isPalamedesVersion(row.version) ||
+        seenVersions.has(row.version) ||
+        typeof row.count !== "string" ||
+        !/^[1-9][0-9]{0,13}$/.test(row.count) ||
+        BigInt(row.count) > BigInt(days) * 1000000000000n
+      )
+        throw invalid();
+      seenVersions.add(row.version);
+      return { version: row.version, count: row.count };
+    });
+  }
   return {
     schema_version: 1,
     period: { from: query.from, until: query.until, covered_from: value.period.covered_from },
@@ -111,5 +134,6 @@ export function checkedServiceRequests(value: unknown, query: ServiceQuery): Ser
       clipped: value.coverage.clipped,
     },
     rows,
+    ...(versions === undefined ? {} : { palamedes_versions: versions }),
   };
 }

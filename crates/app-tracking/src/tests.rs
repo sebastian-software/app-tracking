@@ -80,6 +80,45 @@ fn service_statistics_opt_out_preserves_update_delivery() {
 }
 
 #[test]
+fn palamedes_version_is_sent_only_for_eligible_service_statistics() {
+    let contract: Value =
+        serde_json::from_str(include_str!("../fixtures/update-client.json")).unwrap();
+    for case in contract["palamedes_user_agents"].as_array().unwrap() {
+        let installed = case["installed"].as_str().unwrap();
+        let enabled = case["service_metrics"].as_bool().unwrap();
+        let expected = case["user_agent"].as_str().unwrap();
+        let mut release = fixture();
+        release["tool_id"] = json!("palamedes");
+        release["distribution"] = json!("github");
+        release["latest_version"] = json!("3.0.0");
+        release["release_url"] =
+            json!("https://github.com/sebastian-software/palamedes/releases/tag/palamedes-v3.0.0");
+        let (base, request, join) = server(200, release.to_string(), "", Duration::ZERO);
+        let dir = tempfile::tempdir().unwrap();
+        let tool = Tool::new("palamedes", installed, "github", "stable").unwrap();
+        UpdateClient::new(&base, dir.path(), tool)
+            .unwrap()
+            .with_service_metrics(enabled)
+            .check_at(Mode::Enabled, now())
+            .unwrap();
+        let request = request.recv().unwrap();
+        assert!(
+            request.lines().any(
+                |line| line
+                    .split_once(": ")
+                    .is_some_and(|(name, value)| name.eq_ignore_ascii_case("user-agent")
+                        && value == expected)
+            )
+        );
+        assert_eq!(
+            request.to_ascii_lowercase().contains("dnt: 1\r\n"),
+            !enabled
+        );
+        join.join().unwrap();
+    }
+}
+
+#[test]
 fn semver_precedence_is_local_and_build_metadata_does_not_create_updates() {
     for (installed, expected) in [
         ("1.2.2", true),
