@@ -1,3 +1,4 @@
+use super::super::Store;
 use super::*;
 use crate::client::OptInDecision;
 use crate::telemetry::CONSENT_REVISION;

@@ -10,6 +10,7 @@
 pub mod cli;
 mod download;
 mod history;
+mod hosted;
 mod permission;
 mod profile;
 mod profile_v2;
@@ -22,6 +23,7 @@ pub use download::{
     Cancellation, DownloadOptions, Resource, SignedResource, VerifiedDownload, download_signed,
 };
 pub use history::{HISTORY_CONSENT_REVISION, HISTORY_NOTICE, HistoryPermissionStatus};
+pub use hosted::{CiConsent, HostedOptions, hosted_reporting_origin};
 pub use permission::{Interaction, OptInDecision, PermissionOutcome};
 pub use profile::{PROFILE_CONSENT_REVISION, PROFILE_NOTICE, ProfilePermissionStatus};
 pub use public_usage::{
@@ -32,13 +34,16 @@ pub use worker::BACKGROUND_WORKER_ARGUMENT;
 
 use crate::telemetry::Policy;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use state::{State, Store};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, TryLockError};
 
 /// Finite categorical values only; the metric definition validates every key.
 pub type Dimensions = BTreeMap<String, String>;
+
+const MAX_SESSION_COUNTS: usize = 4096;
 
 /// Per-metric policy, not a per-call override of the saved user decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +173,15 @@ pub enum Recorded {
     CapacityReached,
 }
 
+/// Result of attempting a counter once per client instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnceRecorded {
+    Counted,
+    AlreadyCounted,
+    Suppressed,
+    CapacityReached,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Status {
     pub opt_in: bool,
@@ -190,6 +204,7 @@ pub struct Client {
     version: String,
     metrics: BTreeMap<String, Metric>,
     opt_in_scope: String,
+    session_counts: Mutex<BTreeSet<[u8; 32]>>,
     policy: Policy,
     interaction: Interaction,
     system: OnceLock<SystemInfo>,
@@ -246,7 +261,6 @@ pub(super) fn random() -> Result<String, Error> {
 }
 
 pub(super) fn hash(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -344,6 +358,7 @@ impl Client {
             version: version.into(),
             metrics: catalog,
             opt_in_scope,
+            session_counts: Mutex::default(),
             policy: Policy::default(),
             interaction: Interaction::Terminal,
             system: OnceLock::new(),
@@ -356,6 +371,9 @@ impl Client {
 
     /// Process-level restrictions; settings and grants remain library-owned.
     pub fn with_policy(mut self, policy: Policy) -> Self {
+        if self.policy.ci != policy.ci {
+            self.session_counts = Mutex::default();
+        }
         if self.policy.ci {
             self.directory.pop();
         }
@@ -565,6 +583,57 @@ impl Client {
         }
         store.save()?;
         Ok(Some(store))
+    }
+
+    /// Return a registered value or the catalog's `other` bucket. Unknown metric
+    /// and dimension names or categories without that fallback return `None`.
+    pub fn category_or_other(&self, metric: &str, dimension: &str, value: &str) -> Option<&str> {
+        let categories = self.metrics.get(metric)?.dimensions.get(dimension)?;
+        categories
+            .iter()
+            .find(|candidate| candidate.as_str() == value)
+            .or_else(|| {
+                categories
+                    .iter()
+                    .find(|candidate| candidate.as_str() == "other")
+            })
+            .map(String::as_str)
+    }
+
+    /// Count a registered opt-in observation at most once per client instance.
+    ///
+    /// The metric and its complete dimension set identify the observation.
+    /// Only a persisted increment consumes it. A suppressed observation or
+    /// failed write remains eligible on a later call. A new client starts a
+    /// new session. Concurrent callers may receive `Error::Busy` and retry.
+    pub fn record_once(&self, metric: &str, values: Dimensions) -> Result<OnceRecorded, Error> {
+        let definition = self.metrics.get(metric).ok_or(Error::Configuration)?;
+        if definition.collection != Collection::OptIn || !definition.valid(&values) {
+            return Err(Error::Configuration);
+        }
+        let mut counts = self
+            .session_counts
+            .try_lock()
+            .map_err(|error| match error {
+                TryLockError::WouldBlock => Error::Busy,
+                TryLockError::Poisoned(_) => Error::State,
+            })?;
+        let key = serde_json::to_vec(&(metric, &values)).map_err(|_| Error::State)?;
+        let key: [u8; 32] = Sha256::digest(key).into();
+        if counts.contains(&key) {
+            return Ok(OnceRecorded::AlreadyCounted);
+        }
+        if counts.len() >= MAX_SESSION_COUNTS {
+            return Ok(OnceRecorded::CapacityReached);
+        }
+        Ok(match self.record(metric, || values)? {
+            Recorded::Counted => {
+                counts.insert(key);
+                OnceRecorded::Counted
+            }
+            Recorded::Suppressed => OnceRecorded::Suppressed,
+            Recorded::CapacityReached => OnceRecorded::CapacityReached,
+        })
     }
 
     /// Count locally. The closure and system collectors run only after gating.

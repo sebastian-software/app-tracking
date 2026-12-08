@@ -3,7 +3,8 @@ import type { EventCatalog } from "../../../src/telemetry/events.ts";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { Client } from "./client.ts";
-import { reportingVeto, resolvePolicy } from "./policy.ts";
+import { CI_CONSENT_REVISION, reportingVeto, resolvePolicy } from "./policy.ts";
+import { HOSTED_REPORTING_ORIGIN } from "./permissions.ts";
 import {
   fail,
   TrackingError,
@@ -110,6 +111,69 @@ export async function validateCiStateRoot(root: string, personal?: string): Prom
     if (contains(home, canonical) || contains(canonical, home)) fail("Configuration");
   }
   return canonical;
+}
+
+export interface HostedReportingOptions {
+  tool: string;
+  version: string;
+  /** Override the service origin, for example for an isolated test. */
+  origin?: string;
+  /** Absolute private state root. Local contexts can use the SDK default. */
+  stateRoot?: string;
+  /** Pause network operations while permitting authorized local recording. */
+  offline?: boolean;
+  /** Allow a terminal dialog when the host explicitly requests one. */
+  interaction?: "never" | "terminal";
+}
+
+function configuredHosted(
+  options: HostedReportingOptions,
+  stateRoot: string | undefined,
+  isolatedCiState: boolean,
+): Client {
+  if (!stateRoot || (options.offline !== undefined && typeof options.offline !== "boolean"))
+    fail("Configuration");
+  return new Client({
+    tool: options.tool,
+    version: options.version,
+    origin: options.origin ?? HOSTED_REPORTING_ORIGIN,
+    stateRoot,
+    interaction: isolatedCiState ? "never" : (options.interaction ?? "never"),
+    policy: {
+      offline: options.offline,
+      ci: isolatedCiState,
+      ciRevision: isolatedCiState ? CI_CONSENT_REVISION : undefined,
+      isolatedCiState,
+    },
+  });
+}
+
+/** Configure a passive hosted client. Ordinary CI clients cannot collect. */
+export function hostedReportingClient(options: HostedReportingOptions): Client {
+  if (!options) fail("Configuration");
+  return configuredHosted(
+    options,
+    options.stateRoot ?? defaultReportingStateRoot(options.tool),
+    false,
+  );
+}
+
+/**
+ * Configure a hosted CI client with an existing private per-job state root.
+ * The root must be disjoint from the supplied personal root and SDK default.
+ * Construction validates paths. An explicit operator grant is a separate action.
+ */
+export async function hostedCiReportingClient(
+  options: HostedReportingOptions,
+  personalStateRoot?: string,
+): Promise<Client> {
+  const policy = resolvePolicy();
+  if (!policy.ci || policy.ciRevision !== CI_CONSENT_REVISION || !options?.stateRoot)
+    fail("Configuration");
+  const defaultPersonal = defaultReportingStateRoot(options.tool);
+  const stateRoot = await validateCiStateRoot(options.stateRoot, defaultPersonal);
+  if (personalStateRoot !== undefined) await validateCiStateRoot(stateRoot, personalStateRoot);
+  return configuredHosted(options, stateRoot, true);
 }
 
 /** Optional one-command lifecycle. No implicit observation, dialog, or process hooks. */

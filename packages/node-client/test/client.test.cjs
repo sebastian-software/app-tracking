@@ -16,6 +16,7 @@ function bound(child) {
 }
 
 let fixture, installed, Client, TrackingError, UpdateClient, UpdateError, CliClient, downloadSigned;
+let hostedReportingClient, hostedCiReportingClient, HOSTED_REPORTING_ORIGIN;
 // These fixtures exercise a local, interactive-user profile independently of
 // the CI host. A separate test verifies environment restrictions explicitly.
 for (const name of [
@@ -58,13 +59,21 @@ const installedFixture = (async () => {
       env: { ...process.env, npm_config_cache: join(fixture, "npm-cache") },
     },
   );
-  ({ Client, TrackingError, UpdateClient, UpdateError, CliClient, downloadSigned } = require(
-    installed,
-  ));
+  ({
+    Client,
+    TrackingError,
+    UpdateClient,
+    UpdateError,
+    CliClient,
+    downloadSigned,
+    hostedReportingClient,
+    hostedCiReportingClient,
+    HOSTED_REPORTING_ORIGIN,
+  } = require(installed));
   const typeConsumer = join(fixture, "consumer.mts");
   await fs.writeFile(
     typeConsumer,
-    `import { Client, TrackingError, UpdateClient, CliClient, gitOrigin, policyFromEnvironment, HOSTED_REPORTING_NOTICE, downloadSigned, type SignedResource, type Update, type CliStatus, type Status, type VerifiedDownload } from '@sebastian-software/app-tracking';\nconst c = new Client({origin:'https://example.com',stateRoot:'/synthetic/private',tool:'ferriki',version:'1.2.3'});\nconst s: Promise<Status> = c.status();\nconst d: Promise<VerifiedDownload> = c.download({id:'grammar',url:'https://example.com/grammar',bytes:0,sha256:'0'.repeat(64)});\nconst signed: SignedResource = {id:'theme',issuerUrl:'https://example.com/v1/downloads',cdnOrigin:'https://cdn.example.com',path:'/asset',sha256:'0'.repeat(64)};\nconst signedArtifact: Promise<VerifiedDownload> = downloadSigned(signed, '7'.repeat(64));\nconst code: string = new TrackingError('Busy').code;\nconst updates = new UpdateClient({origin:'https://example.com',cacheRoot:'/synthetic/cache',tool:'ardo',version:'1.0.0',distribution:'github'});\nconst update: Promise<Update | undefined> = updates.check('enabled');\nconst cli = new CliClient({origin:'https://example.com',stateRoot:'/synthetic/private',tool:'ardo',version:'1.0.0',invocation:{metric:'cli.invocation',categories:{build:{command:'build'}}}});\nconst status: Promise<CliStatus> = cli.status();\nconst raw: Promise<string | null | undefined> = gitOrigin('.');\nconst policy = policyFromEnvironment({offline: true});\nconst notice: string = HOSTED_REPORTING_NOTICE;\nconst choice: Promise<'granted' | 'declined' | 'unavailable'> = cli.requestReportingOptInInSettings(notice);\n`,
+    `import { Client, TrackingError, UpdateClient, CliClient, gitOrigin, policyFromEnvironment, HOSTED_REPORTING_NOTICE, downloadSigned, type SignedResource, type Update, type CliStatus, type Status, type VerifiedDownload, hostedReportingClient, hostedCiReportingClient, type OnceRecorded } from '@sebastian-software/app-tracking';\nconst c = new Client({origin:'https://example.com',stateRoot:'/synthetic/private',tool:'ferriki',version:'1.2.3'});\nconst hosted = hostedReportingClient({tool:'ferriki',version:'1.2.3',offline:true});\nconst ci: Promise<Client> = hostedCiReportingClient({tool:'ferriki',version:'1.2.3',stateRoot:'/synthetic/job'});\nconst record: Promise<OnceRecorded> = hosted.recordOnce('resource.download', {kind:'grammar'});\nconst s: Promise<Status> = c.status();\nconst d: Promise<VerifiedDownload> = c.download({id:'grammar',url:'https://example.com/grammar',bytes:0,sha256:'0'.repeat(64)});\nconst signed: SignedResource = {id:'theme',issuerUrl:'https://example.com/v1/downloads',cdnOrigin:'https://cdn.example.com',path:'/asset',sha256:'0'.repeat(64)};\nconst signedArtifact: Promise<VerifiedDownload> = downloadSigned(signed, '7'.repeat(64));\nconst code: string = new TrackingError('Busy').code;\nconst updates = new UpdateClient({origin:'https://example.com',cacheRoot:'/synthetic/cache',tool:'ardo',version:'1.0.0',distribution:'github'});\nconst update: Promise<Update | undefined> = updates.check('enabled');\nconst cli = new CliClient({origin:'https://example.com',stateRoot:'/synthetic/private',tool:'ardo',version:'1.0.0',invocation:{metric:'cli.invocation',categories:{build:{command:'build'}}}});\nconst status: Promise<CliStatus> = cli.status();\nconst raw: Promise<string | null | undefined> = gitOrigin('.');\nconst policy = policyFromEnvironment({offline: true});\nconst notice: string = HOSTED_REPORTING_NOTICE;\nconst choice: Promise<'granted' | 'declined' | 'unavailable'> = cli.requestReportingOptInInSettings(notice);\n`,
   );
   const root = resolve(__dirname, "../../..");
   execFileSync(
@@ -2844,4 +2853,83 @@ test("CLI offline mode vetoes update traffic; policy opt-outs send DNT without d
     else process.env.DO_NOT_TRACK = previous;
     await s.close();
   }
+});
+
+test("hosted client is passive and a separate CI grant is explicit", async () => {
+  const stateRoot = join(fixture, "hosted-session");
+  const tool = { tool: "ferriki", version: "1.0.0", stateRoot, offline: true };
+  const hosted = hostedReportingClient(tool);
+  assert.match(HOSTED_REPORTING_ORIGIN, /^https:\/\//);
+  assert.equal(await hosted.requestHostedOptInInSettings("fixture"), "unavailable");
+  assert.equal((await hosted.status()).decision, "undecided");
+  assert.equal(await hosted.flushInBackground(), false);
+  await assert.rejects(fs.stat(stateRoot), { code: "ENOENT" });
+
+  const previous = { ci: process.env.CI, revision: process.env.APP_TRACKING_CI };
+  process.env.CI = "1";
+  process.env.APP_TRACKING_CI = "telemetry-v1";
+  try {
+    await fs.mkdir(stateRoot, { mode: 0o700 });
+    const options = { ...tool, origin: "http://127.0.0.1:1" };
+    await assert.rejects(hostedCiReportingClient(options, stateRoot), { code: "Configuration" });
+    const ordinary = hostedReportingClient(options);
+    await assert.rejects(ordinary.enableCiReporting({ consent: "informed" }), {
+      code: "Configuration",
+    });
+    const session = await hostedCiReportingClient(options);
+    assert.equal(await session.recordOnce("resource.download", { kind: "grammar" }), "suppressed");
+    assert.deepEqual(await fs.readdir(stateRoot), []);
+    await session.enableCiReporting({ consent: "informed" });
+    assert.equal(await session.recordOnce("resource.download", { kind: "grammar" }), "counted");
+    assert.equal((await ordinary.status()).collectOptIn, false);
+    assert.equal(await session.flushInBackground(), false);
+  } finally {
+    if (previous.ci === undefined) delete process.env.CI;
+    else process.env.CI = previous.ci;
+    if (previous.revision === undefined) delete process.env.APP_TRACKING_CI;
+    else process.env.APP_TRACKING_CI = previous.revision;
+  }
+});
+
+test("session counts stay eligible after suppression and only consume one successful write", async () => {
+  const options = {
+    tool: "ferriki",
+    version: "1.0.0",
+    origin: "http://127.0.0.1:1",
+    stateRoot: join(fixture, "observation-session"),
+    offline: true,
+  };
+  const session = hostedReportingClient(options);
+  const settings = hostedReportingClient(options);
+  const explicit = { language: "rust", source: "explicit" };
+  assert.equal(await session.recordOnce("language.use", explicit), "suppressed");
+  await assert.rejects(fs.stat(options.stateRoot), { code: "ENOENT" });
+  await settings.setOptIn(true);
+  assert.deepEqual(
+    await Promise.all([
+      session.recordOnce("language.use", explicit),
+      session.recordOnce("language.use", { source: "explicit", language: "rust" }),
+    ]),
+    ["counted", "alreadyCounted"],
+  );
+  assert.equal(await session.requestOptInInSettings("fixture"), "granted");
+  assert.equal(await session.recordOnce("language.use", explicit), "alreadyCounted");
+  assert.equal(
+    await session.recordOnce("language.use", { language: "rust", source: "dependency" }),
+    "counted",
+  );
+  await assert.rejects(session.recordOnce("language.use", { source: "invalid" }), {
+    code: "Configuration",
+  });
+  assert.equal(session.categoryOrOther("language.use", "language", "rust"), "rust");
+  assert.equal(session.categoryOrOther("language.use", "language", "fixture"), "other");
+  assert.equal(session.categoryOrOther("language.use", "source", "fixture"), undefined);
+  assert.equal(session.categoryOrOther("invalid", "language", "rust"), undefined);
+  assert.equal(
+    await hostedReportingClient(options).recordOnce("language.use", explicit),
+    "counted",
+  );
+  const { open } = await session.preview();
+  assert.equal(open.length, 2);
+  assert.equal(open.find(({ dimensions }) => dimensions.source === "explicit").count, 2);
 });

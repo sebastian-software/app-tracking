@@ -18,6 +18,78 @@ reuse the reporting `client` below. They are separate host-controlled actions,
 not a startup script to execute in sequence. All origins and paths are synthetic;
 the host supplies its endpoint and private absolute paths for the current OS.
 
+## Use hosted reporting from a library
+
+Keep one hosted client for the lifetime of a reporting session. It resolves
+the existing hosted origin, default state location, and environment policy.
+When migrating an existing host, pass its current state root to preserve its
+saved choices. Constructing it does not ask for consent, create state, or schedule a worker.
+Use explicit settings actions for the permission request, preview, withdrawal,
+disabling, and deletion. The paired examples below record a successful
+highlight after the host has resolved a standard language.
+
+**Rust**
+
+```rust
+use app_tracking::client::{Client, HostedOptions, Interaction};
+
+let mut options = HostedOptions::default();
+options.interaction = Interaction::Terminal; // An explicit terminal settings action can ask.
+let reporting = Client::hosted("ferriki", "1.0.0", options)?;
+
+// Call only from the host's reporting settings.
+reporting.request_hosted_opt_in_in_settings("Help prioritize Ferriki languages.")?;
+
+// Call after successful highlighting with a resolved standard language.
+if let Some(language) = reporting.category_or_other("language.use", "language", "rust") {
+    let _ = reporting.record_once("language.use", [
+        ("language".into(), language.into()),
+        ("source".into(), "explicit".into()),
+    ].into());
+}
+```
+
+**Node.js**
+
+```ts
+import { hostedReportingClient } from "@sebastian-software/app-tracking";
+
+const reporting = hostedReportingClient({
+  tool: "ferriki",
+  version: "1.0.0",
+  interaction: "terminal", // An explicit terminal settings action can ask.
+});
+
+// Call only from the host's reporting settings.
+await reporting.requestHostedOptInInSettings("Help prioritize Ferriki languages.");
+
+// Call after successful highlighting with a resolved standard language.
+const language = reporting.categoryOrOther("language.use", "language", "rust");
+if (language) {
+  void reporting.recordOnce("language.use", { language, source: "explicit" }).catch(() => {});
+}
+```
+
+The observation key is the metric and its complete dimension set. Successful
+persistence consumes that key until the host creates a new client. Reading
+or reaffirming consent leaves this count intact. Suppression and failed
+persistence leave the key eligible for a later observation, including after
+consent is granted by a separate settings process. The in-memory key set
+holds up to 4,096 observations per client. In Rust, a concurrent call may
+return `Error::Busy`. Node coalesces pending calls for the same key.
+Use ordinary `record` for repeated observations such as completed transfers.
+
+A hosted CI client uses `Client::hosted_for_ci` or
+`hostedCiReportingClient` with an existing absolute, private per-job state
+root. Supply the actual personal root when migrating a host with a custom
+location. The SDK checks it and the SDK default for overlap. The job still
+needs the current `APP_TRACKING_CI` revision and explicit operator approval
+via `enable_ci_reporting(CiConsent::Informed)` or
+`enableCiReporting({ consent: "informed" })`. Call
+`flush_in_background` or `flushInBackground` at a host lifecycle boundary.
+Rust uses the same [early worker dispatch](#configure-a-passive-reporting-client)
+as a manually configured client. Node uses the SDK's worker entry point.
+
 ## Configure a passive reporting client
 
 Both examples select the same registered tool/version and ordinary reporting

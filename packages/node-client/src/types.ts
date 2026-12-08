@@ -1,6 +1,7 @@
 export type Decision = "undecided" | "granted" | "declined";
 export type PermissionOutcome = "granted" | "declined" | "unavailable";
 export type Recorded = "counted" | "suppressed" | "capacityReached";
+export type OnceRecorded = Recorded | "alreadyCounted";
 export type Dimensions = Readonly<Record<string, string>>;
 export interface ProjectContext {
   /** undefined means unavailable; null means confirmed absent. */

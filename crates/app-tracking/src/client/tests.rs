@@ -679,3 +679,87 @@ fn signed_download_authorization_rejects_redirect_and_offline_without_transfer()
         Err(Error::Configuration)
     ));
 }
+
+#[test]
+fn session_observations_only_deduplicate_successful_persistence() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("private");
+    let make = || {
+        Client::registered("http://127.0.0.1:1", &root, "ferriki", "1.0.0")
+            .unwrap()
+            .with_interaction(Interaction::Never)
+    };
+    let session = make();
+    let settings = make();
+    let usage = |source: &str| {
+        Dimensions::from([
+            ("language".into(), "rust".into()),
+            ("source".into(), source.into()),
+        ])
+    };
+    assert_eq!(
+        session
+            .record_once("language.use", usage("explicit"))
+            .unwrap(),
+        OnceRecorded::Suppressed
+    );
+    assert!(!root.exists());
+    settings.set_opt_in(true).unwrap();
+    assert_eq!(
+        session
+            .record_once("language.use", usage("explicit"))
+            .unwrap(),
+        OnceRecorded::Counted
+    );
+    assert_eq!(
+        session.request_opt_in_in_settings("fixture").unwrap(),
+        PermissionOutcome::Granted
+    );
+    assert_eq!(
+        session
+            .record_once("language.use", usage("explicit"))
+            .unwrap(),
+        OnceRecorded::AlreadyCounted
+    );
+    assert_eq!(
+        session
+            .record_once("language.use", usage("dependency"))
+            .unwrap(),
+        OnceRecorded::Counted
+    );
+    assert!(matches!(
+        session.record_once("language.use", usage("invalid")),
+        Err(Error::Configuration)
+    ));
+    assert_eq!(
+        session.category_or_other("language.use", "language", "rust"),
+        Some("rust")
+    );
+    assert_eq!(
+        session.category_or_other("language.use", "language", "fixture"),
+        Some("other")
+    );
+    assert_eq!(
+        session.category_or_other("language.use", "source", "fixture"),
+        None
+    );
+    assert_eq!(
+        session.category_or_other("invalid", "language", "rust"),
+        None
+    );
+    assert_eq!(
+        make()
+            .record_once("language.use", usage("explicit"))
+            .unwrap(),
+        OnceRecorded::Counted
+    );
+    let preview: serde_json::Value = serde_json::from_str(&session.preview().unwrap()).unwrap();
+    assert_eq!(preview["open"].as_array().unwrap().len(), 2);
+    assert!(
+        preview["open"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["dimensions"]["source"] == "explicit" && row["count"] == 2)
+    );
+}

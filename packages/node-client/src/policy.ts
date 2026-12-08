@@ -1,5 +1,7 @@
 import { fail, type ClientOptions } from "./types.ts";
 
+export const CI_CONSENT_REVISION = "telemetry-v1";
+
 const truthy = (value: string | undefined) =>
   value !== undefined && value !== "" && value !== "0" && value !== "false";
 
@@ -25,6 +27,6 @@ export function reportingVeto(policy: NonNullable<ClientOptions["policy"]>): boo
     policy.doNotTrack ||
     policy.hostDisabled ||
     (policy.telemetry !== undefined && policy.telemetry !== "on") ||
-    (policy.ci && (!policy.isolatedCiState || policy.ciRevision !== "telemetry-v1"))
+    (policy.ci && (!policy.isolatedCiState || policy.ciRevision !== CI_CONSENT_REVISION))
   );
 }
