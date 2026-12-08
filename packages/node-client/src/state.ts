@@ -132,22 +132,29 @@ export async function lock(path: string): Promise<Lease> {
   }
 }
 
+async function readPrivateJson(path: string, limit: number): Promise<unknown> {
+  let file;
+  try {
+    const meta = await lstat(path);
+    if (!meta.isFile() || meta.isSymbolicLink() || meta.size > limit) fail("State");
+    privateMode(meta.mode);
+    file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const actual = await file.stat();
+    if (meta.ino !== actual.ino || meta.dev !== actual.dev || actual.size > limit) fail("State");
+    return JSON.parse(await file.readFile("utf8"));
+  } finally {
+    await file?.close();
+  }
+}
+
 export async function load(
   path: string,
   scope: string,
   tool: string,
   metricScope: string,
 ): Promise<State> {
-  let file;
   try {
-    const meta = await lstat(path);
-    if (!meta.isFile() || meta.isSymbolicLink() || meta.size > MAX_STATE) fail("State");
-    privateMode(meta.mode);
-    file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    const actual = await file.stat();
-    if (meta.ino !== actual.ino || meta.dev !== actual.dev || actual.size > MAX_STATE)
-      fail("State");
-    const value: unknown = JSON.parse(await file.readFile("utf8"));
+    const value = await readPrivateJson(path, MAX_STATE);
     if (
       !record(value) ||
       (value.schemaVersion !== 1 && value.schemaVersion !== 2) ||
@@ -286,14 +293,50 @@ export async function load(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty(scope);
     return fail("State");
-  } finally {
-    await file?.close();
   }
+}
+
+interface PermissionReminder {
+  at: number;
+  step: number;
+}
+
+export async function loadPermissionReminder(
+  directory: string,
+): Promise<PermissionReminder | undefined> {
+  try {
+    const value = await readPrivateJson(join(directory, "permission-reminder.json"), 256);
+    if (
+      !record(value) ||
+      Object.keys(value).sort().join() !== "at,step" ||
+      !Number.isSafeInteger(value.at) ||
+      !Number.isSafeInteger(value.step) ||
+      Number(value.at) < 0 ||
+      Number(value.at) >= 253_402_300_800_000 ||
+      Number(value.step) < 0
+    )
+      fail("State");
+    return { at: Number(value.at), step: Number(value.step) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    return fail("State");
+  }
+}
+
+export async function savePermissionReminder(
+  directory: string,
+  reminder: PermissionReminder,
+): Promise<void> {
+  await writePrivateJson(join(directory, "permission-reminder.json"), reminder);
 }
 
 export async function save(path: string, state: State): Promise<void> {
   if (state.profile || state.history || state.publicUsage) state.schemaVersion = 2;
-  const body = JSON.stringify(state);
+  await writePrivateJson(path, state);
+}
+
+async function writePrivateJson(path: string, value: object): Promise<void> {
+  const body = JSON.stringify(value);
   if (Buffer.byteLength(body) > MAX_STATE) fail("State");
   const temporary = `${path}.${random()}.tmp`;
   let file;

@@ -1164,41 +1164,55 @@ test("installed reminder claims before input, defers privately, and observes coo
     assert.equal(code, 0, prompt);
     return { output, prompt };
   }
-  const at = 1_000_000_000_000,
-    interval = 14 * 86_400_000;
-  assert.equal((await run(at, "\n")).output, "unavailable");
-  const files = await fs.readdir(
-    join(
-      stateRoot,
-      createHash("sha256").update("http://127.0.0.1:1").digest("hex"),
-      "ferriki",
-      "node-events-v1",
-    ),
+  let at = 1_000_000_000_000;
+  const day = 86_400_000;
+  const delays = JSON.parse(
+    await fs.readFile(resolve(__dirname, "../../../contracts/reminder-schedule.fixture.json")),
   );
-  const stateFile = files.find((name) => name.endsWith(".json"));
-  assert.ok(stateFile);
-  const stored = JSON.parse(
-    await fs.readFile(
-      join(
-        stateRoot,
-        createHash("sha256").update("http://127.0.0.1:1").digest("hex"),
-        "ferriki",
-        "node-events-v1",
-        stateFile,
+  const directory = join(
+    stateRoot,
+    createHash("sha256").update("http://127.0.0.1:1").digest("hex"),
+    "ferriki",
+    "node-events-v1",
+  );
+  const stateFile = join(directory, "state.json");
+  const reminderFile = join(directory, "permission-reminder.json");
+  for (const days of delays) {
+    const offered = await run(at, "\n");
+    assert.equal(offered.output, "unavailable");
+    assert.ok(
+      offered.prompt.includes(
+        `Ask again in ${days} ${days === 1 ? "day" : "days"} (default: later)`,
       ),
-    ),
-  );
-  assert.equal(stored.identity, null);
-  assert.deepEqual(stored.open, {});
-  assert.deepEqual(stored.batches, []);
-  assert.equal(stored.job, null);
-  for (const time of [at - 1, at, at + interval - 1]) {
-    const result = await run(time, null);
-    assert.equal(result.output, "unavailable");
-    assert.equal(result.prompt, "");
+    );
+    const saved = JSON.parse(await fs.readFile(stateFile));
+    assert.equal(saved.identity, null);
+    assert.deepEqual(saved.open, {});
+    assert.deepEqual(saved.batches, []);
+    assert.equal(saved.job, null);
+    for (const time of [at - 1, at, at + days * day - 1]) {
+      assert.deepEqual(await run(time, null), { output: "unavailable", prompt: "" });
+    }
+    at += days * day;
   }
-  assert.equal((await run(at + interval, "yes\n")).output, "granted");
-  assert.equal((await run(at + 2 * interval, null)).output, "granted");
+
+  // A legacy reminder has only a timestamp and still waits its promised 14 days.
+  await fs.unlink(reminderFile);
+  const legacyDue = at + 13 * day;
+  assert.deepEqual(await run(legacyDue - 1, null), { output: "unavailable", prompt: "" });
+  assert.match((await run(legacyDue, "later\n")).prompt, /Ask again in 30 days/);
+
+  // The new claim is safe even if writing the legacy timestamp was interrupted.
+  const interruptedAt = legacyDue + 30 * day;
+  await fs.writeFile(reminderFile, JSON.stringify({ at: interruptedAt, step: 5 }));
+  assert.deepEqual(await run(interruptedAt + 89 * day, null), {
+    output: "unavailable",
+    prompt: "",
+  });
+  const granted = await run(interruptedAt + 90 * day, "yes\n");
+  assert.match(granted.prompt, /Ask again in 1 day \(default/);
+  assert.equal(granted.output, "granted");
+  assert.deepEqual(await run(interruptedAt + 91 * day, null), { output: "granted", prompt: "" });
 });
 
 test("reminder interruption, concurrent claim, and refusal during the prompt remain safe", async () => {
@@ -1336,10 +1350,7 @@ test(
         "ferriki",
         "node-events-v1",
       );
-      const crashFile = join(
-        crashDir,
-        (await fs.readdir(crashDir)).find((x) => x.endsWith(".json")),
-      );
+      const crashFile = join(crashDir, "state.json");
       assert.equal(JSON.parse(await fs.readFile(crashFile)).identity, null);
       assert.deepEqual(await crashed.preview(), { open: [], batches: [] });
       assert.equal(
@@ -1448,10 +1459,7 @@ test("reminder timestamp rejects values beyond the supported clock range", async
     "ferriki",
     "node-events-v1",
   );
-  const file = join(
-    dir,
-    (await fs.readdir(dir)).find((x) => x.endsWith(".json")),
-  );
+  const file = join(dir, "state.json");
   const state = JSON.parse(await fs.readFile(file));
   state.lastPermissionPromptAt = 253_402_300_800_000;
   await fs.writeFile(file, JSON.stringify(state));

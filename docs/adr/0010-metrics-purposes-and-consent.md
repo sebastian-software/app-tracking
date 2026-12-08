@@ -244,7 +244,8 @@ changes. Ordinary operations neither prompt nor repeat a mode argument or
 maintain their own preference file.
 
 `request_opt_in_reminder(message)` can revisit an open or deliberately deferred
-choice after 14 days, using a friendly satisfaction-oriented introduction and
+choice with progressively longer delays of 1, 3, 7, 14, 30, and 90 days before
+repeating the sequence. It uses a satisfaction-oriented introduction and
 explicit allow/later/never choices. It preserves refusals and withdrawals and
 saves only local prompt timing before display. This timing preference is not a
 usage observation or consent grant. The separate permission scopes are never

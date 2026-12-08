@@ -30,10 +30,12 @@ import {
   empty,
   lock,
   load,
+  loadPermissionReminder,
   now,
   prune,
   random,
   save,
+  savePermissionReminder,
   statePath,
   type Job,
   type Lease,
@@ -74,6 +76,9 @@ const bool = (value: unknown) => {
   if (typeof value !== "boolean") fail("Configuration");
   return value;
 };
+
+const REMINDER_DELAYS = [1, 3, 7, 14, 30, 90] as const;
+const LEGACY_REMINDER_STEP = 3;
 
 export class Client {
   #options: ClientOptions;
@@ -343,7 +348,7 @@ export class Client {
 
 ${HOSTED_REPORTING_NOTICE}`);
   }
-  /** Offer yes, later (default), or never, at most once every 14 days. */
+  /** Offer yes, later, or never. Deferrals wait 1, 3, 7, 14, 30, and 90 days, then repeat. */
   async requestOptInReminder(reason: string): Promise<PermissionOutcome> {
     return this.#requestOptIn(reason, "reminder");
   }
@@ -380,30 +385,51 @@ ${HOSTED_REPORTING_NOTICE}`);
       !process.stderr.isTTY
     )
       return "unavailable";
+    let reminderDays: number | undefined;
     if (reminder) {
       const claimed = await this.#queue(() =>
         this.#state(
           true,
-          (state) => {
+          async (state) => {
             const answer = this.#permission(state);
             if (answer) return { answer, generation: state!.generation };
             const at = now();
             const last = state!.lastPermissionPromptAt;
-            if (last !== undefined && (at < last || at - last < 14 * DAY))
-              return { answer: "unavailable" as PermissionOutcome, generation: state!.generation };
+            const savedReminder = await loadPermissionReminder(this.#directory);
+            const previous =
+              savedReminder && (last === undefined || savedReminder.at >= last)
+                ? savedReminder
+                : last === undefined
+                  ? undefined
+                  : { at: last, step: LEGACY_REMINDER_STEP };
+            let step = 0;
+            if (previous) {
+              const delay = REMINDER_DELAYS[previous.step];
+              if (delay === undefined) fail("State");
+              if (at - previous.at < delay * DAY)
+                return { answer: "unavailable" as const, generation: state!.generation };
+              step = (previous.step + 1) % REMINDER_DELAYS.length;
+            }
+            // Keep the new claim usable if saving the legacy timestamp fails.
+            await savePermissionReminder(this.#directory, { at, step });
             state!.lastPermissionPromptAt = at;
-            return { answer: undefined, generation: state!.generation };
+            return {
+              answer: undefined,
+              generation: state!.generation,
+              days: REMINDER_DELAYS[step],
+            };
           },
           true,
         ),
       );
       if (claimed.answer) return claimed.answer;
       saved = claimed;
+      reminderDays = claimed.days;
     }
     const metrics = Object.entries(definitions[this.#options.tool])
       .map(([id, definition]) => `  ${id} (${Object.keys(definition.dimensions).join(", ")})`)
       .join("\n");
-    const prompt = `${reminder ? `\nIs ${this.#options.tool} working well for you?\nYou can help shape its next improvements by sharing optional usage statistics.\n` : ""}\nOptional usage reporting for ${this.#options.tool}\n\n${reason.trim()}\n\nData: usage counts, tool version, and a random reporting ID for this tool/profile.\n${metrics}\nAlso: bounded OS/version, executable architecture, and CPU family.\nWhen supplied: SHA-256 of the normalized repository URL, which can be guessed from a known URL.\nYour answer is saved for this tool/profile and can be changed in settings.\n\n${reminder ? "Your choice does not affect how you use the tool. You can change it in settings.\n\nWould you like to share optional usage statistics?\n  yes    Allow optional usage reporting\n  later  Ask again in 14 days (default: later)\n  never  Do not ask again\n\nYour choice [later]:" : "Allow optional usage reporting? [y/N]"} `;
+    const prompt = `${reminder ? `\nIs ${this.#options.tool} working well for you?\nYou can help shape its next improvements by sharing optional usage statistics.\n` : ""}\nOptional usage reporting for ${this.#options.tool}\n\n${reason.trim()}\n\nData: usage counts, tool version, and a random reporting ID for this tool/profile.\n${metrics}\nAlso: bounded OS/version, executable architecture, and CPU family.\nWhen supplied: SHA-256 of the normalized repository URL, which can be guessed from a known URL.\nYour answer is saved for this tool/profile and can be changed in settings.\n\n${reminderDays !== undefined ? `Your choice does not affect how you use the tool. You can change it in settings.\n\nWould you like to share optional usage statistics?\n  yes    Allow optional usage reporting\n  later  Ask again in ${reminderDays} ${reminderDays === 1 ? "day" : "days"} (default: later)\n  never  Do not ask again\n\nYour choice [later]:` : "Allow optional usage reporting? [y/N]"} `;
     const answer =
       reminder || reconsider
         ? await new Promise<boolean | undefined>((resolve, reject) => {

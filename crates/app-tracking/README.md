@@ -39,8 +39,8 @@ No dialog opens in CI or without terminal stdin/stderr. Use
 `download` never open dialogs. EOF leaves the choice undecided.
 
 `request_opt_in_reminder(message)` adds a friendly "Is the tool working well for
-you?" introduction and three explicit choices: allow, ask again in 14 days
-(the default), or never ask again. An existing grant or explicit refusal is
+you?" introduction and offers allow, ask again later, or never. Later is the
+default and follows delays of 1, 3, 7, 14, 30, and 90 days before repeating. An existing grant or explicit refusal is
 reused permanently; settings disable, withdrawal, and deletion suppress these
 reminders. A due reminder appears only on a later eligible host call, never
 through a timer or a background worker. The helper persists minimal local

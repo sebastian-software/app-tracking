@@ -247,8 +247,9 @@ const permission = await client.requestOptInReminder(
 );
 ```
 
-Both offer allow, later (default; ask on an eligible invocation after 14 days),
-or never. Later grants nothing; never and withdrawal suppress future reminders.
+Both offer allow, later (the default), or never. Later defers the question by
+1, 3, 7, 14, 30, and then 90 elapsed days before the sequence repeats. Each
+delay starts at the last prompt. Never and withdrawal suppress future reminders.
 The one-time yes/no alternatives are `request_opt_in` and `requestOptIn`.
 Neither ordinary recording nor downloading opens a dialog automatically.
 
