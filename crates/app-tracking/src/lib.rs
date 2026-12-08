@@ -170,8 +170,8 @@ impl UpdateClient {
     }
 
     /// Allow aggregate statistics about functional version requests, including
-    /// the stable Palamedes version and operating system. False uses a generic
-    /// User-Agent and sends
+    /// Palamedes version, OS, CI flag, and launcher Node.js major when available.
+    /// False uses a generic User-Agent and sends
     /// `DNT: 1` while preserving update checks. Map host analytics opt-out and
     /// `DO_NOT_TRACK` here; this does not authorize additional usage reporting.
     pub fn with_service_metrics(mut self, enabled: bool) -> Self {

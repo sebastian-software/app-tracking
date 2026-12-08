@@ -142,8 +142,8 @@ The example origin is a placeholder. The host selects its service endpoint,
 cache directory, eligibility, and installation-specific instructions. Only tool,
 distribution, and channel are sent in the GET path, with an optional opaque
 ETag. When service statistics are allowed, Palamedes sends its stable version
-and a bounded operating system version in the User-Agent. Other requests use
-the generic client User-Agent.
+and bounded OS, CI, and npm launcher Node.js major values in the User-Agent.
+Other requests use the generic client User-Agent.
 Version comparison runs locally using SemVer precedence. Build metadata
 cannot trigger an update.
 

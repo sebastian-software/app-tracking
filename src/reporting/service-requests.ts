@@ -1,5 +1,9 @@
 import { catalog } from "../catalog.ts";
-import { isPalamedesPlatform, isPalamedesVersion } from "../palamedes-version.ts";
+import {
+  isPalamedesContext,
+  isPalamedesPlatform,
+  isPalamedesVersion,
+} from "../palamedes-version.ts";
 import { utcDay } from "./contract.ts";
 import { record } from "../telemetry/contract.ts";
 
@@ -23,6 +27,7 @@ export interface ServiceRequestResult {
   }[];
   palamedes_versions?: { version: string; count: string }[];
   palamedes_platforms?: { platform: string; count: string }[];
+  palamedes_context?: { context: string; count: string }[];
 }
 export function serviceQuery(url: URL): ServiceQuery {
   for (const key of url.searchParams.keys()) {
@@ -109,11 +114,13 @@ export function checkedServiceRequests(value: unknown, query: ServiceQuery): Ser
   const maxCount = BigInt(days) * 1000000000000n;
   const breakdown = (
     input: unknown,
-    key: "version" | "platform",
+    key: "version" | "platform" | "context",
     valid: (value: unknown) => value is string,
   ) => {
     if (input === undefined) return;
-    if (!Array.isArray(input) || input.length > maxRows) throw invalid();
+    // The context labels have a finite domain independent of the number of days.
+    const rowLimit = key === "context" && maxRows > 0 ? 1001 : maxRows;
+    if (!Array.isArray(input) || input.length > rowLimit) throw invalid();
     const seen = new Set<string>();
     return input.map((row) => {
       if (!record(row)) throw invalid();
@@ -136,6 +143,9 @@ export function checkedServiceRequests(value: unknown, query: ServiceQuery): Ser
   const platforms = breakdown(value.palamedes_platforms, "platform", isPalamedesPlatform)?.map(
     ({ label, count }) => ({ platform: label, count }),
   );
+  const context = breakdown(value.palamedes_context, "context", isPalamedesContext)?.map(
+    ({ label, count }) => ({ context: label, count }),
+  );
   return {
     schema_version: 1,
     period: { from: query.from, until: query.until, covered_from: value.period.covered_from },
@@ -148,5 +158,6 @@ export function checkedServiceRequests(value: unknown, query: ServiceQuery): Ser
     rows,
     ...(versions === undefined ? {} : { palamedes_versions: versions }),
     ...(platforms === undefined ? {} : { palamedes_platforms: platforms }),
+    ...(context === undefined ? {} : { palamedes_context: context }),
   };
 }

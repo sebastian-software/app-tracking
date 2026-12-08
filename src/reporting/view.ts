@@ -48,6 +48,14 @@ export const adminHTML = `<!doctype html>
 <div id="service-platforms-table" class="table-scroll" tabindex="0" role="region" aria-label="Palamedes operating system counts"><table>
 <thead><tr><th scope="col">Operating system / version</th><th scope="col" class="number">Requests</th></tr></thead>
 <tbody id="service-platforms"></tbody></table></div>
+</section>
+<section id="service-context-panel" class="panel system-panel" aria-labelledby="service-context-title" hidden>
+<div class="panel-heading"><h3 id="service-context-title">Palamedes CI and Node.js</h3></div>
+<p class="muted table-note">CI checks count only when update checks are enabled in CI. Node.js versions count when a Node.js process participates in the check.</p>
+<p id="service-context-empty" class="empty" hidden>No CI or Node.js context was reported for this period.</p>
+<div id="service-context-table" class="table-scroll" tabindex="0" role="region" aria-label="Palamedes CI and Node.js request counts"><table>
+<thead><tr><th scope="col">Context</th><th scope="col" class="number">Requests</th></tr></thead>
+<tbody id="service-context"></tbody></table></div>
 </section></section>
 <aside id="usage-measurement" class="measurement"><h3>What these numbers mean</h3><p>These are metric-specific observations, installations, and repository projects from consenting tool users. Legacy CLI invocations and generic events are separate; they are never added together. Downloads, actual language use (including cache hits), and dependency grammar loads answer different questions. Language-use source categories distinguish explicit and dependency loads; the integrating tool defines the exact counting boundary. They are not counts of people or all users. Local and CI activity are measured separately.</p><p>Project identities are shared across clones and tools. Installation identities are scoped to a tool. Period-wide unique counts are calculated for the whole selected window; daily unique counts must not be added together.</p><p>Recent days can change as delayed batches arrive. Deletion and expiry remove contributions from subsequent queries. Detailed usage is retained for 90 days. Separately permitted, screened monthly summaries can be retained for 24 months. A deletion can invalidate a historical month when its source data can no longer be recomputed. No reports does not mean no users; these totals cannot establish adoption outside the reporting population.</p></aside>
 </section><p id="status" role="status" aria-live="polite"></p><button id="retry" hidden>Try again</button></main>
@@ -74,9 +82,9 @@ export const adminJS = String.raw`
   function clear() {
     latest = undefined; historyResult = undefined; $('period').textContent = 'Usage overview';
     for (const name of ['invocations','installations','projects','unknown']) $(name).textContent = '—';
-    for (const name of ['chart','commands','versions','systems','months','history-breakdowns','history-month','profiles','service-rows','service-versions','service-platforms']) $(name).replaceChildren();
+    for (const name of ['chart','commands','versions','systems','months','history-breakdowns','history-month','profiles','service-rows','service-versions','service-platforms','service-context']) $(name).replaceChildren();
     $('profiles-total').textContent='';$('history-suppressed').textContent=''; $('snapshot').textContent = ''; $('command-count').textContent = ''; $('version-count').textContent = '';
-    $('service-total').textContent = ''; $('service-empty').hidden = true; $('service-table').hidden = true; $('service-versions-panel').hidden = true; $('service-platforms-panel').hidden = true;
+    $('service-total').textContent = ''; $('service-empty').hidden = true; $('service-table').hidden = true; $('service-versions-panel').hidden = true; $('service-platforms-panel').hidden = true; $('service-context-panel').hidden = true;
     $('coverage').hidden = true; $('empty').hidden = true; $('truncated').hidden = true; $('event-truncated').hidden = true;
   }
   async function signout() {
@@ -195,6 +203,10 @@ export const adminJS = String.raw`
     if(result.scope.tool==='all'||result.scope.tool==='palamedes') {
       serviceBreakdown('versions',(result.palamedes_versions??[]).map(item=>[item.version,item.count]));
       serviceBreakdown('platforms',(result.palamedes_platforms??[]).map(item=>[platformLabel(item.platform),item.count]));
+      const contextLabels={'ci/yes':'CI detected','ci/no':'CI not detected'};
+      serviceBreakdown('context',(result.palamedes_context??[]).map(item=>[
+        contextLabels[item.context]??'Node.js '+item.context.slice('nodejs/'.length),item.count
+      ]));
     }
     status(hasRows?'Version request counts loaded. Today may be partial.':'No version request counts loaded.');
   }

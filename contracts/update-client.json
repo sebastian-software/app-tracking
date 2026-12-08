@@ -35,6 +35,15 @@
       "user_agent": "Palamedes/9999.9999.9999"
     }
   ],
+  "update_ci": [
+    { "env": {}, "expected": false },
+    { "env": { "CI": "0", "GITHUB_ACTIONS": "FALSE", "BUILDKITE": "" }, "expected": false },
+    { "env": { "CI": "true" }, "expected": true },
+    { "env": { "CI": "false", "GITLAB_CI": "1" }, "expected": true },
+    { "env": { "JENKINS_URL": "private" }, "expected": true },
+    { "env": { "TF_BUILD": "True" }, "expected": true },
+    { "env": { "OTHER_CI": "1" }, "expected": false }
+  ],
   "precedence": [
     {
       "installed": "1.2.2",

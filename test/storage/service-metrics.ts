@@ -163,6 +163,56 @@ export async function serviceMetricsIntegration(admin: string, runtime: string, 
     await assert.rejects(
       psql(url, "SELECT * FROM app_tracking.palamedes_platform_requests_v1 LIMIT 1"),
     );
+  const contextWrite = await psql(
+    runtime,
+    `BEGIN;
+    SELECT app_tracking.count_palamedes_context_request_v1('github','stable',200,'2.1.1','windows/10.0.26100',true,24);
+    ROLLBACK;`,
+  );
+  assert.equal(JSON.parse(contextWrite).status, "counted");
+  const contexts = (
+    await psql(
+      admin,
+      `BEGIN; SET LOCAL ROLE "${owner}";
+    SELECT app_tracking.admin_service_requests_v1(CURRENT_DATE,CURRENT_DATE+1,'palamedes');
+    SELECT app_tracking.count_palamedes_context_request_v1('github','stable',200,'2.1.1','macos/15.5',true,24);
+    SELECT app_tracking.count_palamedes_context_request_v1('npm','stable',304,'2.1.1','linux-ubuntu/24.4',false,24);
+    SELECT app_tracking.count_palamedes_context_request_v1('github','stable',503,'2.1.1','macos/15.5',false,NULL);
+    SELECT app_tracking.count_palamedes_platform_request_v1('github','stable',200,'2.1.1','windows/10.0.26100');
+    SELECT app_tracking.count_palamedes_context_request_v1('github','stable',200,'2.1.1','macos/15.5',true,1000);
+    SELECT app_tracking.admin_service_requests_v1(CURRENT_DATE,CURRENT_DATE+1,'palamedes');
+    SELECT app_tracking.admin_service_requests_v1(CURRENT_DATE,CURRENT_DATE+1,'dalo');
+    INSERT INTO app_tracking.palamedes_context_requests_v1 VALUES('1900-01-01','ci/yes',1);
+    SELECT app_tracking.maintain_service_requests_v1(1000);
+    SELECT count(*) FROM app_tracking.palamedes_context_requests_v1 WHERE day='1900-01-01';
+    ROLLBACK;`,
+    )
+  ).split("\n");
+  const oldContext = JSON.parse(contexts[0]!) as ServiceRequestResult;
+  const newContext = JSON.parse(contexts[6]!) as ServiceRequestResult;
+  const contextCount = (data: ServiceRequestResult, label: string) =>
+    BigInt(data.palamedes_context?.find((row) => row.context === label)?.count ?? 0);
+  assert.equal(sum(newContext) - sum(oldContext), 4n);
+  for (const [label, expected] of [
+    ["ci/yes", 1n],
+    ["ci/no", 2n],
+    ["nodejs/24", 2n],
+  ] as const)
+    assert.equal(contextCount(newContext, label) - contextCount(oldContext, label), expected);
+  assert.equal(JSON.parse(contexts[5]!).error, "invalid_request");
+  assert.deepEqual(JSON.parse(contexts[7]!).palamedes_context, []);
+  assert.equal(contexts[9], "0");
+  checkedServiceRequests(newContext, { ...newContext.period, tool: "palamedes" });
+  await assert.rejects(
+    psql(
+      reporter,
+      "SELECT app_tracking.count_palamedes_context_request_v1('github','stable',200,'2.1.1','macos/15.5',true,24)",
+    ),
+  );
+  for (const url of [runtime, reporter])
+    await assert.rejects(
+      psql(url, "SELECT * FROM app_tracking.palamedes_context_requests_v1 LIMIT 1"),
+    );
   const reported = JSON.parse(
     await psql(
       reporter,
@@ -180,7 +230,7 @@ export async function serviceMetricsIntegration(admin: string, runtime: string, 
   );
   return {
     status: "passed",
-    checks: 36,
+    checks: 47,
     scope: "transaction-rolled-back service aggregates and actual role boundaries",
   };
 }

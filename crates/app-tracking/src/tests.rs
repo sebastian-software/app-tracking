@@ -80,6 +80,20 @@ fn service_statistics_opt_out_preserves_update_delivery() {
 }
 
 #[test]
+fn update_ci_uses_only_the_shared_flags() {
+    let contract: Value =
+        serde_json::from_str(include_str!("../fixtures/update-client.json")).unwrap();
+    for case in contract["update_ci"].as_array().unwrap() {
+        let actual = wire::detect_ci(|name| case["env"][name].as_str().map(str::to_owned));
+        assert_eq!(actual, case["expected"].as_bool().unwrap(), "{case}");
+    }
+    for value in ["024", "+24", "24.1", "24 suffix", "1000", "0"] {
+        assert_eq!(wire::nodejs_major(value), None);
+    }
+    assert_eq!(wire::nodejs_major("24"), Some(24));
+}
+
+#[test]
 fn palamedes_version_is_sent_only_for_eligible_service_statistics() {
     let contract: Value =
         serde_json::from_str(include_str!("../fixtures/update-client.json")).unwrap();
@@ -88,7 +102,17 @@ fn palamedes_version_is_sent_only_for_eligible_service_statistics() {
         let enabled = case["service_metrics"].as_bool().unwrap();
         let expected = case["user_agent"].as_str().unwrap();
         let expected = if expected.starts_with("Palamedes/") {
-            format!("{expected} ({})", crate::client::update_platform())
+            let ci = u8::from(wire::palamedes_ci());
+            let major = std::env::var("PALAMEDES_NPM_NODE_MAJOR").ok();
+            let nodejs = major
+                .as_deref()
+                .and_then(wire::nodejs_major)
+                .map(|value| format!("; nodejs/{value}"))
+                .unwrap_or_default();
+            format!(
+                "{expected} ({}; ci={ci}{nodejs})",
+                crate::client::update_platform()
+            )
         } else {
             expected.into()
         };

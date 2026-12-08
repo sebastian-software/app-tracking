@@ -9,6 +9,8 @@ export interface VersionObservation {
   status: VersionStatus;
   clientVersion?: string;
   platform?: string;
+  ci?: boolean;
+  nodeMajor?: number;
 }
 export type VersionObserver = (observation: VersionObservation) => void;
 export interface ServiceMetricsStorage {

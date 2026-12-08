@@ -28,8 +28,16 @@ labels by UTC day in a separate aggregate. The database does not store a joint
 Palamedes-version and OS breakdown. The raw User-Agent, IP address,
 request timestamp, and installation or repository identifiers are never
 stored in these counters.
-Invalid requests, health, admin, and telemetry requests are excluded. No
-local/CI classification is inferred from headers or addresses.
+Invalid requests, health, admin, and telemetry requests are excluded.
+
+After the OS label, current clients append `; ci=0` or `; ci=1`. They check
+the same allowlisted environment flags as Palamedes. A false value means that
+no recognized CI flag was set. Older client requests without this field do
+not contribute to the CI breakdown. Node-based update checks and the Palamedes
+npm launcher supply only their Node.js major as `; nodejs/24`. A directly
+launched native binary has no Node.js major. The aggregates do not retain
+environment values or CI provider labels. Palamedes checks for updates in CI
+only when `PALAMEDES_UPDATE_CHECK=1` explicitly enables the check.
 
 Each daily group caps at one trillion requests. Each Palamedes breakdown has
 at most 128 distinct buckets per UTC day. The base route count still includes
@@ -42,8 +50,9 @@ publication.
 `DNT: 1` and `Sec-GPC: 1` exclude a request from optional statistics.
 `UpdateClient::with_service_metrics(false)` sends DNT while preserving updates;
 the host maps its analytics disable setting and `DO_NOT_TRACK` to this builder.
-The SDK reads no environment implicitly. The same control works locally and
-on CI. Declining additional local reporting does not disable these aggregate
+For eligible Palamedes checks the SDK reads only the allowlisted CI flags
+and the bounded Node.js major from the npm launcher or Node process. The
+service statistics control works both locally and in CI. Declining additional local reporting does not disable these aggregate
 functional-request statistics; use the independent service-statistics opt-out.
 
 ## Assessment and limits
@@ -71,9 +80,10 @@ binary, without a separate request or system probe. The client deliberately
 transmits that field for aggregate release-adoption and security-update
 measurement. The base route assessment does not establish a legal basis for
 this additional field. The OS breakdown also reads data from the device and
-has a distinct collection purpose, compatibility and support planning. Review
-both additional fields for the intended markets and disclose them before
-distributing clients that send them.
+has a distinct collection purpose, compatibility and support planning. The CI
+flag distinguishes development and automation environments, and the Node.js
+major informs runtime support. Review these client-supplied fields for the
+intended markets and disclose them before distributing clients that send them.
 
 A new CLI analytics request is a different acquisition path. Command/version
 or local language-use reporting needs a separate assessment even without an
@@ -105,9 +115,10 @@ its cache/ETag behavior. Accounting is best effort.
 
 Migration `0013-service-statistics.sql` adds the route counters and
 `0015-palamedes-version-statistics.sql` and
-`0016-palamedes-platform-statistics.sql` add the Palamedes breakdowns.
-Runtime gets constrained writes via `count_version_request_v1`,
-`count_palamedes_version_request_v1`, and `count_palamedes_platform_request_v1`. Reporting gets only the aggregate read
+`0016-palamedes-platform-statistics.sql` and `0017-palamedes-context-statistics.sql`
+add the Palamedes breakdowns. Runtime gets constrained writes via
+`count_version_request_v1`, `count_palamedes_version_request_v1`,
+`count_palamedes_platform_request_v1`, and `count_palamedes_context_request_v1`. Reporting gets only the aggregate read
 `admin_service_requests_v1`.
 Neither gets table access or the other role's capability. The migration also
 prevents opt-out event definitions from selecting device/project collectors.
@@ -137,6 +148,7 @@ parameters, including client/CI/project filters, are rejected. Results contain
 `schema_version`, `period`, `scope`, `coverage`, and aggregate `rows` with
 decimal-string counts. For `all` and `palamedes`, `palamedes_versions` and
 `palamedes_platforms` show separate totals per running version and operating
-system across the selected period. Expired windows
+system across the selected period. `palamedes_context` contains separately
+counted `ci/yes`, `ci/no`, and `nodejs/<major>` labels. Expired windows
 return `outside_retention`. The
 authenticated dashboard's **Version requests** report uses this API.

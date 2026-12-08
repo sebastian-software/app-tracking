@@ -87,6 +87,36 @@ pub(crate) fn valid_etag(value: &str) -> bool {
             .all(|b| b == 0x21 || (0x23..=0x7e).contains(&b))
 }
 
+const CI_FLAGS: [&str; 7] = [
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "BUILDKITE",
+    "CIRCLECI",
+    "JENKINS_URL",
+    "TF_BUILD",
+];
+
+pub(crate) fn detect_ci(read: impl Fn(&str) -> Option<String>) -> bool {
+    CI_FLAGS.iter().any(|name| {
+        read(name)
+            .is_some_and(|value| !matches!(value.to_ascii_lowercase().as_str(), "" | "0" | "false"))
+    })
+}
+
+pub(crate) fn palamedes_ci() -> bool {
+    detect_ci(|name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()))
+}
+
+pub(crate) fn nodejs_major(value: &str) -> Option<u16> {
+    let n: u16 = value.parse().ok()?;
+    (n > 0
+        && n <= 999
+        && value.bytes().all(|byte| byte.is_ascii_digit())
+        && !value.starts_with('0'))
+    .then_some(n)
+}
+
 pub(crate) fn fetch(
     resource: &str,
     tool: &Tool,
@@ -103,7 +133,14 @@ pub(crate) fn fetch(
             .into_iter()
             .all(|n| n <= 9999)
     {
-        format!("Palamedes/{version} ({})", crate::client::update_platform())
+        let os = crate::client::update_platform();
+        let ci = u8::from(palamedes_ci());
+        let nodejs = std::env::var("PALAMEDES_NPM_NODE_MAJOR")
+            .ok()
+            .and_then(|value| nodejs_major(&value))
+            .map(|major| format!("; nodejs/{major}"))
+            .unwrap_or_default();
+        format!("Palamedes/{version} ({os}; ci={ci}{nodejs})")
     } else {
         "app-tracking-update-client".into()
     };

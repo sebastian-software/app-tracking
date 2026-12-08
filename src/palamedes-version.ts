@@ -12,10 +12,34 @@ export function isPalamedesPlatform(value: unknown): value is string {
   return typeof value === "string" && platformVersion.exec(value)?.[0] === value;
 }
 
+const nodeMajor = /^[1-9][0-9]{0,2}$/;
+
+export function isNodeMajor(value: unknown): value is string {
+  return typeof value === "string" && nodeMajor.exec(value)?.[0] === value;
+}
+
+export function isPalamedesContext(value: unknown): value is string {
+  return (
+    value === "ci/yes" ||
+    value === "ci/no" ||
+    (typeof value === "string" && value.startsWith("nodejs/") && isNodeMajor(value.slice(7)))
+  );
+}
+
 export function parsePalamedesAgent(agent: string | null) {
-  const match = /^Palamedes\/([^ ]+)(?: \(([^ ()]+)\))?$/.exec(agent ?? "");
+  const match =
+    /^Palamedes\/([^ ]+)(?: \(([^ ()]+)(?:; ci=([01])(?:; nodejs\/([1-9][0-9]{0,2}))?)?\))?$/.exec(
+      agent ?? "",
+    );
   if (!match || match[0] !== agent || !isPalamedesVersion(match[1])) return {};
-  const platform = match[2];
-  if (platform === undefined) return { clientVersion: match[1] };
-  return isPalamedesPlatform(platform) ? { clientVersion: match[1], platform } : {};
+  const [, clientVersion, platform, ci, nodejs] = match;
+  if (platform === undefined) return { clientVersion };
+  if (!isPalamedesPlatform(platform)) return {};
+  if (ci === undefined) return { clientVersion, platform };
+  return {
+    clientVersion,
+    platform,
+    ci: ci === "1",
+    ...(nodejs === undefined ? {} : { nodeMajor: Number(nodejs) }),
+  };
 }

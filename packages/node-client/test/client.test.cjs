@@ -2231,6 +2231,10 @@ test("installed update client applies local precedence and hourly successful-che
 });
 
 test("installed Palamedes client sends its version only for eligible service statistics", async () => {
+  const { detectUpdateCI } = await import(
+    pathToFileURL(resolve(__dirname, "../../../dist/node-client-test/update-contract.mjs")).href
+  );
+  for (const c of updateContract.update_ci) assert.equal(detectUpdateCI(c.env), c.expected);
   for (const {
     installed: version,
     service_metrics: serviceMetrics,
@@ -2244,8 +2248,12 @@ test("installed Palamedes client sends its version only for eligible service sta
         const platform =
           { darwin: "macos", win32: "windows", linux: "linux" }[process.platform] ?? "other";
         assert.ok(agent.slice(expected.length + 2).startsWith(platform));
-        assert.match(agent, /\/[\d.]+\)$|\/unknown\)$/);
-        if (process.platform === "darwin") assert.match(agent, /\(macos\/\d+\.\d+(?:\.\d+)?\)$/);
+        assert.match(agent, /\/(?:[\d.]+|unknown); ci=[01]; nodejs\/[1-9]\d{0,2}\)$/);
+        if (process.platform === "darwin") assert.match(agent, /\(macos\/\d+\.\d+(?:\.\d+)?; ci=/);
+        const ci = Number(detectUpdateCI(process.env));
+        assert.ok(
+          agent.endsWith("; ci=" + ci + "; nodejs/" + process.versions.node.split(".")[0] + ")"),
+        );
       } else {
         assert.equal(agent, expected);
       }

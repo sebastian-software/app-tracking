@@ -128,6 +128,39 @@ test("operating system breakdown is limited to the exact Palamedes agent format"
   assert.equal(values.length, total);
 });
 
+test("CI and Node.js observations count only explicit bounded values", async () => {
+  const values: VersionObservation[] = [];
+  const handle = createHandler(
+    { now: () => NOW, fetch: async () => Response.json(metricsDocument()) },
+    (value) => values.push(value),
+  );
+  const route = "/v1/versions/palamedes/github/stable";
+  for (const [suffix, expected] of [
+    ["", [undefined, undefined]],
+    ["; ci=0", [false, undefined]],
+    ["; ci=1; nodejs/24", [true, 24]],
+    ["; ci=1; nodejs/24.2", [undefined, undefined]],
+    ["; ci=2; nodejs/24", [undefined, undefined]],
+    ["; ci=1; nodejs/024", [undefined, undefined]],
+    ["; ci=1; nodejs/1000", [undefined, undefined]],
+    ["; nodejs/24", [undefined, undefined]],
+    ["; ci=1; job=private", [undefined, undefined]],
+  ] as const) {
+    await handle(
+      request(route, { headers: { "User-Agent": "Palamedes/2.1.1 (macos/15.5" + suffix + ")" } }),
+    );
+    assert.deepEqual([values.at(-1)?.ci, values.at(-1)?.nodeMajor], expected);
+  }
+  const total = values.length;
+  for (const name of ["DNT", "Sec-GPC"])
+    await handle(
+      request(route, {
+        headers: { "User-Agent": "Palamedes/2.1.1 (macos/15.5; ci=1; nodejs/24)", [name]: "1" },
+      }),
+    );
+  assert.equal(values.length, total);
+});
+
 test("statistics do not wait for writes, bound pending work, and recover after failure", async () => {
   const work: Promise<unknown>[] = [];
   let release: () => void = () => {};

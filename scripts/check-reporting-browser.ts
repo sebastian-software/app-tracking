@@ -27,6 +27,12 @@ const storage: () => ReportingStorage = () => ({
       palamedes_platforms: ["all", "palamedes"].includes(query.tool)
         ? [{ platform: "linux-ubuntu/24.4", count: "9" }]
         : [],
+      palamedes_context: ["all", "palamedes"].includes(query.tool)
+        ? [
+            { context: "ci/yes", count: "2" },
+            { context: "nodejs/24", count: "4" },
+          ]
+        : [],
       rows:
         query.tool === "ardo"
           ? []
@@ -204,6 +210,11 @@ try {
     .getByText("Linux / ubuntu 24.04")
     .waitFor();
   assert.equal(await page.locator("#service-platforms").innerText(), "Linux / ubuntu 24.04\t9");
+  await page
+    .getByRole("region", { name: "Palamedes CI and Node.js request counts" })
+    .getByText("Node.js 24")
+    .waitFor();
+  assert.equal(await page.locator("#service-context").innerText(), "CI detected\t2\nNode.js 24\t4");
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.ok(
