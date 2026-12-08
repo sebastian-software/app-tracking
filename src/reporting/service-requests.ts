@@ -1,4 +1,9 @@
 import { catalog } from "../catalog.ts";
+import {
+  isPalamedesContext,
+  isPalamedesPlatform,
+  isPalamedesVersion,
+} from "../palamedes-version.ts";
 import { utcDay } from "./contract.ts";
 import { record } from "../telemetry/contract.ts";
 
@@ -20,6 +25,9 @@ export interface ServiceRequestResult {
     status: number;
     count: string;
   }[];
+  palamedes_versions?: { version: string; count: string }[];
+  palamedes_platforms?: { platform: string; count: string }[];
+  palamedes_context?: { context: string; count: string }[];
 }
 export function serviceQuery(url: URL): ServiceQuery {
   for (const key of url.searchParams.keys()) {
@@ -101,6 +109,43 @@ export function checkedServiceRequests(value: unknown, query: ServiceQuery): Ser
       count: row.count,
     };
   });
+  const days = (Date.parse(query.until) - Date.parse(coveredFrom)) / 86_400_000;
+  const maxRows = query.tool === "all" || query.tool === "palamedes" ? days * 128 : 0;
+  const maxCount = BigInt(days) * 1000000000000n;
+  const breakdown = (
+    input: unknown,
+    key: "version" | "platform" | "context",
+    valid: (value: unknown) => value is string,
+  ) => {
+    if (input === undefined) return;
+    // The context labels have a finite domain independent of the number of days.
+    const rowLimit = key === "context" && maxRows > 0 ? 1001 : maxRows;
+    if (!Array.isArray(input) || input.length > rowLimit) throw invalid();
+    const seen = new Set<string>();
+    return input.map((row) => {
+      if (!record(row)) throw invalid();
+      const label = row[key];
+      if (
+        !valid(label) ||
+        seen.has(label) ||
+        typeof row.count !== "string" ||
+        !/^[1-9][0-9]{0,13}$/.test(row.count) ||
+        BigInt(row.count) > maxCount
+      )
+        throw invalid();
+      seen.add(label);
+      return { label, count: row.count };
+    });
+  };
+  const versions = breakdown(value.palamedes_versions, "version", isPalamedesVersion)?.map(
+    ({ label, count }) => ({ version: label, count }),
+  );
+  const platforms = breakdown(value.palamedes_platforms, "platform", isPalamedesPlatform)?.map(
+    ({ label, count }) => ({ platform: label, count }),
+  );
+  const context = breakdown(value.palamedes_context, "context", isPalamedesContext)?.map(
+    ({ label, count }) => ({ context: label, count }),
+  );
   return {
     schema_version: 1,
     period: { from: query.from, until: query.until, covered_from: value.period.covered_from },
@@ -111,5 +156,8 @@ export function checkedServiceRequests(value: unknown, query: ServiceQuery): Ser
       clipped: value.coverage.clipped,
     },
     rows,
+    ...(versions === undefined ? {} : { palamedes_versions: versions }),
+    ...(platforms === undefined ? {} : { palamedes_platforms: platforms }),
+    ...(context === undefined ? {} : { palamedes_context: context }),
   };
 }

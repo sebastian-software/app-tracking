@@ -4,11 +4,14 @@ import { isAbsolute, join } from "node:path";
 import { isIP } from "node:net";
 import { directory, lock, random, type Lease } from "./state.ts";
 import { endpoint, readBody, request } from "./transport.ts";
+import { updatePlatform } from "./context.ts";
 import { TrackingError } from "./types.ts";
 import { strictJSON } from "../../../src/telemetry/json.ts";
+import { isNodeMajor, isPalamedesVersion } from "../../../src/palamedes-version.ts";
 import {
   UPDATE_NETWORK_BUDGET_MS,
   HOUR,
+  detectUpdateCI,
   UpdateError,
   cancelled,
   defer,
@@ -233,6 +236,22 @@ export class UpdateClient {
       "Accept-Encoding": "identity",
       "User-Agent": "app-tracking-update-client",
     };
+    if (
+      this.#options.serviceMetrics &&
+      this.#options.tool === "palamedes" &&
+      isPalamedesVersion(this.#options.version)
+    ) {
+      const platform = await updatePlatform(signal);
+      const ci = detectUpdateCI(process.env) ? 1 : 0;
+      const major = process.versions.node?.split(".")[0];
+      const nodejs =
+        !process.versions.bun && !process.versions.deno && isNodeMajor(major)
+          ? "; nodejs/" + major
+          : "";
+      headers["User-Agent"] =
+        "Palamedes/" + this.#options.version + " (" + platform + "; ci=" + ci + nodejs + ")";
+    }
+    cancelled(signal);
     if (!this.#options.serviceMetrics) headers.DNT = "1";
     let cached;
     try {

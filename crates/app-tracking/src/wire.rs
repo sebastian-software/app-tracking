@@ -87,6 +87,36 @@ pub(crate) fn valid_etag(value: &str) -> bool {
             .all(|b| b == 0x21 || (0x23..=0x7e).contains(&b))
 }
 
+const CI_FLAGS: [&str; 7] = [
+    "CI",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "BUILDKITE",
+    "CIRCLECI",
+    "JENKINS_URL",
+    "TF_BUILD",
+];
+
+pub(crate) fn detect_ci(read: impl Fn(&str) -> Option<String>) -> bool {
+    CI_FLAGS.iter().any(|name| {
+        read(name)
+            .is_some_and(|value| !matches!(value.to_ascii_lowercase().as_str(), "" | "0" | "false"))
+    })
+}
+
+pub(crate) fn palamedes_ci() -> bool {
+    detect_ci(|name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()))
+}
+
+pub(crate) fn nodejs_major(value: &str) -> Option<u16> {
+    let n: u16 = value.parse().ok()?;
+    (n > 0
+        && n <= 999
+        && value.bytes().all(|byte| byte.is_ascii_digit())
+        && !value.starts_with('0'))
+    .then_some(n)
+}
+
 pub(crate) fn fetch(
     resource: &str,
     tool: &Tool,
@@ -94,12 +124,32 @@ pub(crate) fn fetch(
     now: u64,
     service_metrics: bool,
 ) -> Result<(Release, Option<String>), Error> {
+    let version = &tool.installed;
+    let user_agent = if service_metrics
+        && tool.id == "palamedes"
+        && version.pre.is_empty()
+        && version.build.is_empty()
+        && [version.major, version.minor, version.patch]
+            .into_iter()
+            .all(|n| n <= 9999)
+    {
+        let os = crate::client::update_platform();
+        let ci = u8::from(palamedes_ci());
+        let nodejs = std::env::var("PALAMEDES_NPM_NODE_MAJOR")
+            .ok()
+            .and_then(|value| nodejs_major(&value))
+            .map(|major| format!("; nodejs/{major}"))
+            .unwrap_or_default();
+        format!("Palamedes/{version} ({os}; ci={ci}{nodejs})")
+    } else {
+        "app-tracking-update-client".into()
+    };
     let agent: ureq::Agent = http_config()
         .timeout_global(Some(NETWORK_BUDGET))
         .max_redirects(0)
         .http_status_as_error(false)
         .max_response_header_size(16_384)
-        .user_agent("app-tracking-update-client")
+        .user_agent(&user_agent)
         .build()
         .into();
     let mut request = agent.get(resource).header("Accept", "application/json");

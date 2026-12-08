@@ -9,6 +9,7 @@ export async function verifyDeployment(
   telemetryEnabled = false,
   reportingEnabled = false,
   eventsSupported = true,
+  preCache = false,
 ) {
   const url = new URL(base);
   assert.equal(url.protocol, "https:");
@@ -16,8 +17,10 @@ export async function verifyDeployment(
   assert.equal(url.search, "");
   assert.equal(url.username + url.password, "");
   const get = async (path: string, headers?: HeadersInit) => {
+    const requestHeaders = new Headers(headers);
+    requestHeaders.set("DNT", "1");
     const response = await fetcher(new URL(path, base), {
-      headers,
+      headers: requestHeaders,
       redirect: "error",
       signal: AbortSignal.timeout(10_000),
     });
@@ -98,9 +101,17 @@ export async function verifyDeployment(
       }
       const tag = response.headers.get("etag");
       assert.ok(tag);
-      hit ||= response.headers.get("cdn-cache")?.toUpperCase() === "HIT";
+      if (preCache) {
+        assert.match(response.headers.get("cache-control") ?? "", /\bno-cache\b/);
+        assert.notEqual(response.headers.get("cdn-cache")?.toUpperCase(), "HIT");
+        assert.match(response.headers.get("x-app-version-cache") ?? "", /^(HIT|MISS)$/);
+      }
+      hit ||=
+        response.headers.get(preCache ? "x-app-version-cache" : "cdn-cache")?.toUpperCase() ===
+        "HIT";
       if (hit) {
         const conditional = await get(path, { "If-None-Match": tag });
+        if (preCache) assert.notEqual(conditional.headers.get("cdn-cache")?.toUpperCase(), "HIT");
         if (conditional.status === 200) {
           assert.notEqual(
             conditional.headers.get("etag"),
@@ -116,7 +127,12 @@ export async function verifyDeployment(
       }
       await new Promise((r) => setTimeout(r, 500));
     }
-    assert.ok(stale || hit, "No CDN cache HIT was observed within the bounded probe");
+    assert.ok(
+      stale || hit,
+      preCache
+        ? "No script cache HIT was observed within the bounded probe"
+        : "No CDN cache HIT was observed within the bounded probe",
+    );
     for (const invalid of [path + "?unexpected=1"]) {
       const response = await get(invalid);
       assert.equal(response.status, 400, "The cache served an invalid query");
@@ -194,5 +210,7 @@ if (import.meta.main) {
     fetch,
     process.env.TELEMETRY_ENABLED === "1",
     process.env.REPORTING_ENABLED === "1",
+    true,
+    process.env.SERVICE_METRICS_ENABLED === "1",
   );
 }

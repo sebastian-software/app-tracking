@@ -55,9 +55,12 @@ not require a separate mapping for every package manager.
 Paths are exact and case-sensitive. Encoded names, extra path segments, and
 trailing slashes are rejected. Nonempty query strings, request
 bodies, and transfer-encoded GETs are rejected. An empty `?` is equivalent to no query because Bunny normalizes it before cache lookup. Only GET is supported; there is
-no legacy `/check` route or telemetry endpoint in this slice. The installed
-version, repository URL/hash, installation identity, and invocation counts are
-never request inputs.
+no legacy `/check` route or telemetry endpoint in this slice. For optional
+[service statistics](service-statistics.md), eligible Palamedes requests may
+carry `User-Agent: Palamedes/<version> (<platform>/<os-version>; ci=0; nodejs/24)`.
+The Node.js suffix is optional. The server also accepts requests with only the
+Palamedes version or containing just the Palamedes version and OS. The response and cache policy do not vary by User-Agent. Repository URL/hash, installation identity, and invocation
+counts are never request inputs.
 
 ## Successful response
 
@@ -123,7 +126,10 @@ check interval add delay; there is no one-hour end-to-end guarantee.
 The initial last-success cache and concurrent-refresh coalescing are bounded
 to catalog entries in one service instance. They are not durable or shared
 between Bunny isolates. Cold starts and eviction remove stale fallback; an
-outage then returns `503`. Release resolution does not use Bunny's Cache API, PlanetScale, a second
+outage then returns `503`. With service statistics enabled, the before-cache
+handler stores fresh release metadata in Bunny's Cache API with a TTL bounded
+by the original snapshot time. It returns `Cache-Control: no-cache` so each
+request re-enters the handler. Release resolution does not require PlanetScale, a second
 release feed, or client reporting state. Separately enabled background service
 statistics may persist shared request counters in PlanetScale; they cannot
 block release resolution or change its response. A cold

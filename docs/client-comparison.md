@@ -146,7 +146,11 @@ and [Node policy](../packages/node-client/README.md#integrate-a-tool).
 
 This task needs no reporting client, identity, consent, or repository context.
 Both examples opt out of service statistics while keeping functional checks.
-The host decides whether a check and a notice fit the current command/output.
+For Palamedes, enabling service statistics allows both clients to include the
+running stable version, OS, CI flag, and Node.js major when available in the
+User-Agent. Both examples use the generic
+User-Agent even if integrated into Palamedes. The host decides whether a check
+and a notice fit the current command/output.
 
 **Rust**
 
@@ -155,7 +159,7 @@ use app_tracking::{Mode, Tool, UpdateClient};
 
 let updates = UpdateClient::new(
     "https://updates.example.com", "/private/example-tool/updates",
-    Tool::new("ardo", "1.0.0", "github", "stable")?,
+    Tool::new("palamedes", "1.0.0", "github", "stable")?,
 )?.with_service_metrics(false);
 if let Ok(Some(update)) = updates.check(Mode::Enabled) {
     eprintln!("Update {}; see {}", update.latest_version, update.release_url);
@@ -170,7 +174,7 @@ import { UpdateClient } from "@sebastian-software/app-tracking";
 const updates = new UpdateClient({
   origin: "https://updates.example.com",
   cacheRoot: "/private/example-tool/updates",
-  tool: "ardo",
+  tool: "palamedes",
   version: "1.0.0",
   distribution: "github",
   serviceMetrics: false,
@@ -243,8 +247,9 @@ const permission = await client.requestOptInReminder(
 );
 ```
 
-Both offer allow, later (default; ask on an eligible invocation after 14 days),
-or never. Later grants nothing; never and withdrawal suppress future reminders.
+Both offer allow, later (the default), or never. Later defers the question by
+1, 3, 7, 14, 30, and then 90 elapsed days before the sequence repeats. Each
+delay starts at the last prompt. Never and withdrawal suppress future reminders.
 The one-time yes/no alternatives are `request_opt_in` and `requestOptIn`.
 Neither ordinary recording nor downloading opens a dialog automatically.
 

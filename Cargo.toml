@@ -16,6 +16,7 @@ include = [
   "crates/app-tracking/fixtures/**",
   "crates/app-tracking/README.md",
   "contracts/hosted-reporting-notice.json",
+  "contracts/reminder-schedule.fixture.json",
   "/LICENSE-MIT",
   "/LICENSE-APACHE",
 ]

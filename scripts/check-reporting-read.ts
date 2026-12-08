@@ -3,6 +3,7 @@ import { createReportingStorage, reportingFailureLabel } from "../src/reporting/
 import { checkedHistory, checkedPublicUsage } from "../src/reporting/history.ts";
 import { checkedEvents } from "../src/reporting/events.ts";
 import { checkedUsage, type UsageQuery } from "../src/reporting/contract.ts";
+import { checkedServiceRequests } from "../src/reporting/service-requests.ts";
 
 export async function checkReportingRead(url: string): Promise<void> {
   const until = new Date().toISOString().slice(0, 10);
@@ -21,6 +22,14 @@ export async function checkReportingRead(url: string): Promise<void> {
     );
     stage = "events_contract";
     checkedEvents(events, eventsQuery);
+    stage = "service_requests_storage";
+    const serviceQuery = { from, until, tool: "all" as const };
+    const serviceRequests = await createReportingStorage(url).serviceRequests!(
+      serviceQuery,
+      AbortSignal.timeout(2800),
+    );
+    stage = "service_requests_contract";
+    checkedServiceRequests(serviceRequests, serviceQuery);
     const endMonth = until.slice(0, 7) + "-01";
     const startMonth = new Date(
       Date.UTC(Number(endMonth.slice(0, 4)), Number(endMonth.slice(5, 7)) - 2, 1),

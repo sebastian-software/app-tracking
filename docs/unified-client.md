@@ -91,7 +91,7 @@ a fresh explicit permission request and discards unsent opt-in observations;
 it does not silently expand a saved grant.
 This local check does not introduce another wire protocol version.
 
-### Optional 14-day reminders
+### Optional reminders with increasing delays
 
 Use `request_opt_in_reminder(message)` at the same suitable interactive boundary
 to offer a deferred choice again. The SDK opens with "Is the tool working well
@@ -104,9 +104,12 @@ The choices are `yes` (explicit grant), `later` (default; grants no new permissi
 and `never` (saved refusal). `no` also means never. Grants, existing refusals,
 and withdrawals are not asked again. Global disable, pending deletion, CI,
 workers, nonterminal stdin/stderr, and `Interaction::Never` prevent a new dialog.
-The interval is 14 elapsed days per tool/service/profile from the last claimed
-prompt. A later host call can display a due reminder; no timer wakes the tool.
-Clock rollback defers the reminder until the interval has genuinely passed.
+Reminder delays are 1, 3, 7, 14, 30, and 90 elapsed days, then the sequence
+restarts. Each delay is measured from the last claimed prompt per
+tool/service/profile. The dialog shows the current delay. A due reminder can
+appear on a later eligible host call. Clock rollback defers the reminder until
+its full delay has passed. A timestamp saved under the 14-day policy keeps the
+rest of that delay and then joins the new sequence at 30 days.
 
 The helper saves only prompt timing in private local settings before displaying
 the question. This also throttles EOF, terminal errors, crashes, and concurrent
@@ -114,16 +117,14 @@ invocations. It creates no reporting ID, project hash, usage row, queue, or
 network request. Locks are released before input; a concurrent refusal still
 wins over an affirmative answer. `Unavailable` includes cooldown and deferral.
 The original `request_opt_in` remains the one-time yes/no API, with no timing
-state before an answer. Old settings load without the optional timing field;
-older SDKs that reject unknown fields fail closed after that field is written.
+state before an answer. The current schedule position lives in a separate
+private file, so an SDK that already supports the legacy timestamp can still
+load its ordinary settings and apply its own reminder policy.
 
-This interval applies to a still-open or deliberately deferred choice, rather
-than automatically expiring an explicit refusal. Supervisory guidance warns
-against repeatedly requesting a different answer after rejection; see the
-[CNIL FAQ, question 21](https://www.cnil.fr/fr/cookies-et-autres-traceurs/regles/cookies/FAQ).
-Fourteen days is a product reminder interval, not a legally approved renewal
-period. The separate history, profile-linking, and publication permissions
-retain their existing one-time behavior.
+The schedule applies to a still-open or deliberately deferred choice. Explicit
+refusals and withdrawals remain saved until the user changes them in settings.
+The separate history, profile-linking, and publication choices have their own
+one-time permission requests.
 
 - `set_opt_in(false)` saves baseline mode and discards unsent opt-in rows and
   batches. Metrics declared `opt_in` are skipped without evaluating their

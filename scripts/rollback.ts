@@ -11,6 +11,7 @@ const manifest: {
   sha256: string;
   telemetry?: boolean;
   service_metrics?: boolean;
+  edge_version_cache?: boolean;
   reporting?: boolean;
   events?: boolean;
 } = JSON.parse(await readFile("rollback/release.json", "utf8"));
@@ -25,10 +26,12 @@ if (
 const target: Target = JSON.parse(await readFile(".deployment/target.json", "utf8"));
 const api = bunnyApi(required("BUNNY_API_KEY"));
 const telemetryEnabled = manifest.telemetry === true && process.env.TELEMETRY_ENABLED === "1";
+const serviceMetrics =
+  manifest.service_metrics === true && process.env.SERVICE_METRICS_ENABLED === "1";
+const preCache = serviceMetrics && manifest.edge_version_cache === true;
 await api("PUT", `/compute/script/${target.scriptId}/secrets`, {
   Name: "APP_TRACKING_SERVICE_METRICS_ENABLED",
-  Secret:
-    manifest.service_metrics === true && process.env.SERVICE_METRICS_ENABLED === "1" ? "1" : "0",
+  Secret: serviceMetrics ? "1" : "0",
 });
 await api("PUT", `/compute/script/${target.scriptId}/secrets`, {
   Name: "APP_TRACKING_TELEMETRY_ENABLED",
@@ -39,7 +42,7 @@ await api("PUT", `/compute/script/${target.scriptId}/secrets`, {
   Name: "APP_TRACKING_REPORTING_ENABLED",
   Secret: reportingEnabled ? "1" : "0",
 });
-await publish(api, target, code, manifest.revision);
+await publish(api, target, code, manifest.revision, preCache ? 2 : 0);
 await waitForRevision(target.base, manifest.revision);
 await verifyDeployment(
   target.base,
@@ -48,5 +51,6 @@ await verifyDeployment(
   telemetryEnabled,
   reportingEnabled,
   manifest.events === true,
+  preCache,
 );
 console.log("Rollback restored the verified artifact; CDN purge and contract checks passed.");

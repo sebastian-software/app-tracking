@@ -34,7 +34,8 @@ explicit saved choice through `set_opt_in(bool)` without owning another
 preference store. See the [unified client guide](../unified-client.md).
 
 Hosts may use `request_opt_in_reminder(message)` to offer an open/deferred
-choice again after 14 days. The invitation can ask whether the tool is working
+choice again after 1, 3, 7, 14, 30, or 90 elapsed days, then repeat the
+sequence. The invitation can ask whether the tool is working
 well, followed by the full reporting disclosure and allow/later/never choices.
 A blank answer defers, never grants. Explicit refusals and withdrawals remain
 effective without reminders. Store only local timing before display to avoid

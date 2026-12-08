@@ -171,16 +171,18 @@ pub(super) fn platform_context() -> SystemInfo {
 }
 
 #[cfg(target_os = "macos")]
-fn platform() -> (String, String) {
+fn macos_value(key: &str) -> String {
     use sysctl::Sysctl;
-    let read = |key| {
-        sysctl::Ctl::new(key)
-            .and_then(|ctl| ctl.value_string())
-            .unwrap_or_default()
-    };
+    sysctl::Ctl::new(key)
+        .and_then(|ctl| ctl.value_string())
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn platform() -> (String, String) {
     (
-        read("kern.osproductversion"),
-        read("machdep.cpu.brand_string"),
+        macos_value("kern.osproductversion"),
+        macos_value("machdep.cpu.brand_string"),
     )
 }
 #[cfg(any(target_os = "linux", test))]
@@ -245,19 +247,6 @@ fn platform() -> (String, String) {
         HKLM,
         enums::{KEY_READ, KEY_WOW64_64KEY},
     };
-    let version = HKLM
-        .open_subkey_with_flags(
-            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
-            KEY_READ | KEY_WOW64_64KEY,
-        )
-        .ok()
-        .and_then(|key| {
-            let major: u32 = key.get_value("CurrentMajorVersionNumber").ok()?;
-            let minor: u32 = key.get_value("CurrentMinorVersionNumber").ok()?;
-            let build: String = key.get_value("CurrentBuildNumber").ok()?;
-            Some(format!("{major}.{minor}.{build}"))
-        })
-        .unwrap_or_default();
     let cpu = HKLM
         .open_subkey_with_flags(
             r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
@@ -266,11 +255,57 @@ fn platform() -> (String, String) {
         .ok()
         .and_then(|key| key.get_value::<String, _>("ProcessorNameString").ok())
         .unwrap_or_default();
-    (version, cpu)
+    (windows_version(), cpu)
 }
+
+#[cfg(windows)]
+fn windows_version() -> String {
+    use winreg::{
+        HKLM,
+        enums::{KEY_READ, KEY_WOW64_64KEY},
+    };
+    HKLM.open_subkey_with_flags(
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+        KEY_READ | KEY_WOW64_64KEY,
+    )
+    .ok()
+    .and_then(|key| {
+        let major: u32 = key.get_value("CurrentMajorVersionNumber").ok()?;
+        let minor: u32 = key.get_value("CurrentMinorVersionNumber").ok()?;
+        let build: String = key.get_value("CurrentBuildNumber").ok()?;
+        Some(format!("{major}.{minor}.{build}"))
+    })
+    .unwrap_or_default()
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn platform() -> (String, String) {
     (String::new(), String::new())
+}
+
+/// Collect only a bounded OS label for an eligible functional update request.
+pub(crate) fn update_platform() -> String {
+    #[cfg(target_os = "macos")]
+    let (label, version) = ("macos".to_owned(), macos_value("kern.osproductversion"));
+    #[cfg(windows)]
+    let (label, version) = ("windows".to_owned(), windows_version());
+    #[cfg(target_os = "linux")]
+    let (label, version) = {
+        let info = linux_context("");
+        if matches!(info.distribution.as_str(), "other" | "unknown") {
+            ("linux".into(), String::new())
+        } else {
+            (
+                format!("linux-{}", info.distribution),
+                info.distribution_version,
+            )
+        }
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    let (label, version) = ("other".to_owned(), String::new());
+    let version = numeric_version(&version);
+    let version = version.split('.').take(3).collect::<Vec<_>>().join(".");
+    format!("{label}/{version}")
 }
 
 #[cfg(test)]

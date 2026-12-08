@@ -9,6 +9,8 @@ let requests = 0;
 const environment = new Map<string, string>();
 let databaseRequests = 0;
 const background: Promise<unknown>[] = [];
+const cachedVersions = new Map<string, Response>();
+const diagnostics: string[] = [];
 const bundle = await readFile("dist/edge.js", "utf8");
 runInNewContext(bundle, {
   Bunny: {
@@ -19,6 +21,24 @@ runInNewContext(bundle, {
       serve(value: Handler) {
         handle = value;
       },
+    },
+  },
+  caches: {
+    async open(name: string) {
+      assert.equal(name, "app-tracking-version-v1");
+      return {
+        async match(key: Request) {
+          return cachedVersions.get(key.url)?.clone();
+        },
+        async put(key: Request, response: Response) {
+          cachedVersions.set(key.url, response.clone());
+        },
+      };
+    },
+  },
+  console: {
+    warn(value: string) {
+      diagnostics.push(value);
     },
   },
   Request,
@@ -125,15 +145,23 @@ environment.set("APP_TRACKING_REPORTING_ENABLED", "0");
 assert.equal((await handle(request(reportingPath))).status, 404);
 environment.set("APP_TRACKING_SERVICE_METRICS_ENABLED", "1");
 const before = databaseRequests;
-assert.equal((await handle(request(path, { headers: { DNT: "1" } }))).status, 200);
-assert.equal(background.length, 0);
+for (const name of ["DNT", "Sec-GPC"]) {
+  const response = await handle(request(path, { headers: { [name]: "1" } }));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("x-app-version-cache"), name === "DNT" ? "MISS" : "HIT");
+  await Promise.all(background);
+}
+assert.equal(background.length, 1, "Only the public metadata cache was written");
 assert.equal(databaseRequests, before);
-assert.equal((await handle(request(path))).status, 200);
+const hit = await handle(request(path));
+assert.equal(hit.status, 200);
+assert.equal(hit.headers.get("x-app-version-cache"), "HIT");
 await Promise.all(background);
-assert.equal(background.length, 1);
+assert.equal(background.length, 2);
 assert.equal(databaseRequests, before + 1);
+assert.deepEqual(diagnostics, ["service_statistics_write_failed"]);
 assert.equal((await handle(request("/health"))).status, 200);
-assert.equal(background.length, 1);
+assert.equal(background.length, 2);
 console.log(
   "Deployment bundle: SDK registration, version contract, and health passed (local runtime harness).",
 );

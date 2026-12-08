@@ -246,3 +246,20 @@ export function notice(
     stale: r.stale || now - timestamp(r.checked_at)! >= HOUR,
   };
 }
+
+const CI_FLAGS = [
+  "CI",
+  "GITHUB_ACTIONS",
+  "GITLAB_CI",
+  "BUILDKITE",
+  "CIRCLECI",
+  "JENKINS_URL",
+  "TF_BUILD",
+];
+
+export function detectUpdateCI(env: Readonly<Record<string, string | undefined>>): boolean {
+  return CI_FLAGS.some((name) => {
+    const value = env[name]?.toLowerCase();
+    return value !== undefined && !["", "0", "false"].includes(value);
+  });
+}

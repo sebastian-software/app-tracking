@@ -2,7 +2,9 @@ use super::{Client, Collection, Error, State, Store, SystemContext};
 use serde::Serialize;
 use std::io::{BufRead, IsTerminal, Read, Write};
 
-const REMINDER_INTERVAL_MS: u64 = 14 * 86_400_000;
+const DAY_MS: u64 = 86_400_000;
+const REMINDER_DELAYS: [u64; 6] = [1, 3, 7, 14, 30, 90];
+const LEGACY_REMINDER_STEP: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReminderAnswer {
@@ -93,7 +95,8 @@ impl Client {
         })
     }
 
-    /// Offer optional reporting now or, after deferral, at most every 14 days.
+    /// Offer optional reporting now or on eligible calls after successive delays.
+    /// Deferrals wait 1, 3, 7, 14, 30, and 90 days, then repeat the schedule.
     ///
     /// Reuses existing grants and refusals. A blank answer chooses "later";
     /// "no" or "never" permanently declines further reminders. Only a later
@@ -142,26 +145,41 @@ impl Client {
         if !interactive || self.interaction == Interaction::Never || self.policy.ci {
             return Ok(PermissionOutcome::Unavailable);
         }
-        {
+        let delay_days = {
             let mut store = Store::open(self, true)?.ok_or(Error::State)?;
             if let Some(outcome) = self.permission(&store.state) {
                 return Ok(outcome);
             }
-            if store
-                .state
-                .last_permission_prompt_at
-                .is_some_and(|last| at.saturating_sub(last) < REMINDER_INTERVAL_MS)
-            {
-                return Ok(PermissionOutcome::Unavailable);
-            }
-            // Claim before displaying, so concurrent invocations and interrupted
-            // dialogs cannot prompt repeatedly. Release all locks before input.
+            let last = store.state.last_permission_prompt_at;
+            let previous = store
+                .permission_reminder()?
+                .filter(|reminder| last.is_none_or(|last| reminder.at >= last))
+                .or_else(|| {
+                    last.map(|at| super::state::PermissionReminder {
+                        at,
+                        step: LEGACY_REMINDER_STEP,
+                    })
+                });
+            let step = if let Some(previous) = previous {
+                let delay = REMINDER_DELAYS.get(previous.step).ok_or(Error::State)?;
+                if at.saturating_sub(previous.at) < delay * DAY_MS {
+                    return Ok(PermissionOutcome::Unavailable);
+                }
+                (previous.step + 1) % REMINDER_DELAYS.len()
+            } else {
+                0
+            };
+            // Save the claim before display. The separate file keeps older
+            // clients able to read choices and lets a newer claim survive an
+            // interruption before saving the legacy timestamp.
+            store.save_permission_reminder(super::state::PermissionReminder { at, step })?;
             store.state.last_permission_prompt_at = Some(at);
             store.save()?;
-        }
+            REMINDER_DELAYS[step]
+        };
         // Reuse the ordinary grant/refusal race handling and scope checks.
         self.request_with(message, interactive, |_| {
-            Ok(match answer(&self.reminder_message(message))? {
+            Ok(match answer(&self.reminder_message(message, delay_days))? {
                 Some(ReminderAnswer::Allow) => Some(true),
                 Some(ReminderAnswer::Never) => Some(false),
                 Some(ReminderAnswer::Later) | None => None,
@@ -275,13 +293,14 @@ impl Client {
         text
     }
 
-    fn reminder_message(&self, reason: &str) -> String {
+    fn reminder_message(&self, reason: &str, delay_days: u64) -> String {
         let mut text = format!(
             "\nIs {} working well for you?\nYou can help shape its next improvements by sharing optional usage statistics.\n",
             self.tool
         );
         text.push_str(&self.permission_disclosure(reason));
-        text.push_str("Your choice does not affect how you use the tool. You can change it in the tool's settings.\n\nWould you like to share optional usage statistics?\n\n  yes    Allow optional usage reporting\n  later  Ask again in 14 days (default)\n  never  Do not ask again\n\nYour choice [later]: ");
+        let unit = if delay_days == 1 { "day" } else { "days" };
+        text.push_str(&format!("Your choice does not affect how you use the tool. You can change it in the tool's settings.\n\nWould you like to share optional usage statistics?\n\n  yes    Allow optional usage reporting\n  later  Ask again in {delay_days} {unit} (default)\n  never  Do not ask again\n\nYour choice [later]: "));
         text
     }
 
@@ -472,54 +491,116 @@ mod tests {
     }
 
     #[test]
-    fn reminder_deferrals_are_private_and_recur_only_after_fourteen_days() {
+    fn reminder_deferrals_follow_the_shared_schedule_and_remain_private() {
+        let directory = tempfile::tempdir().unwrap();
+        let delays: Vec<u64> = serde_json::from_str(include_str!(
+            "../../../../contracts/reminder-schedule.fixture.json"
+        ))
+        .unwrap();
+        let mut at = 1_000_000;
+        for days in delays {
+            let client = super::super::tests::client(directory.path());
+            assert_eq!(
+                client
+                    .request_reminder_with("Help prioritize improvements.", true, at, |text| {
+                        assert!(text.contains("Data: usage counts"));
+                        assert!(text.contains("never  Do not ask again"));
+                        let unit = if days == 1 { "day" } else { "days" };
+                        assert!(
+                            text.contains(&format!("later  Ask again in {days} {unit} (default)"))
+                        );
+                        Ok(Some(ReminderAnswer::Later))
+                    })
+                    .unwrap(),
+                PermissionOutcome::Unavailable
+            );
+            let state = Store::open(&client, false).unwrap().unwrap().state;
+            assert_eq!(state.last_permission_prompt_at, Some(at));
+            assert!(state.opt_in.is_none() && state.identity.is_none());
+            assert!(state.open.is_empty() && state.batches.is_empty() && state.job.is_none());
+            for time in [at - 1, at, at + days * DAY_MS - 1] {
+                assert_eq!(
+                    client
+                        .request_reminder_with("Purpose", true, time, |_| panic!(
+                            "cooldown must survive reconstruction and clock rollback"
+                        ))
+                        .unwrap(),
+                    PermissionOutcome::Unavailable
+                );
+            }
+            at += days * DAY_MS;
+        }
+        let client = super::super::tests::client(directory.path());
+        assert_eq!(
+            client
+                .request_reminder_with("Purpose", true, at, |_| Ok(Some(ReminderAnswer::Allow)))
+                .unwrap(),
+            PermissionOutcome::Granted
+        );
+        assert_eq!(
+            client
+                .request_reminder_with("Purpose", true, at + 100 * DAY_MS, |_| panic!(
+                    "an existing grant must not be requested again"
+                ))
+                .unwrap(),
+            PermissionOutcome::Granted
+        );
+    }
+
+    #[test]
+    fn reminder_retains_the_legacy_cooldown_and_recovers_partial_writes() {
         let directory = tempfile::tempdir().unwrap();
         let client = super::super::tests::client(directory.path());
         let at = 1_000_000;
+        {
+            let mut store = Store::open(&client, true).unwrap().unwrap();
+            store.state.last_permission_prompt_at = Some(at);
+            store.save().unwrap();
+        }
+        let due = at + 14 * DAY_MS;
         assert_eq!(
             client
-                .request_reminder_with("Help prioritize improvements.", true, at, |text| {
-                    assert!(text.contains("Is fixture working well for you?"));
-                    assert!(text.contains("Data: usage counts"));
-                    assert!(text.contains("later  Ask again in 14 days (default)"));
-                    assert!(text.contains("never  Do not ask again"));
-                    assert!(text.contains("OS family/version"));
+                .request_reminder_with("Purpose", true, due - 1, |_| panic!("legacy cooldown"))
+                .unwrap(),
+            PermissionOutcome::Unavailable
+        );
+        assert_eq!(
+            client
+                .request_reminder_with("Purpose", true, due, |text| {
+                    assert!(text.contains("Ask again in 30 days"));
                     Ok(Some(ReminderAnswer::Later))
                 })
                 .unwrap(),
             PermissionOutcome::Unavailable
         );
-        let state = Store::open(&client, false).unwrap().unwrap().state;
-        assert_eq!(state.last_permission_prompt_at, Some(at));
-        assert!(state.opt_in.is_none());
-        assert!(state.identity.is_none());
-        assert!(state.open.is_empty() && state.batches.is_empty() && state.job.is_none());
-        let client = super::super::tests::client(directory.path());
-        for time in [at - 1, at, at + REMINDER_INTERVAL_MS - 1] {
-            assert_eq!(
-                client
-                    .request_reminder_with("Purpose", true, time, |_| panic!(
-                        "cooldown must survive reconstruction and clock rollback"
-                    ))
-                    .unwrap(),
-                PermissionOutcome::Unavailable
-            );
+
+        // Simulate a crash after the next claim is saved but before the legacy timestamp.
+        let interrupted_at = due + 30 * DAY_MS;
+        {
+            let store = Store::open(&client, false).unwrap().unwrap();
+            store
+                .save_permission_reminder(super::super::state::PermissionReminder {
+                    at: interrupted_at,
+                    step: 5,
+                })
+                .unwrap();
         }
         assert_eq!(
             client
-                .request_reminder_with("Purpose", true, at + REMINDER_INTERVAL_MS, |_| Ok(Some(
-                    ReminderAnswer::Allow
-                )))
+                .request_reminder_with("Purpose", true, interrupted_at + 89 * DAY_MS, |_| {
+                    panic!("newer claim should survive the crash")
+                })
                 .unwrap(),
-            PermissionOutcome::Granted
+            PermissionOutcome::Unavailable
         );
         assert_eq!(
             client
-                .request_reminder_with("Purpose", true, at + 10 * REMINDER_INTERVAL_MS, |_| panic!(
-                    "an existing grant must not be requested again"
-                ))
+                .request_reminder_with("Purpose", true, interrupted_at + 90 * DAY_MS, |text| {
+                    assert!(text.contains("Ask again in 1 day (default)"));
+                    Ok(Some(ReminderAnswer::Later))
+                })
                 .unwrap(),
-            PermissionOutcome::Granted
+            PermissionOutcome::Unavailable
         );
     }
 
@@ -542,7 +623,7 @@ mod tests {
             );
             assert_eq!(
                 client
-                    .request_reminder_with("Purpose", true, 100 * REMINDER_INTERVAL_MS, |_| panic!(
+                    .request_reminder_with("Purpose", true, 100 * DAY_MS, |_| panic!(
                         "a refusal must not expire"
                     ))
                     .unwrap(),
@@ -555,7 +636,7 @@ mod tests {
         client.set_opt_in(false).unwrap();
         assert_eq!(
             client
-                .request_reminder_with("Purpose", true, 100 * REMINDER_INTERVAL_MS, |_| panic!(
+                .request_reminder_with("Purpose", true, 100 * DAY_MS, |_| panic!(
                     "withdrawal must not trigger reminders"
                 ))
                 .unwrap(),

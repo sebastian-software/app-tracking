@@ -149,6 +149,64 @@ async function boundedFile(path: string): Promise<string> {
     return "";
   }
 }
+async function linuxRelease() {
+  const release = await boundedFile("/etc/os-release");
+  const field = (name: string) =>
+    new RegExp("^" + name + "=(.*)$", "m")
+      .exec(release)?.[1]
+      .trim()
+      .replace(/^["']|["']$/g, "") ?? "";
+  const id = field("ID");
+  const distribution = [
+    "ubuntu",
+    "debian",
+    "fedora",
+    "arch",
+    "alpine",
+    "nixos",
+    "rhel",
+    "centos",
+    "rocky",
+    "opensuse",
+    "linuxmint",
+    "pop",
+  ].includes(id)
+    ? id
+    : id
+      ? "other"
+      : "unknown";
+  return { distribution, version: numericVersion(field("VERSION_ID")) };
+}
+
+/** Read the product release only when an eligible update request is due. */
+export async function updatePlatform(signal?: AbortSignal): Promise<string> {
+  const platform = os.platform();
+  let label = "other",
+    version = "";
+  if (platform === "darwin") {
+    label = "macos";
+    version = await new Promise<string>((resolve) => {
+      execFile(
+        "/usr/bin/sw_vers",
+        ["-productVersion"],
+        { timeout: 100, maxBuffer: 128, signal },
+        (error, stdout) => resolve(error ? "" : stdout),
+      );
+    });
+  } else if (platform === "win32") {
+    label = "windows";
+    version = os.release();
+  } else if (platform === "linux") {
+    label = "linux";
+    const release = await linuxRelease();
+    if (release.distribution !== "other" && release.distribution !== "unknown") {
+      label += "-" + release.distribution;
+      version = release.version;
+    }
+  }
+  return label + "/" + numericVersion(version).split(".").slice(0, 3).join(".");
+}
+
 export async function systemContext(profile: string): Promise<Record<string, unknown> | undefined> {
   if (profile === "none") return;
   const platform = os.platform();
@@ -180,35 +238,11 @@ export async function systemContext(profile: string): Promise<Record<string, unk
   // product value unknown rather than labeling Darwin as a macOS version.
   if (platform === "win32") result.os_version = numericVersion(os.release());
   if (platform === "linux") {
-    const release = await boundedFile("/etc/os-release");
-    const field = (name: string) =>
-      new RegExp(`^${name}=(.*)$`, "m")
-        .exec(release)?.[1]
-        .trim()
-        .replace(/^["']|["']$/g, "") ?? "";
-    const id = field("ID");
-    const distribution = [
-      "ubuntu",
-      "debian",
-      "fedora",
-      "arch",
-      "alpine",
-      "nixos",
-      "rhel",
-      "centos",
-      "rocky",
-      "opensuse",
-      "linuxmint",
-      "pop",
-    ].includes(id)
-      ? id
-      : id
-        ? "other"
-        : "unknown";
-    result.os_version = numericVersion(field("VERSION_ID"));
+    const { distribution, version } = await linuxRelease();
+    result.os_version = version;
     result.linux = {
       distribution,
-      distribution_version: result.os_version,
+      distribution_version: version,
       kernel_version: numericVersion(os.release()),
     };
   }

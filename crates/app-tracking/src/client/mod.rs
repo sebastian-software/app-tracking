@@ -1,7 +1,7 @@
 //! Unified counter and resource client with library-owned persistent settings.
 //!
 //! `request_opt_in` owns the permission dialog and saved choice. The optional
-//! `request_opt_in_reminder` repeats a deferred choice after 14 days; `record`
+//! `request_opt_in_reminder` repeats a deferred choice with increasing delays; `record`
 //! and `download` apply the saved choice. `set_opt_in` supports explicit settings changes.
 //! Metrics declare their collection route and finite dimensions at construction.
 //! Import/construction never collects information or creates state. Reporting
@@ -29,6 +29,7 @@ pub use profile::{PROFILE_CONSENT_REVISION, PROFILE_NOTICE, ProfilePermissionSta
 pub use public_usage::{
     PUBLIC_USAGE_CONSENT_REVISION, PUBLIC_USAGE_NOTICE, PublicUsagePermissionStatus,
 };
+pub(crate) use system::update_platform;
 pub use system::{LinuxInfo, SystemInfo};
 pub use worker::BACKGROUND_WORKER_ARGUMENT;
 

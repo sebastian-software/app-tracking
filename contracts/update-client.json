@@ -11,6 +11,39 @@
     "checked_at": "2026-10-30T12:00:00Z",
     "stale": false
   },
+  "palamedes_user_agents": [
+    { "installed": "2.1.1", "service_metrics": true, "user_agent": "Palamedes/2.1.1" },
+    { "installed": "2.1.1", "service_metrics": false, "user_agent": "app-tracking-update-client" },
+    {
+      "installed": "2.1.1-rc.1",
+      "service_metrics": true,
+      "user_agent": "app-tracking-update-client"
+    },
+    {
+      "installed": "2.1.1+local",
+      "service_metrics": true,
+      "user_agent": "app-tracking-update-client"
+    },
+    {
+      "installed": "12345.1.1",
+      "service_metrics": true,
+      "user_agent": "app-tracking-update-client"
+    },
+    {
+      "installed": "9999.9999.9999",
+      "service_metrics": true,
+      "user_agent": "Palamedes/9999.9999.9999"
+    }
+  ],
+  "update_ci": [
+    { "env": {}, "expected": false },
+    { "env": { "CI": "0", "GITHUB_ACTIONS": "FALSE", "BUILDKITE": "" }, "expected": false },
+    { "env": { "CI": "true" }, "expected": true },
+    { "env": { "CI": "false", "GITLAB_CI": "1" }, "expected": true },
+    { "env": { "JENKINS_URL": "private" }, "expected": true },
+    { "env": { "TF_BUILD": "True" }, "expected": true },
+    { "env": { "OTHER_CI": "1" }, "expected": false }
+  ],
   "precedence": [
     {
       "installed": "1.2.2",

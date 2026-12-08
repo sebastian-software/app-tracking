@@ -50,12 +50,16 @@ withdrawal, then shows deletion as unverified if it was not acknowledged.
 
 A separate [service-statistics path](docs/service-statistics.md) can count
 functional version requests by day, tool, distribution/channel, and response
-category without usage consent. It stores shared counters, with no client
-identifier or device query, and honors DNT/GPC. Rust uses
+category without usage consent. Eligible Palamedes clients can also supply
+their running stable version, operating system, CI flag, and Node.js major when
+available for separate daily counts.
+The service stores shared counters without a client identifier and honors
+DNT/GPC. Rust uses
 `UpdateClient::with_service_metrics(false)`; Node uses `serviceMetrics: false`.
 Both retain functional update checks.
 The path has its own deployment switch and private reporting API; it measures
-origin request demand, not users, installations, or local invocations.
+version requests handled by the Edge Script. One installation can contribute
+multiple requests.
 
 The [measurement decision](docs/adr/0010-metrics-purposes-and-consent.md) records
 the objective of maximum useful measurement without unnecessary consent,
@@ -185,7 +189,7 @@ each task shows Rust followed by Node.js, including deliberate differences.
 | Task                                                                                                               | Rust                                                                   | Node.js                                                |
 | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------------------ |
 | [Independent update checks](docs/client-comparison.md#check-for-updates)                                           | `UpdateClient::check`                                                  | `UpdateClient.check`                                   |
-| [Ordinary consent and 14-day reminders](docs/client-comparison.md#ask-for-reporting-permission)                    | `request_opt_in`, `request_opt_in_reminder`                            | `requestOptIn`, `requestOptInReminder`                 |
+| [Ordinary consent and spaced reminders](docs/client-comparison.md#ask-for-reporting-permission)                    | `request_opt_in`, `request_opt_in_reminder`                            | `requestOptIn`, `requestOptInReminder`                 |
 | [Consent-gated repository context](docs/client-comparison.md#supply-optional-repository-context-lazily)            | `with_project_context`                                                 | Lazy `projectContext` option                           |
 | [Hosted reporting and per-session counters](docs/client-comparison.md#use-hosted-reporting-from-a-library)         | `Client::hosted`, `record_once`                                        | `hostedReportingClient`, `recordOnce`                  |
 | [Registered counters and background handoff](docs/client-comparison.md#record-an-actual-invocation)                | `record`, `flush_in_background`; host handles worker entry             | `record`, `flushInBackground`; package owns worker     |

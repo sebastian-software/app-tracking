@@ -80,6 +80,74 @@ fn service_statistics_opt_out_preserves_update_delivery() {
 }
 
 #[test]
+fn update_ci_uses_only_the_shared_flags() {
+    let contract: Value =
+        serde_json::from_str(include_str!("../fixtures/update-client.json")).unwrap();
+    for case in contract["update_ci"].as_array().unwrap() {
+        let actual = wire::detect_ci(|name| case["env"][name].as_str().map(str::to_owned));
+        assert_eq!(actual, case["expected"].as_bool().unwrap(), "{case}");
+    }
+    for value in ["024", "+24", "24.1", "24 suffix", "1000", "0"] {
+        assert_eq!(wire::nodejs_major(value), None);
+    }
+    assert_eq!(wire::nodejs_major("24"), Some(24));
+}
+
+#[test]
+fn palamedes_version_is_sent_only_for_eligible_service_statistics() {
+    let contract: Value =
+        serde_json::from_str(include_str!("../fixtures/update-client.json")).unwrap();
+    for case in contract["palamedes_user_agents"].as_array().unwrap() {
+        let installed = case["installed"].as_str().unwrap();
+        let enabled = case["service_metrics"].as_bool().unwrap();
+        let expected = case["user_agent"].as_str().unwrap();
+        let expected = if expected.starts_with("Palamedes/") {
+            let ci = u8::from(wire::palamedes_ci());
+            let major = std::env::var("PALAMEDES_NPM_NODE_MAJOR").ok();
+            let nodejs = major
+                .as_deref()
+                .and_then(wire::nodejs_major)
+                .map(|value| format!("; nodejs/{value}"))
+                .unwrap_or_default();
+            format!(
+                "{expected} ({}; ci={ci}{nodejs})",
+                crate::client::update_platform()
+            )
+        } else {
+            expected.into()
+        };
+        let mut release = fixture();
+        release["tool_id"] = json!("palamedes");
+        release["distribution"] = json!("github");
+        release["latest_version"] = json!("3.0.0");
+        release["release_url"] =
+            json!("https://github.com/sebastian-software/palamedes/releases/tag/palamedes-v3.0.0");
+        let (base, request, join) = server(200, release.to_string(), "", Duration::ZERO);
+        let dir = tempfile::tempdir().unwrap();
+        let tool = Tool::new("palamedes", installed, "github", "stable").unwrap();
+        UpdateClient::new(&base, dir.path(), tool)
+            .unwrap()
+            .with_service_metrics(enabled)
+            .check_at(Mode::Enabled, now())
+            .unwrap();
+        let request = request.recv().unwrap();
+        assert!(
+            request.lines().any(
+                |line| line
+                    .split_once(": ")
+                    .is_some_and(|(name, value)| name.eq_ignore_ascii_case("user-agent")
+                        && value == expected)
+            )
+        );
+        assert_eq!(
+            request.to_ascii_lowercase().contains("dnt: 1\r\n"),
+            !enabled
+        );
+        join.join().unwrap();
+    }
+}
+
+#[test]
 fn semver_precedence_is_local_and_build_metadata_does_not_create_updates() {
     for (installed, expected) in [
         ("1.2.2", true),

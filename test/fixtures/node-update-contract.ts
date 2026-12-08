@@ -1,5 +1,6 @@
 export {
   compare,
+  detectUpdateCI,
   version,
   release,
   freshResponse,

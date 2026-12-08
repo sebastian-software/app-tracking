@@ -428,6 +428,13 @@ pub(super) fn lock(path: &Path) -> Result<Guard, Error> {
     }
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PermissionReminder {
+    pub at: u64,
+    pub step: usize,
+}
+
 pub(super) struct Store {
     _lock: Guard,
     directory: PathBuf,
@@ -511,6 +518,35 @@ impl Store {
         lock(&self.directory.join("network.lock"))
     }
 
+    pub fn permission_reminder(&self) -> Result<Option<PermissionReminder>, Error> {
+        let path = self.directory.join("permission-reminder.json");
+        match fs::symlink_metadata(&path) {
+            Ok(_) => {
+                let mut bytes = Vec::new();
+                private_file(&path, false)?
+                    .take(257)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| Error::State)?;
+                if bytes.len() > 256 {
+                    return Err(Error::State);
+                }
+                let reminder: PermissionReminder =
+                    serde_json::from_slice(&bytes).map_err(|_| Error::State)?;
+                if reminder.at > 253402300799999 {
+                    return Err(Error::State);
+                }
+                Ok(Some(reminder))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(Error::State),
+        }
+    }
+
+    pub fn save_permission_reminder(&self, reminder: PermissionReminder) -> Result<(), Error> {
+        let bytes = serde_json::to_vec(&reminder).map_err(|_| Error::State)?;
+        self.write_file("permission-reminder.json", &bytes)
+    }
+
     pub fn save(&mut self) -> Result<(), Error> {
         let bytes = loop {
             let bytes = serde_json::to_vec(&self.state).map_err(|_| Error::State)?;
@@ -522,14 +558,18 @@ impl Store {
             };
             self.state.dropped = self.state.dropped.saturating_add(u64::from(row.count));
         };
-        let target = self.directory.join("state.json");
+        self.write_file("state.json", &bytes)
+    }
+
+    fn write_file(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
+        let target = self.directory.join(name);
         // Validate the existing target, including a dangling symlink.
         if fs::symlink_metadata(&target).is_ok() {
             drop(private_file(&target, false)?);
         }
         let mut temporary =
             tempfile::NamedTempFile::new_in(&self.directory).map_err(|_| Error::State)?;
-        temporary.write_all(&bytes).map_err(|_| Error::State)?;
+        temporary.write_all(bytes).map_err(|_| Error::State)?;
         temporary.as_file().sync_all().map_err(|_| Error::State)?;
         temporary.persist(target).map_err(|_| Error::State)?;
         #[cfg(unix)]

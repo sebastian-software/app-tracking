@@ -1,4 +1,5 @@
 import type { Distribution } from "./catalog.ts";
+import { parsePalamedesAgent } from "./palamedes-version.ts";
 
 export type VersionStatus = 200 | 304 | 503;
 export interface VersionObservation {
@@ -6,27 +7,35 @@ export interface VersionObservation {
   distribution: string;
   channel: string;
   status: VersionStatus;
+  clientVersion?: string;
+  platform?: string;
+  ci?: boolean;
+  nodeMajor?: number;
 }
 export type VersionObserver = (observation: VersionObservation) => void;
 export interface ServiceMetricsStorage {
   countVersionRequest(observation: VersionObservation, signal: AbortSignal): Promise<unknown>;
 }
 
-// Only catalog values and response categories cross this boundary. Never pass a
-// Request, URL, client address, header, or reporting identity to storage.
+// Only reviewed categories cross this boundary. Never pass a request, URL,
+// address, raw header, or reporting identity to storage.
 export function observeVersion(
   request: Request,
   entry: Distribution,
   status: VersionStatus,
   observer?: VersionObserver,
 ) {
-  if (request.headers.get("dnt") === "1" || request.headers.get("sec-gpc") === "1") return;
+  if (!observer || request.headers.get("dnt") === "1" || request.headers.get("sec-gpc") === "1")
+    return;
   try {
-    observer?.({
+    const client =
+      entry.tool === "palamedes" ? parsePalamedesAgent(request.headers.get("user-agent")) : {};
+    observer({
       tool: entry.tool,
       distribution: entry.distribution,
       channel: entry.channel,
       status,
+      ...client,
     });
   } catch {
     // Optional statistics must never change update availability.
@@ -36,8 +45,10 @@ export function observeVersion(
 export function createServiceMetrics(
   storage: () => ServiceMetricsStorage | undefined,
   waitUntil: (work: Promise<unknown>) => void,
+  writeFailed: () => void = () => {},
 ): VersionObserver {
   let pending = 0;
+  let nextFailureNotice = 0;
   return (observation) => {
     // Bound optional work during an outage. There is no request-level queue or
     // retry: an unknown commit outcome must not be counted twice.
@@ -45,7 +56,16 @@ export function createServiceMetrics(
     pending++;
     const work = Promise.resolve()
       .then(() => storage()?.countVersionRequest(observation, AbortSignal.timeout(1000)))
-      .catch(() => undefined)
+      .catch(() => {
+        const now = Date.now();
+        if (now < nextFailureNotice) return;
+        nextFailureNotice = now + 60_000;
+        try {
+          writeFailed();
+        } catch {
+          // A diagnostic must not turn a background write into an unhandled rejection.
+        }
+      })
       .finally(() => {
         pending--;
       });

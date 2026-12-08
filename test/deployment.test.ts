@@ -60,6 +60,37 @@ test("publication orders upload, publish and purge; a failed publish does not pu
   await assert.rejects(publish(api, target, "synthetic bundle", "invalid"));
 });
 
+test("publication verifies the requested edge phase after publish and before purge", async () => {
+  let phase = 0;
+  let ignore = false;
+  const calls: string[] = [];
+  const api: BunnyApi = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
+    calls.push(method + " " + path);
+    if (path === "/pullzone/2" && method === "GET") return { EdgeScriptExecutionPhase: phase } as T;
+    if (path === "/pullzone/2" && method === "POST" && !ignore)
+      phase = (body as { EdgeScriptExecutionPhase: number }).EdgeScriptExecutionPhase;
+    return undefined as T;
+  };
+  const target = { scriptId: 1, zoneId: 2, base: "https://example.com" };
+  await publish(api, target, "synthetic bundle", "a".repeat(40), 2);
+  assert.deepEqual(calls, [
+    "POST /compute/script/1/code",
+    "POST /compute/script/1/publish",
+    "GET /pullzone/2",
+    "POST /pullzone/2",
+    "GET /pullzone/2",
+    "POST /pullzone/2/purgeCache",
+  ]);
+  assert.equal(phase, 2);
+  calls.length = 0;
+  ignore = true;
+  await assert.rejects(
+    publish(api, target, "synthetic rollback", "b".repeat(40), 0),
+    /did not converge/,
+  );
+  assert.ok(calls.every((call) => !call.endsWith("purgeCache")));
+});
+
 test("deployment probe rejects a stale revision and uncached private-route violations", async () => {
   const { verifyDeployment } = await import("../scripts/verify-deployment.ts");
   const revision = "a".repeat(40);
@@ -70,6 +101,7 @@ test("deployment probe rejects a stale revision and uncached private-route viola
     if (url.pathname.startsWith("/v1/versions/")) {
       if (url.search || String(input).endsWith("?"))
         return Response.json({ error: { code: "invalid_request" } }, { status: 400, headers });
+      assert.equal(new Headers(init?.headers).get("dnt"), "1");
       headers.set("ETag", '"synthetic"');
       headers.set("CDN-Cache", "HIT");
       if (new Headers(init?.headers).has("if-none-match"))
@@ -88,6 +120,19 @@ test("deployment probe rejects a stale revision and uncached private-route viola
     return new Response(null, { status: 404, headers });
   };
   await verifyDeployment("https://example.com", revision, fake);
+  const preCache: typeof fetch = async (input, init) => {
+    const response = await fake(input, init);
+    if (response.headers.get("cdn-cache") === "HIT") {
+      response.headers.delete("cdn-cache");
+      response.headers.set("cache-control", "no-cache");
+      response.headers.set("x-app-version-cache", "HIT");
+    }
+    return response;
+  };
+  await verifyDeployment("https://example.com", revision, preCache, false, false, true, true);
+  await assert.rejects(
+    verifyDeployment("https://example.com", revision, fake, false, false, true, true),
+  );
   const reporting: typeof fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
     if (path === "/admin/login" || path === "/admin/logout") {
