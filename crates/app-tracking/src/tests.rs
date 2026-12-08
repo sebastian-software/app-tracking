@@ -80,6 +80,72 @@ fn service_statistics_opt_out_preserves_update_delivery() {
 }
 
 #[test]
+fn repository_device_origin_is_lazy_and_respects_the_statistics_opt_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut release = fixture();
+    release["tool_id"] = json!("palamedes");
+    release["distribution"] = json!("github");
+    let (base, request, join) = server(200, release.to_string(), "", Duration::ZERO);
+    let updates = UpdateClient::new(
+        &base,
+        dir.path(),
+        Tool::new("palamedes", "1.0.0", "github", "stable").unwrap(),
+    )
+    .unwrap();
+    for mode in [Mode::Disabled, Mode::Offline] {
+        assert!(
+            updates
+                .check_at_with_origin(mode, now(), || panic!("disabled"))
+                .unwrap()
+                .is_none()
+        );
+    }
+    let updates = updates.with_service_metrics(false);
+    updates
+        .check_at_with_origin(Mode::Enabled, now(), || panic!("statistics disabled"))
+        .unwrap();
+    let request = request.recv().unwrap().to_lowercase();
+    assert!(request.contains("dnt: 1\r\n"));
+    assert!(!request.contains("app-tracking-repository-device:"));
+    updates
+        .with_service_metrics(true)
+        .check_at_with_origin(Mode::Enabled, now() + 1, || panic!("cached"))
+        .unwrap();
+    join.join().unwrap();
+}
+
+#[test]
+fn palamedes_update_sends_the_combined_hash_without_its_inputs() {
+    let origin = "git@github.com:example-org/test-repository.git";
+    let Some(pair) = repository_device::pair(
+        project::Origin::Present(origin.into()),
+        repository_device::machine_id,
+    ) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut release = fixture();
+    release["tool_id"] = json!("palamedes");
+    release["distribution"] = json!("github");
+    let (base, request, join) = server(200, release.to_string(), "", Duration::ZERO);
+    let updates = UpdateClient::new(
+        &base,
+        dir.path(),
+        Tool::new("palamedes", "1.0.0", "github", "stable").unwrap(),
+    )
+    .unwrap();
+    updates
+        .check_at_with_origin(Mode::Enabled, now(), || {
+            project::Origin::Present(origin.into())
+        })
+        .unwrap();
+    let request = request.recv().unwrap().to_lowercase();
+    assert!(request.contains(&format!("app-tracking-repository-device: {pair}\r\n")));
+    assert!(!request.contains(origin));
+    join.join().unwrap();
+}
+
+#[test]
 fn update_ci_uses_only_the_shared_flags() {
     let contract: Value =
         serde_json::from_str(include_str!("../fixtures/update-client.json")).unwrap();

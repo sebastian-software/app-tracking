@@ -49,6 +49,10 @@ export const adminHTML = `<!doctype html>
 <thead><tr><th scope="col">Operating system / version</th><th scope="col" class="number">Requests</th></tr></thead>
 <tbody id="service-platforms"></tbody></table></div>
 </section>
+<section id="service-repository-devices-panel" class="panel system-panel" aria-labelledby="service-repository-devices-title" hidden>
+<div class="panel-heading"><h3 id="service-repository-devices-title">Palamedes repository–device pairs</h3></div>
+<p class="table-note"><strong id="service-repository-devices"></strong> distinct pairs in the selected period, within the last 30 UTC days.</p>
+</section>
 <section id="service-context-panel" class="panel system-panel" aria-labelledby="service-context-title" hidden>
 <div class="panel-heading"><h3 id="service-context-title">Palamedes CI and Node.js</h3></div>
 <p class="muted table-note">CI checks run in the background. Runners may stop them at job cleanup. Node.js versions count when a Node.js process participates in the check.</p>
@@ -84,7 +88,7 @@ export const adminJS = String.raw`
     for (const name of ['invocations','installations','projects','unknown']) $(name).textContent = '—';
     for (const name of ['chart','commands','versions','systems','months','history-breakdowns','history-month','profiles','service-rows','service-versions','service-platforms','service-context']) $(name).replaceChildren();
     $('profiles-total').textContent='';$('history-suppressed').textContent=''; $('snapshot').textContent = ''; $('command-count').textContent = ''; $('version-count').textContent = '';
-    $('service-total').textContent = ''; $('service-empty').hidden = true; $('service-table').hidden = true; $('service-versions-panel').hidden = true; $('service-platforms-panel').hidden = true; $('service-context-panel').hidden = true;
+    $('service-total').textContent = ''; $('service-empty').hidden = true; $('service-table').hidden = true; $('service-versions-panel').hidden = true; $('service-platforms-panel').hidden = true; $('service-context-panel').hidden = true; $('service-repository-devices-panel').hidden = true; $('service-repository-devices').textContent = '';
     $('coverage').hidden = true; $('empty').hidden = true; $('truncated').hidden = true; $('event-truncated').hidden = true;
   }
   async function signout() {
@@ -203,6 +207,10 @@ export const adminJS = String.raw`
     if(result.scope.tool==='all'||result.scope.tool==='palamedes') {
       serviceBreakdown('versions',(result.palamedes_versions??[]).map(item=>[item.version,item.count]));
       serviceBreakdown('platforms',(result.palamedes_platforms??[]).map(item=>[platformLabel(item.platform),item.count]));
+      if(result.palamedes_repository_devices!==undefined) {
+        $('service-repository-devices').textContent=format(result.palamedes_repository_devices);
+        $('service-repository-devices-panel').hidden=false;
+      }
       const contextLabels={'ci/yes':'CI detected','ci/no':'CI not detected'};
       serviceBreakdown('context',(result.palamedes_context??[]).map(item=>[
         contextLabels[item.context]??'Node.js '+item.context.slice('nodejs/'.length),item.count

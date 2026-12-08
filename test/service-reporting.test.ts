@@ -16,6 +16,7 @@ const fixture = (): ServiceRequestResult => ({
   coverage: { unit: "origin_version_requests", retained_from: "2024-10-29", clipped: false },
   palamedes_versions: [{ version: "2.1.1", count: "10" }],
   palamedes_platforms: [{ platform: "windows/10.0.26100", count: "5" }],
+  palamedes_repository_devices: "7",
   palamedes_context: [
     { context: "ci/yes", count: "3" },
     { context: "nodejs/24", count: "4" },
@@ -41,6 +42,7 @@ test("service statistics require existing reporting authorization and project on
         return {
           ...fixture(),
           private: "secret",
+          repository_device_hashes: ["ab".repeat(32)],
           palamedes_versions: [{ version: "2.1.1", count: "10", userAgent: "private" }],
           palamedes_platforms: [
             { platform: "windows/10.0.26100", count: "5", userAgent: "private" },
@@ -78,6 +80,10 @@ test("service statistics reject unbounded queries, wrong scope, private labels, 
     checkedServiceRequests({ ...fixture(), rows: [...fixture().rows, ...fixture().rows] }, query),
   );
   assert.throws(() => checkedServiceRequests({ ...fixture(), scope: { tool: "dalo" } }, query));
+  for (const count of ["114689", "1\n", -1, "ab".repeat(32)])
+    assert.throws(() =>
+      checkedServiceRequests({ ...fixture(), palamedes_repository_devices: count }, query),
+    );
   for (const context of ["ci/0", "nodejs/024", "nodejs/24.1", "ci/private"])
     assert.throws(() =>
       checkedServiceRequests({ ...fixture(), palamedes_context: [{ context, count: "1" }] }, query),

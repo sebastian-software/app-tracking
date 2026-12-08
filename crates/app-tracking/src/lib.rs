@@ -27,6 +27,7 @@ mod cache;
 pub mod client;
 pub use client::cli;
 pub mod project;
+mod repository_device;
 pub mod telemetry;
 mod wire;
 
@@ -186,6 +187,19 @@ impl UpdateClient {
     /// Failures/stale responses back off for 5, 10, 20, 40, then 60 minutes.
     /// A persistent pre-request claim also suppresses retries after abrupt exit.
     pub fn check(&self, mode: Mode) -> Result<Option<Update>, Error> {
+        self.check_with_repository_origin(mode, || project::Origin::Unavailable)
+    }
+
+    /// Check for updates with an optional Palamedes repository-device statistic.
+    ///
+    /// Supply the origin only when the host's policy permits standard-mode
+    /// collection. The callback runs only for an eligible network request with
+    /// service statistics enabled. Missing metadata leaves the update intact.
+    pub fn check_with_repository_origin(
+        &self,
+        mode: Mode,
+        repository_origin: impl FnOnce() -> project::Origin,
+    ) -> Result<Option<Update>, Error> {
         if mode != Mode::Enabled {
             return Ok(None);
         }
@@ -193,10 +207,20 @@ impl UpdateClient {
             .duration_since(UNIX_EPOCH)
             .map_err(|_| Error::InvalidConfiguration)?
             .as_secs();
-        self.check_at(mode, now)
+        self.check_at_with_origin(mode, now, repository_origin)
     }
 
+    #[cfg(test)]
     fn check_at(&self, mode: Mode, now: u64) -> Result<Option<Update>, Error> {
+        self.check_at_with_origin(mode, now, || project::Origin::Unavailable)
+    }
+
+    fn check_at_with_origin(
+        &self,
+        mode: Mode,
+        now: u64,
+        repository_origin: impl FnOnce() -> project::Origin,
+    ) -> Result<Option<Update>, Error> {
         if mode != Mode::Enabled {
             return Ok(None);
         }
@@ -220,6 +244,7 @@ impl UpdateClient {
                 &state,
                 now,
                 self.service_metrics,
+                repository_origin,
             ) {
                 Ok((release, etag)) => {
                     state.etag = etag;

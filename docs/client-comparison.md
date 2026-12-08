@@ -144,7 +144,7 @@ and [Node policy](../packages/node-client/README.md#integrate-a-tool).
 
 ## Check for updates
 
-This task needs no reporting client, identity, consent, or repository context.
+A basic check needs only the update client.
 Both examples opt out of service statistics while keeping functional checks.
 For Palamedes, enabling service statistics allows both clients to include the
 running stable version, OS, CI flag, and Node.js major when available in the
@@ -194,6 +194,35 @@ SemVer locally, back off after failure/stale results, and throttle notices.
 Rust completes synchronously. Node must be awaited, or cancelled and then
 awaited before exit. Do not install or execute anything from update metadata;
 installation-specific guidance belongs to the host.
+
+### Include a Palamedes repository–device statistic
+
+Use an update client with service statistics enabled. Only supply an origin
+callback after the host has resolved that standard-mode collection is allowed.
+Both SDKs read the Git origin and machine ID only when an eligible request is
+due. The request supplies a combined pseudonymous hash. See the
+[service statistics contract](service-statistics.md#palamedes-repositorydevice-pairs)
+for normalization, retention, and supported systems.
+
+**Rust**
+
+```rust
+use app_tracking::{Mode, project::git_origin};
+
+let update = updates.check_with_repository_origin(Mode::Enabled, || git_origin(checkout))?;
+```
+
+**Node.js**
+
+```ts
+import { gitOrigin } from "@sebastian-software/app-tracking";
+
+const update = await updates.check("enabled", {
+  repositoryOrigin: () => gitOrigin(checkout),
+});
+```
+
+When the host declines to send the pair, use the basic check without the callback.
 
 ## Supply optional repository context lazily
 

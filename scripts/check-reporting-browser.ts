@@ -21,6 +21,7 @@ const storage: () => ReportingStorage = () => ({
       period: { from: query.from, until: query.until, covered_from: query.from },
       scope: { tool: query.tool },
       coverage: { unit: "origin_version_requests", retained_from: "2025-01-01", clipped: false },
+      ...(["all", "palamedes"].includes(query.tool) ? { palamedes_repository_devices: "7" } : {}),
       palamedes_versions: ["all", "palamedes"].includes(query.tool)
         ? [{ version: "2.1.1", count: "12" }]
         : [],
@@ -215,6 +216,11 @@ try {
     .getByText("Node.js 24")
     .waitFor();
   assert.equal(await page.locator("#service-context").innerText(), "CI detected\t2\nNode.js 24\t4");
+  assert.equal(await page.locator("#service-repository-devices").innerText(), "7");
+  assert.match(
+    await page.locator("#service-repository-devices-panel").innerText(),
+    /last 30 UTC days/,
+  );
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.ok(
