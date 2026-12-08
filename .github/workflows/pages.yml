@@ -46,7 +46,8 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm format:check
       - run: pnpm typecheck
-      - run: pnpm exec playwright install --with-deps chromium
+      # Ubuntu's hosted image already provides the Chromium runtime libraries.
+      - run: pnpm exec playwright install --only-shell chromium
       - run: node scripts/check-site-browser.ts
       - name: Retain website screenshots
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

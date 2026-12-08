@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.9.0...app-tracking-v0.10.0) (2026-12-08)
+
+
+### Features
+
+* **statistics:** count Palamedes repository-device pairs ([#145](https://github.com/sebastian-software/app-tracking/issues/145)) ([6e618af](https://github.com/sebastian-software/app-tracking/commit/6e618afb1c1189b21144ed1bf52620e44cbd515c))
+
 ## [0.9.0](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.8.0...app-tracking-v0.9.0) (2026-12-08)
 
 
