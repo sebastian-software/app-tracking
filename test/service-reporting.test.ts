@@ -15,6 +15,7 @@ const fixture = (): ServiceRequestResult => ({
   scope: { tool: "all" },
   coverage: { unit: "origin_version_requests", retained_from: "2024-10-29", clipped: false },
   palamedes_versions: [{ version: "2.1.1", count: "10" }],
+  palamedes_platforms: [{ platform: "windows/10.0.26100", count: "5" }],
   rows: [
     {
       day: "2026-10-28",
@@ -37,6 +38,9 @@ test("service statistics require existing reporting authorization and project on
           ...fixture(),
           private: "secret",
           palamedes_versions: [{ version: "2.1.1", count: "10", userAgent: "private" }],
+          palamedes_platforms: [
+            { platform: "windows/10.0.26100", count: "5", userAgent: "private" },
+          ],
           rows: fixture().rows.map((r) => ({ ...r, ip: "secret" })),
         };
       },
@@ -70,6 +74,17 @@ test("service statistics reject unbounded queries, wrong scope, private labels, 
     checkedServiceRequests({ ...fixture(), rows: [...fixture().rows, ...fixture().rows] }, query),
   );
   assert.throws(() => checkedServiceRequests({ ...fixture(), scope: { tool: "dalo" } }, query));
+  for (const platforms of [
+    [{ platform: "linux-private/24.4", count: "1" }],
+    [
+      { platform: "macos/15.5", count: "1" },
+      { platform: "macos/15.5", count: "2" },
+    ],
+    [{ platform: "macos/15.5", count: "-5" }],
+  ])
+    assert.throws(() =>
+      checkedServiceRequests({ ...fixture(), palamedes_platforms: platforms }, query),
+    );
   for (const versions of [
     [{ version: "2.1.1+private", count: "1" }],
     [

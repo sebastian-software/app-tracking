@@ -24,6 +24,9 @@ const storage: () => ReportingStorage = () => ({
       palamedes_versions: ["all", "palamedes"].includes(query.tool)
         ? [{ version: "2.1.1", count: "12" }]
         : [],
+      palamedes_platforms: ["all", "palamedes"].includes(query.tool)
+        ? [{ platform: "linux-ubuntu/24.4", count: "9" }]
+        : [],
       rows:
         query.tool === "ardo"
           ? []
@@ -196,6 +199,11 @@ try {
     .getByText("2.1.1")
     .waitFor();
   assert.equal(await page.locator("#service-versions").innerText(), "2.1.1\t12");
+  await page
+    .getByRole("region", { name: "Palamedes operating system counts" })
+    .getByText("Linux / ubuntu 24.04")
+    .waitFor();
+  assert.equal(await page.locator("#service-platforms").innerText(), "Linux / ubuntu 24.04\t9");
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.ok(

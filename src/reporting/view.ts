@@ -40,6 +40,14 @@ export const adminHTML = `<!doctype html>
 <div id="service-versions-table" class="table-scroll" tabindex="0" role="region" aria-label="Running Palamedes version counts"><table>
 <thead><tr><th scope="col">Version</th><th scope="col" class="number">Requests</th></tr></thead>
 <tbody id="service-versions"></tbody></table></div>
+</section>
+<section id="service-platforms-panel" class="panel system-panel" aria-labelledby="service-platforms-title" hidden>
+<div class="panel-heading"><h3 id="service-platforms-title">Palamedes operating systems</h3></div>
+<p class="muted table-note">Update requests with a reported operating system during the selected period.</p>
+<p id="service-platforms-empty" class="empty" hidden>No Palamedes operating systems were reported for this period.</p>
+<div id="service-platforms-table" class="table-scroll" tabindex="0" role="region" aria-label="Palamedes operating system counts"><table>
+<thead><tr><th scope="col">Operating system / version</th><th scope="col" class="number">Requests</th></tr></thead>
+<tbody id="service-platforms"></tbody></table></div>
 </section></section>
 <aside id="usage-measurement" class="measurement"><h3>What these numbers mean</h3><p>These are metric-specific observations, installations, and repository projects from consenting tool users. Legacy CLI invocations and generic events are separate; they are never added together. Downloads, actual language use (including cache hits), and dependency grammar loads answer different questions. Language-use source categories distinguish explicit and dependency loads; the integrating tool defines the exact counting boundary. They are not counts of people or all users. Local and CI activity are measured separately.</p><p>Project identities are shared across clones and tools. Installation identities are scoped to a tool. Period-wide unique counts are calculated for the whole selected window; daily unique counts must not be added together.</p><p>Recent days can change as delayed batches arrive. Deletion and expiry remove contributions from subsequent queries. Detailed usage is retained for 90 days. Separately permitted, screened monthly summaries can be retained for 24 months. A deletion can invalidate a historical month when its source data can no longer be recomputed. No reports does not mean no users; these totals cannot establish adoption outside the reporting population.</p></aside>
 </section><p id="status" role="status" aria-live="polite"></p><button id="retry" hidden>Try again</button></main>
@@ -66,9 +74,9 @@ export const adminJS = String.raw`
   function clear() {
     latest = undefined; historyResult = undefined; $('period').textContent = 'Usage overview';
     for (const name of ['invocations','installations','projects','unknown']) $(name).textContent = '—';
-    for (const name of ['chart','commands','versions','systems','months','history-breakdowns','history-month','profiles','service-rows','service-versions']) $(name).replaceChildren();
+    for (const name of ['chart','commands','versions','systems','months','history-breakdowns','history-month','profiles','service-rows','service-versions','service-platforms']) $(name).replaceChildren();
     $('profiles-total').textContent='';$('history-suppressed').textContent=''; $('snapshot').textContent = ''; $('command-count').textContent = ''; $('version-count').textContent = '';
-    $('service-total').textContent = ''; $('service-empty').hidden = true; $('service-table').hidden = true; $('service-versions-panel').hidden = true;
+    $('service-total').textContent = ''; $('service-empty').hidden = true; $('service-table').hidden = true; $('service-versions-panel').hidden = true; $('service-platforms-panel').hidden = true;
     $('coverage').hidden = true; $('empty').hidden = true; $('truncated').hidden = true; $('event-truncated').hidden = true;
   }
   async function signout() {
@@ -136,6 +144,32 @@ export const adminJS = String.raw`
     for(const item of result.combinations){const tr=document.createElement('tr'),label=document.createElement('td'),number=document.createElement('td');label.textContent=item.tools.join(' + ');number.className='number';number.textContent=format(item.profiles);tr.append(label,number);$('profiles').append(tr);}
     status(result.enabled?(result.combinations.length?'Overlap loaded for the complete selected period.':'No eligible linked reports are available for this period.'):'Profile linking is not enabled. Independent tool reporting remains available.');
   }
+  function platformLabel(platform) {
+    const [system,version]=platform.split('/');
+    const name=({macos:'macOS',windows:'Windows',linux:'Linux',other:'Other'})[system]
+      ?? 'Linux / '+system.slice('linux-'.length);
+    if(version==='unknown') return name+' (version unknown)';
+    const display=system==='linux-ubuntu'
+      ? version.split('.').map((part,index)=>index===1?part.padStart(2,'0'):part).join('.')
+      : version;
+    return name+' '+display;
+  }
+  function serviceBreakdown(name, entries) {
+    const prefix='service-'+name;
+    $(prefix+'-panel').hidden=false;
+    $(prefix+'-empty').hidden=entries.length>0;
+    $(prefix+'-table').hidden=entries.length===0;
+    for(const [label,value] of entries) {
+      const row=document.createElement('tr');
+      const nameCell=document.createElement('td');
+      const countCell=document.createElement('td');
+      nameCell.textContent=label;
+      countCell.textContent=format(value);
+      countCell.className='number';
+      row.append(nameCell,countCell);
+      $(prefix).append(row);
+    }
+  }
   function renderService(result) {
     $('workspace').hidden=false; $('login').hidden=true; $('signout').hidden=false;
     $('period').textContent=result.period.covered_from+' — '+addDay(result.period.until,-1);
@@ -159,21 +193,8 @@ export const adminJS = String.raw`
       $('service-rows').append(tr);
     }
     if(result.scope.tool==='all'||result.scope.tool==='palamedes') {
-      const versions=result.palamedes_versions??[];
-      $('service-versions-panel').hidden=false;
-      $('service-versions-empty').hidden=versions.length>0;
-      $('service-versions-table').hidden=versions.length===0;
-      const rows=versions.map((item)=>{
-        const tr=document.createElement('tr');
-        const version=document.createElement('td');
-        const count=document.createElement('td');
-        version.textContent=item.version;
-        count.textContent=format(item.count);
-        count.className='number';
-        tr.append(version,count);
-        return tr;
-      });
-      $('service-versions').replaceChildren(...rows);
+      serviceBreakdown('versions',(result.palamedes_versions??[]).map(item=>[item.version,item.count]));
+      serviceBreakdown('platforms',(result.palamedes_platforms??[]).map(item=>[platformLabel(item.platform),item.count]));
     }
     status(hasRows?'Version request counts loaded. Today may be partial.':'No version request counts loaded.');
   }

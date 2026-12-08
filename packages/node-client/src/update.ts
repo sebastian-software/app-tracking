@@ -4,6 +4,7 @@ import { isAbsolute, join } from "node:path";
 import { isIP } from "node:net";
 import { directory, lock, random, type Lease } from "./state.ts";
 import { endpoint, readBody, request } from "./transport.ts";
+import { updatePlatform } from "./context.ts";
 import { TrackingError } from "./types.ts";
 import { strictJSON } from "../../../src/telemetry/json.ts";
 import { isPalamedesVersion } from "../../../src/palamedes-version.ts";
@@ -236,9 +237,10 @@ export class UpdateClient {
         this.#options.serviceMetrics &&
         this.#options.tool === "palamedes" &&
         isPalamedesVersion(this.#options.version)
-          ? "Palamedes/" + this.#options.version
+          ? "Palamedes/" + this.#options.version + " (" + (await updatePlatform(signal)) + ")"
           : "app-tracking-update-client",
     };
+    cancelled(signal);
     if (!this.#options.serviceMetrics) headers.DNT = "1";
     let cached;
     try {

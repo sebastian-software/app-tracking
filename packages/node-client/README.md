@@ -282,8 +282,8 @@ try {
 `check` accepts `enabled`, `disabled`, or `offline`. The last two perform no
 filesystem or network work. `DO_NOT_TRACK` and `serviceMetrics: false` suppress
 service statistics and use the generic User-Agent while preserving functional
-checks. When service statistics are allowed, Palamedes uses its stable version
-in the User-Agent. Reporting refusal has no effect on updates. Results contain `latestVersion`, `releaseUrl`, and `stale`; no remote
+checks. When service statistics are allowed, Palamedes includes its stable
+version and a bounded operating system version in the User-Agent. Reporting refusal has no effect on updates. Results contain `latestVersion`, `releaseUrl`, and `stale`; no remote
 shell command is accepted, installed, or executed.
 
 There is one HTTP attempt per due call with the same **200 ms total network

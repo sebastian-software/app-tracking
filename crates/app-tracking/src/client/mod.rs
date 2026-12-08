@@ -29,6 +29,7 @@ pub use profile::{PROFILE_CONSENT_REVISION, PROFILE_NOTICE, ProfilePermissionSta
 pub use public_usage::{
     PUBLIC_USAGE_CONSENT_REVISION, PUBLIC_USAGE_NOTICE, PublicUsagePermissionStatus,
 };
+pub(crate) use system::update_platform;
 pub use system::{LinuxInfo, SystemInfo};
 pub use worker::BACKGROUND_WORKER_ARGUMENT;
 

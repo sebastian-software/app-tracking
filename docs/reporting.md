@@ -179,8 +179,9 @@ owns query fields, 24-month retention, origin-only coverage, and deployment.
 Select **Version requests** in the dashboard to see the same daily counts by
 route and response status. They describe requests reaching the version service,
 with no installation, project, or local/CI attribution. For Palamedes, the
-report also shows counts by running version for the selected period. These
-are version-bearing checks. An empty date range
+report also shows separate counts by running version and operating system
+for the selected period. These breakdowns cover checks that report the
+respective field. An empty date range
 can reflect disabled collection or a lack of eligible requests. Client and CDN
 cache hits can bypass the service. Keep these counts separate from CLI and
 event counts.

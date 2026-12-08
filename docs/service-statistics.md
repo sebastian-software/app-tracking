@@ -15,15 +15,25 @@ Palamedes requests also increment a separate counter keyed by server UTC day
 and the running stable version. Rust and Node send `Palamedes/<version>` when
 service statistics are allowed. The service accepts only that exact
 User-Agent shape and three canonical decimal version components from 0 to 9999. Older clients, other products, prereleases, and custom build metadata
-are excluded from the version breakdown. The raw User-Agent, IP address,
+are excluded from the version breakdown.
+
+Eligible Palamedes clients also attach the OS platform and version, for example
+`Palamedes/2.1.1 (macos/15.5)`. The OS breakdown counts a bounded macOS product
+version, Windows release with build number, or a reviewed Linux distribution and
+its release version, with at most three numeric components. For Linux, the
+client reads the distribution and release from `/etc/os-release`. Missing
+versions are grouped as `unknown`. Unknown Linux distributions and other
+platforms use a family label with an unknown version. The server counts OS
+labels by UTC day in a separate aggregate. The database does not store a joint
+Palamedes-version and OS breakdown. The raw User-Agent, IP address,
 request timestamp, and installation or repository identifiers are never
 stored in these counters.
 Invalid requests, health, admin, and telemetry requests are excluded. No
 local/CI classification is inferred from headers or addresses.
 
-Each daily group caps at one trillion requests. The Palamedes breakdown has
-at most 128 distinct version buckets per UTC day. The base route count still
-includes otherwise eligible requests when that limit is reached. Counters are
+Each daily group caps at one trillion requests. Each Palamedes breakdown has
+at most 128 distinct buckets per UTC day. The base route count still includes
+otherwise eligible requests when a limit is reached. Counters are
 retained for 24 calendar months, excluded from reads on expiry, and removed by bounded
 maintenance. These service groups contain no individual history to link or
 delete. They do not enter monthly history, cross-tool profiles, or public-usage
@@ -60,8 +70,10 @@ The running-version breakdown uses the version already compiled into the
 binary, without a separate request or system probe. The client deliberately
 transmits that field for aggregate release-adoption and security-update
 measurement. The base route assessment does not establish a legal basis for
-this additional field. Review the intended rollout and disclose the field
-before distributing version-bearing clients.
+this additional field. The OS breakdown also reads data from the device and
+has a distinct collection purpose, compatibility and support planning. Review
+both additional fields for the intended markets and disclose them before
+distributing clients that send them.
 
 A new CLI analytics request is a different acquisition path. Command/version
 or local language-use reporting needs a separate assessment even without an
@@ -92,9 +104,10 @@ its cache/ETag behavior. Accounting is best effort.
 ## Deployment and private reads
 
 Migration `0013-service-statistics.sql` adds the route counters and
-`0015-palamedes-version-statistics.sql` adds the Palamedes version counters.
-Runtime gets constrained writes via `count_version_request_v1` and
-`count_palamedes_version_request_v1`. Reporting gets only the aggregate read
+`0015-palamedes-version-statistics.sql` and
+`0016-palamedes-platform-statistics.sql` add the Palamedes breakdowns.
+Runtime gets constrained writes via `count_version_request_v1`,
+`count_palamedes_version_request_v1`, and `count_palamedes_platform_request_v1`. Reporting gets only the aggregate read
 `admin_service_requests_v1`.
 Neither gets table access or the other role's capability. The migration also
 prevents opt-out event definitions from selecting device/project collectors.
@@ -122,7 +135,8 @@ uses existing WorkOS session and same-origin checks. `from` is inclusive,
 bounded windows. Tools are `all`, `ardo`, `dalo`, or `palamedes`. Other
 parameters, including client/CI/project filters, are rejected. Results contain
 `schema_version`, `period`, `scope`, `coverage`, and aggregate `rows` with
-decimal-string counts. `palamedes_versions` shows the total per running
-version across the selected period for `all` and `palamedes`. Expired windows
+decimal-string counts. For `all` and `palamedes`, `palamedes_versions` and
+`palamedes_platforms` show separate totals per running version and operating
+system across the selected period. Expired windows
 return `outside_retention`. The
 authenticated dashboard's **Version requests** report uses this API.

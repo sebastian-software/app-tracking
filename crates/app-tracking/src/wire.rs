@@ -103,7 +103,7 @@ pub(crate) fn fetch(
             .into_iter()
             .all(|n| n <= 9999)
     {
-        format!("Palamedes/{version}")
+        format!("Palamedes/{version} ({})", crate::client::update_platform())
     } else {
         "app-tracking-update-client".into()
     };

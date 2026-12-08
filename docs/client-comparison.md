@@ -147,7 +147,7 @@ and [Node policy](../packages/node-client/README.md#integrate-a-tool).
 This task needs no reporting client, identity, consent, or repository context.
 Both examples opt out of service statistics while keeping functional checks.
 For Palamedes, enabling service statistics allows both clients to include the
-running stable version in the User-Agent. Both examples use the generic
+running stable version and operating system in the User-Agent. Both examples use the generic
 User-Agent even if integrated into Palamedes. The host decides whether a check
 and a notice fit the current command/output.
 

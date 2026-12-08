@@ -19,6 +19,7 @@ export async function grantRuntime(url: string, role: string): Promise<void> {
     GRANT EXECUTE ON FUNCTION app_tracking.register_installation(text,uuid,text,text,timestamptz,text),
       app_tracking.count_version_request_v1(text,text,text,integer),
       app_tracking.count_palamedes_version_request_v1(text,text,integer,text),
+      app_tracking.count_palamedes_platform_request_v1(text,text,integer,text,text),
       app_tracking.accept_batch(text,uuid,text,uuid,text,jsonb),
       app_tracking.revoke_installation(text,uuid,text),
       app_tracking.register_installation_v1(text,uuid,text,text,timestamptz,text),

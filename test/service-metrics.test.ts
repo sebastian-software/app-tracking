@@ -86,6 +86,48 @@ test("version statistics extract only a stable Palamedes product version", async
   ]);
 });
 
+test("operating system breakdown is limited to the exact Palamedes agent format", async () => {
+  const values: VersionObservation[] = [];
+  const handle = createHandler(
+    { now: () => NOW, fetch: async () => Response.json(metricsDocument()) },
+    (value) => values.push(value),
+  );
+  const route = "/v1/versions/palamedes/github/stable";
+  for (const platform of [
+    "macos/15.5",
+    "windows/10.0.26100",
+    "linux-ubuntu/24.4",
+    "linux-arch/unknown",
+    "linux/unknown",
+    "other/unknown",
+  ]) {
+    await handle(
+      request(route, { headers: { "User-Agent": "Palamedes/2.1.1 (" + platform + ")" } }),
+    );
+    assert.equal(values.at(-1)?.platform, platform);
+    assert.equal(values.at(-1)?.clientVersion, "2.1.1");
+  }
+  for (const value of [
+    "linux-private/2",
+    "linux/6.7",
+    "macos/15.0.1.2",
+    "windows/10.0.123456",
+    "macos/15.05",
+    "linux-ubuntu/24.4 private",
+    "windows/10.0.26100; host=private",
+  ]) {
+    await handle(request(route, { headers: { "User-Agent": "Palamedes/2.1.1 (" + value + ")" } }));
+    assert.equal(values.at(-1)?.platform, undefined);
+    assert.equal(values.at(-1)?.clientVersion, undefined);
+  }
+  const total = values.length;
+  for (const name of ["DNT", "Sec-GPC"])
+    await handle(
+      request(route, { headers: { "User-Agent": "Palamedes/2.1.1 (macos/15.5)", [name]: "1" } }),
+    );
+  assert.equal(values.length, total);
+});
+
 test("statistics do not wait for writes, bound pending work, and recover after failure", async () => {
   const work: Promise<unknown>[] = [];
   let release: () => void = () => {};

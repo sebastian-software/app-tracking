@@ -87,6 +87,11 @@ fn palamedes_version_is_sent_only_for_eligible_service_statistics() {
         let installed = case["installed"].as_str().unwrap();
         let enabled = case["service_metrics"].as_bool().unwrap();
         let expected = case["user_agent"].as_str().unwrap();
+        let expected = if expected.starts_with("Palamedes/") {
+            format!("{expected} ({})", crate::client::update_platform())
+        } else {
+            expected.into()
+        };
         let mut release = fixture();
         release["tool_id"] = json!("palamedes");
         release["distribution"] = json!("github");

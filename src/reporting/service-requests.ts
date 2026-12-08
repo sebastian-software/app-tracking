@@ -1,5 +1,5 @@
 import { catalog } from "../catalog.ts";
-import { isPalamedesVersion } from "../palamedes-version.ts";
+import { isPalamedesPlatform, isPalamedesVersion } from "../palamedes-version.ts";
 import { utcDay } from "./contract.ts";
 import { record } from "../telemetry/contract.ts";
 
@@ -22,6 +22,7 @@ export interface ServiceRequestResult {
     count: string;
   }[];
   palamedes_versions?: { version: string; count: string }[];
+  palamedes_platforms?: { platform: string; count: string }[];
 }
 export function serviceQuery(url: URL): ServiceQuery {
   for (const key of url.searchParams.keys()) {
@@ -103,27 +104,38 @@ export function checkedServiceRequests(value: unknown, query: ServiceQuery): Ser
       count: row.count,
     };
   });
-  let versions: ServiceRequestResult["palamedes_versions"];
-  if (value.palamedes_versions !== undefined) {
-    const days = (Date.parse(query.until) - Date.parse(coveredFrom)) / 86_400_000;
-    const maxRows = query.tool === "all" || query.tool === "palamedes" ? days * 128 : 0;
-    if (!Array.isArray(value.palamedes_versions) || value.palamedes_versions.length > maxRows)
-      throw invalid();
-    const seenVersions = new Set<string>();
-    versions = value.palamedes_versions.map((row) => {
+  const days = (Date.parse(query.until) - Date.parse(coveredFrom)) / 86_400_000;
+  const maxRows = query.tool === "all" || query.tool === "palamedes" ? days * 128 : 0;
+  const maxCount = BigInt(days) * 1000000000000n;
+  const breakdown = (
+    input: unknown,
+    key: "version" | "platform",
+    valid: (value: unknown) => value is string,
+  ) => {
+    if (input === undefined) return;
+    if (!Array.isArray(input) || input.length > maxRows) throw invalid();
+    const seen = new Set<string>();
+    return input.map((row) => {
+      if (!record(row)) throw invalid();
+      const label = row[key];
       if (
-        !record(row) ||
-        !isPalamedesVersion(row.version) ||
-        seenVersions.has(row.version) ||
+        !valid(label) ||
+        seen.has(label) ||
         typeof row.count !== "string" ||
         !/^[1-9][0-9]{0,13}$/.test(row.count) ||
-        BigInt(row.count) > BigInt(days) * 1000000000000n
+        BigInt(row.count) > maxCount
       )
         throw invalid();
-      seenVersions.add(row.version);
-      return { version: row.version, count: row.count };
+      seen.add(label);
+      return { label, count: row.count };
     });
-  }
+  };
+  const versions = breakdown(value.palamedes_versions, "version", isPalamedesVersion)?.map(
+    ({ label, count }) => ({ version: label, count }),
+  );
+  const platforms = breakdown(value.palamedes_platforms, "platform", isPalamedesPlatform)?.map(
+    ({ label, count }) => ({ platform: label, count }),
+  );
   return {
     schema_version: 1,
     period: { from: query.from, until: query.until, covered_from: value.period.covered_from },
@@ -135,5 +147,6 @@ export function checkedServiceRequests(value: unknown, query: ServiceQuery): Ser
     },
     rows,
     ...(versions === undefined ? {} : { palamedes_versions: versions }),
+    ...(platforms === undefined ? {} : { palamedes_platforms: platforms }),
   };
 }

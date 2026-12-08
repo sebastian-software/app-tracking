@@ -85,6 +85,18 @@ export function createStorage(url: string) {
   }
   return {
     countVersionRequest(observation: VersionObservation, signal: AbortSignal) {
+      if (observation.clientVersion !== undefined && observation.platform !== undefined)
+        return query(
+          "SELECT app_tracking.count_palamedes_platform_request_v1($1,$2,$3,$4,$5) AS result",
+          [
+            observation.distribution,
+            observation.channel,
+            observation.status,
+            observation.clientVersion,
+            observation.platform,
+          ],
+          signal,
+        );
       if (observation.clientVersion !== undefined)
         return query(
           "SELECT app_tracking.count_palamedes_version_request_v1($1,$2,$3,$4) AS result",

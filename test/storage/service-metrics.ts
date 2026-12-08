@@ -106,6 +106,63 @@ export async function serviceMetricsIntegration(admin: string, runtime: string, 
       psql(url, "SELECT * FROM app_tracking.palamedes_version_requests_v1 LIMIT 1"),
     );
   }
+  const platformWrite = await psql(
+    runtime,
+    `BEGIN;
+    SELECT app_tracking.count_palamedes_platform_request_v1('github','stable',200,'2.1.1','windows/10.0.26100');
+    ROLLBACK;`,
+  );
+  assert.equal(JSON.parse(platformWrite).status, "counted");
+  const platforms = (
+    await psql(
+      admin,
+      `BEGIN; SET LOCAL ROLE "${owner}";
+    SELECT app_tracking.admin_service_requests_v1(CURRENT_DATE,CURRENT_DATE+1,'palamedes');
+    SELECT app_tracking.count_palamedes_platform_request_v1('npm','stable',304,'2.1.1','macos/15.5');
+    SELECT app_tracking.count_palamedes_platform_request_v1('github','stable',200,'2.0.0','macos/15.5');
+    SELECT app_tracking.count_palamedes_platform_request_v1('github','stable',503,'2.1.1','linux-ubuntu/24.4');
+    SELECT app_tracking.count_palamedes_platform_request_v1('github','stable',200,'2.0.0','linux-private/24.4');
+    SELECT app_tracking.admin_service_requests_v1(CURRENT_DATE,CURRENT_DATE+1,'palamedes');
+    SELECT app_tracking.admin_service_requests_v1(CURRENT_DATE,CURRENT_DATE+1,'dalo');
+    INSERT INTO app_tracking.palamedes_platform_requests_v1 VALUES('1900-01-01','macos/15.5',1);
+    SELECT app_tracking.maintain_service_requests_v1(1000);
+    SELECT count(*) FROM app_tracking.palamedes_platform_requests_v1 WHERE day='1900-01-01';
+    SELECT count(app_tracking.count_palamedes_platform_request_v1('github','stable',200,'2.1.1','macos/1234.'||n))
+      FROM generate_series(1,130) n;
+    SELECT count(*) FROM app_tracking.palamedes_platform_requests_v1 WHERE day=CURRENT_DATE;
+    ROLLBACK;`,
+    )
+  ).split("\n");
+  const beforePlatforms = JSON.parse(platforms[0]!) as ServiceRequestResult;
+  const afterPlatforms = JSON.parse(platforms[5]!) as ServiceRequestResult;
+  const platformCount = (data: ServiceRequestResult, label: string) =>
+    BigInt(data.palamedes_platforms?.find((row) => row.platform === label)?.count ?? 0);
+  assert.equal(sum(afterPlatforms) - sum(beforePlatforms), 3n);
+  assert.equal(count(afterPlatforms, "2.1.1") - count(beforePlatforms, "2.1.1"), 2n);
+  assert.equal(
+    platformCount(afterPlatforms, "macos/15.5") - platformCount(beforePlatforms, "macos/15.5"),
+    2n,
+  );
+  assert.equal(
+    platformCount(afterPlatforms, "linux-ubuntu/24.4") -
+      platformCount(beforePlatforms, "linux-ubuntu/24.4"),
+    1n,
+  );
+  assert.equal(JSON.parse(platforms[4]!).error, "invalid_request");
+  assert.deepEqual(JSON.parse(platforms[6]!).palamedes_platforms, []);
+  assert.equal(platforms[8], "0");
+  assert.equal(platforms[10], "128");
+  checkedServiceRequests(afterPlatforms, { ...afterPlatforms.period, tool: "palamedes" });
+  await assert.rejects(
+    psql(
+      reporter,
+      "SELECT app_tracking.count_palamedes_platform_request_v1('github','stable',200,'2.1.1','macos/15.5')",
+    ),
+  );
+  for (const url of [runtime, reporter])
+    await assert.rejects(
+      psql(url, "SELECT * FROM app_tracking.palamedes_platform_requests_v1 LIMIT 1"),
+    );
   const reported = JSON.parse(
     await psql(
       reporter,
@@ -123,7 +180,7 @@ export async function serviceMetricsIntegration(admin: string, runtime: string, 
   );
   return {
     status: "passed",
-    checks: 24,
+    checks: 36,
     scope: "transaction-rolled-back service aggregates and actual role boundaries",
   };
 }

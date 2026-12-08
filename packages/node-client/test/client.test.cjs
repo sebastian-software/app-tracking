@@ -2238,7 +2238,17 @@ test("installed Palamedes client sends its version only for eligible service sta
   } of updateContract.palamedes_user_agents) {
     const s = await server((req, res) => {
       assert.equal(req.url, "/v1/versions/palamedes/github/stable");
-      assert.equal(req.headers["user-agent"], expected);
+      const agent = req.headers["user-agent"];
+      if (expected.startsWith("Palamedes/")) {
+        assert.equal(agent.slice(0, agent.indexOf(" (")), expected);
+        const platform =
+          { darwin: "macos", win32: "windows", linux: "linux" }[process.platform] ?? "other";
+        assert.ok(agent.slice(expected.length + 2).startsWith(platform));
+        assert.match(agent, /\/[\d.]+\)$|\/unknown\)$/);
+        if (process.platform === "darwin") assert.match(agent, /\(macos\/\d+\.\d+(?:\.\d+)?\)$/);
+      } else {
+        assert.equal(agent, expected);
+      }
       assert.equal(req.headers.dnt, serviceMetrics ? undefined : "1");
       res.setHeader("content-type", "application/json");
       res.end(
