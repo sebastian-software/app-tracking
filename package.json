@@ -21,22 +21,22 @@
   },
   "devDependencies": {
     "@bunny.net/edgescript-sdk": "0.13.0",
-    "@neondatabase/serverless": "1.2.1",
-    "@types/node": "26.6.6",
+    "@neondatabase/serverless": "1.2.2",
+    "@types/node": "26.6.11",
     "@types/proper-lockfile": "4.1.4",
-    "@workos-inc/node": "12.4.0",
+    "@workos-inc/node": "12.4.2",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
     "axe-core": "4.14.1",
     "esbuild": "0.28.2",
-    "jose": "6.2.18",
-    "oxfmt": "0.79.0",
-    "playwright": "1.65.1",
+    "jose": "6.2.19",
+    "oxfmt": "0.81.0",
+    "playwright": "1.65.2",
     "proper-lockfile": "4.1.2",
     "typescript": "7.0.2"
   },
   "engines": {
     "node": ">=26.13.0 <27"
   },
-  "packageManager": "pnpm@12.21.0"
+  "packageManager": "pnpm@12.26.0"
 }
