@@ -53,14 +53,12 @@ export async function checkReportingRead(url: string): Promise<void> {
     stage = "public_storage";
     const projected = await createReportingStorage(url).publicUsage!(AbortSignal.timeout(2800));
     stage = "public_contract";
-    if (
-      !(
-        typeof projected === "object" &&
-        projected !== null &&
-        "error" in projected &&
-        projected.error === "not_found"
-      )
-    )
+    if (!(
+      typeof projected === "object" &&
+      projected !== null &&
+      "error" in projected &&
+      projected.error === "not_found"
+    ))
       checkedPublicUsage(projected);
   } catch (error) {
     console.error("Reporting read check failed: " + stage + ":" + reportingFailureLabel(error));
