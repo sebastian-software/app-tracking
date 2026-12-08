@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.9.0](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.8.0...app-tracking-v0.9.0) (2026-12-08)
+
+
+### Features
+
+* **reporting:** count Palamedes update requests and space out opt-in reminders ([#144](https://github.com/sebastian-software/app-tracking/issues/144)) ([003d8bf](https://github.com/sebastian-software/app-tracking/commit/003d8bf09101dab484016c62f644649b083be5eb))
+* **reporting:** share library setup and session counters ([b89062d](https://github.com/sebastian-software/app-tracking/commit/b89062dbae9a5305066a31ee24f2b9fcd22efc73))
+
+
+### Bug Fixes
+
+* **deps:** update Rust SDK dependencies ([#142](https://github.com/sebastian-software/app-tracking/issues/142)) ([fabb71e](https://github.com/sebastian-software/app-tracking/commit/fabb71e6e4b9945ccdab1dd534ae5db13467ccb0))
+* **deps:** update the Node toolchain and CI dependencies ([#143](https://github.com/sebastian-software/app-tracking/issues/143)) ([83867ab](https://github.com/sebastian-software/app-tracking/commit/83867ab5bca912b9c2278e7dd987125e894371e8))
+
 ## [0.8.0](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.7.1...app-tracking-v0.8.0) (2026-11-23)
 
 
