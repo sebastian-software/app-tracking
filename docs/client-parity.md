@@ -61,6 +61,16 @@ The Git helpers read a single raw local origin and distinguish verified absence
 from failed or ambiguous lookup. Existing consent, identity, reporting,
 persistence, and server contracts continue to apply.
 
+## Hosted library reporting
+
+Both clients configure the same hosted service and use the registered event
+catalog for finite categories. An observation can count once per SDK client
+after it is durably recorded. Declined, vetoed, and failed observations can
+be attempted again if they later become eligible. The Rust client preserves
+its nonblocking lock contract with `Error::Busy` on session contention. The
+Node client coalesces pending calls for a matching key on its async queue.
+See the [paired library setup](client-comparison.md#use-hosted-reporting-from-a-library).
+
 ## Background worker state contention
 
 Both clients briefly retry a busy private-state lock in the background worker,

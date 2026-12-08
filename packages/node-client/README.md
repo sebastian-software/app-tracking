@@ -107,6 +107,13 @@ state and requires both `ciRevision: "telemetry-v1"` and
 environment value never grants usage consent. Offline mode permits already
 consented local counting and blocks all network operations, including deletion.
 
+For the hosted service, `hostedReportingClient` applies the SDK's shared
+origin, state defaults, and environment policy. Use `recordOnce` for
+observations counted once per client instance and `record` for repeated
+observations. The
+[paired integration guide](https://github.com/sebastian-software/app-tracking/blob/main/docs/client-comparison.md#use-hosted-reporting-from-a-library)
+covers explicit settings actions and CI.
+
 ## Download a resource
 
 Supply the exact byte length and SHA-256 from a trusted resource manifest:

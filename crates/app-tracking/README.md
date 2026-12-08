@@ -65,6 +65,13 @@ grants before adopting this API. See the repository's
 [`docs/unified-client.md`](https://github.com/sebastian-software/app-tracking/blob/main/docs/unified-client.md)
 for settings, process policy, limits, cancellation, and rollout details.
 
+For the hosted service, start with `Client::hosted` and `HostedOptions`.
+It applies the SDK's shared origin, state defaults, and environment policy.
+Use `record_once` for observations counted once per client instance and
+`record` for repeated observations. The
+[paired integration guide](https://github.com/sebastian-software/app-tracking/blob/main/docs/client-comparison.md#use-hosted-reporting-from-a-library)
+covers explicit settings actions and CI.
+
 ## Optional monthly history
 
 Ordinary usage grants do not include longer retention. The separate

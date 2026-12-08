@@ -14,6 +14,8 @@ import { withProfile } from "./profile.ts";
 import { reportingVeto, resolvePolicy } from "./policy.ts";
 import { PROFILE_CONSENT_REVISION, PROFILE_NOTICE } from "./permissions.ts";
 import {
+  HOSTED_REPORTING_NOTICE,
+  HOSTED_REPORTING_ORIGIN,
   HISTORY_CONSENT_REVISION,
   HISTORY_NOTICE,
   PUBLIC_USAGE_CONSENT_REVISION,
@@ -45,6 +47,7 @@ import {
   type DownloadOptions,
   type PermissionOutcome,
   type Recorded,
+  type OnceRecorded,
   type Resource,
   type SignedResource,
   type Status,
@@ -53,6 +56,20 @@ import {
 
 declare const __WORKER_PATH__: string;
 const definitions: EventCatalog = catalog.tools;
+const MAX_SESSION_COUNTS = 4096;
+
+function validDimensions(
+  allowedDimensions: EventCatalog[string][string]["dimensions"],
+  dimensions: Dimensions,
+) {
+  return (
+    object(dimensions) &&
+    Object.keys(dimensions).length === Object.keys(allowedDimensions).length &&
+    Object.entries(allowedDimensions).every(
+      ([key, allowed]) => typeof dimensions[key] === "string" && allowed.includes(dimensions[key]),
+    )
+  );
+}
 const bool = (value: unknown) => {
   if (typeof value !== "boolean") fail("Configuration");
   return value;
@@ -63,6 +80,7 @@ export class Client {
   #directory: string;
   #scope: string;
   #metricScope: string;
+  #sessionCounts = new Map<string, "counted" | Promise<Recorded>>();
   #tail: Promise<unknown> = Promise.resolve();
   #pending = 0;
   #worker = false;
@@ -312,6 +330,18 @@ export class Client {
   /** Reconsider a saved refusal or disabled setting after a fresh terminal answer. */
   async requestOptInInSettings(reason: string): Promise<PermissionOutcome> {
     return this.#requestOptIn(reason, "settings");
+  }
+  /** Ask explicitly in settings using the hosted disclosure and the host's purpose. */
+  async requestHostedOptInInSettings(purpose: string): Promise<PermissionOutcome> {
+    if (
+      this.#options.origin !== HOSTED_REPORTING_ORIGIN ||
+      typeof purpose !== "string" ||
+      !purpose.trim()
+    )
+      fail("Configuration");
+    return this.requestOptInInSettings(`${purpose.trim()}
+
+${HOSTED_REPORTING_NOTICE}`);
   }
   /** Offer yes, later (default), or never, at most once every 14 days. */
   async requestOptInReminder(reason: string): Promise<PermissionOutcome> {
@@ -1048,6 +1078,48 @@ export class Client {
       });
     });
   }
+  /** Select a registered value or the catalog's other bucket. */
+  categoryOrOther(metric: string, dimension: string, value: string): string | undefined {
+    const metrics = definitions[this.#options.tool];
+    if (!Object.hasOwn(metrics, metric)) return;
+    const dimensions = metrics[metric].dimensions;
+    if (!Object.hasOwn(dimensions, dimension)) return;
+    const choices = dimensions[dimension];
+    if (choices.includes(value)) return value;
+    if (choices.includes("other")) return "other";
+  }
+
+  /**
+   * Count an opt-in metric/dimension combination at most once per client.
+   * Only a persisted increment consumes it. A later call can retry a
+   * suppressed observation or failed write. A new client starts a new session.
+   */
+  async recordOnce(metric: string, dimensions: Dimensions = {}): Promise<OnceRecorded> {
+    const metrics = definitions[this.#options.tool];
+    if (!Object.hasOwn(metrics, metric) || !object(dimensions)) fail("Configuration");
+    const definition = metrics[metric];
+    const snapshot = { ...dimensions };
+    if (definition.collection !== "opt_in" || !validDimensions(definition.dimensions, snapshot))
+      fail("Configuration");
+    const key = canonical([metric, snapshot]);
+    const existing = this.#sessionCounts.get(key);
+    if (existing === "counted") return "alreadyCounted";
+    if (existing) {
+      const outcome = await existing;
+      return outcome === "counted" ? "alreadyCounted" : outcome;
+    }
+    if (this.#sessionCounts.size >= MAX_SESSION_COUNTS) return "capacityReached";
+    const pending = this.record(metric, snapshot);
+    this.#sessionCounts.set(key, pending);
+    try {
+      const outcome = await pending;
+      if (outcome === "counted") this.#sessionCounts.set(key, outcome);
+      return outcome;
+    } finally {
+      if (this.#sessionCounts.get(key) === pending) this.#sessionCounts.delete(key);
+    }
+  }
+
   record(metric: string, dimensions: Dimensions = {}): Promise<Recorded> {
     return this.#queue(async () => {
       const definition = definitions[this.#options.tool][metric];
@@ -1055,15 +1127,7 @@ export class Client {
       if (this.#veto()) return "suppressed";
       return this.#state(false, async (state) => {
         if (!state || !this.#allowed(state)) return "suppressed";
-        if (
-          !object(dimensions) ||
-          Object.keys(dimensions).length !== Object.keys(definition.dimensions).length ||
-          Object.entries(definition.dimensions).some(
-            ([key, allowed]) =>
-              typeof dimensions[key] !== "string" || !allowed.includes(dimensions[key]),
-          )
-        )
-          fail("Configuration");
+        if (!validDimensions(definition.dimensions, dimensions)) fail("Configuration");
         const timestamp = now();
         const day = Math.floor(timestamp / DAY);
         if (

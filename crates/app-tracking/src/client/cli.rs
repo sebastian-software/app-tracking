@@ -1,29 +1,13 @@
 //! Optional synchronous CLI integration. Hosts select commands, output, and
 //! project scope. Construction does no reporting or permission prompting.
 
-use super::{BACKGROUND_WORKER_ARGUMENT, Client, Dimensions, Error, Recorded, Status, Store};
+use super::{BACKGROUND_WORKER_ARGUMENT, Client, Dimensions, Error, Recorded, Status};
 use crate::telemetry::Policy;
-use serde::Deserialize;
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
-use std::sync::LazyLock;
 use std::{env, fs, io};
 
-/// Standard disclosure for consumers of the hosted Sebastian Software service.
-/// Append it to the tool-specific purpose before asking for consent.
-pub fn hosted_reporting_notice() -> &'static str {
-    #[derive(Deserialize)]
-    struct Notice {
-        notice: String,
-    }
-    static NOTICE: LazyLock<Notice> = LazyLock::new(|| {
-        serde_json::from_str(include_str!(
-            "../../../../contracts/hosted-reporting-notice.json"
-        ))
-        .expect("valid packaged reporting notice")
-    });
-    &NOTICE.notice
-}
+pub use super::hosted::hosted_reporting_notice;
 
 /// Apply the shared CLI environment vetoes to a host policy. Product flags
 /// (including offline mode) are supplied by the host. Environment variables
@@ -238,18 +222,8 @@ impl CliClient {
     /// per-job root and the current revision first. Use only from a dedicated
     /// settings action, never on an ordinary CI command.
     pub fn enable_ci_reporting(&self) -> Result<Status, Error> {
-        if !self.reporting.policy.ci
-            || self.reporting.veto()
-            || self.reporting.is_background_worker()
-        {
-            return Err(Error::Configuration);
-        }
-        let mut store = Store::open(&self.reporting, true)?.ok_or(Error::State)?;
-        let network = store.network_guard()?;
-        self.reporting.save_settings_choice(&mut store, true)?;
-        drop(network);
-        drop(store);
-        self.status()
+        self.reporting
+            .enable_ci_reporting(super::CiConsent::Informed)
     }
 
     /// Withdraw ordinary permission and discard unsent usage.
