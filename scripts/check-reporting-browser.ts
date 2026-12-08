@@ -14,6 +14,28 @@ let requests = 0;
 let handle: ReturnType<typeof createReportingHandler>;
 /* The handler is initialized after the ephemeral port is known. */
 const storage: () => ReportingStorage = () => ({
+  async serviceRequests(query) {
+    requests++;
+    return {
+      schema_version: 1,
+      period: { from: query.from, until: query.until, covered_from: query.from },
+      scope: { tool: query.tool },
+      coverage: { unit: "origin_version_requests", retained_from: "2025-01-01", clipped: false },
+      rows:
+        query.tool === "ardo"
+          ? []
+          : [
+              {
+                day: query.from,
+                tool_id: "palamedes",
+                distribution: "github",
+                channel: "stable",
+                status: 304,
+                count: "42",
+              },
+            ],
+    };
+  },
   async profiles(query) {
     requests++;
     return profileFixture(query);
@@ -150,6 +172,39 @@ try {
   await page.locator("#commands").getByText("ardo", { exact: true }).waitFor();
   assert.match(await page.locator("#commands").innerText(), /command: build/);
   await page.screenshot({ path: "dist/reporting-evidence/ardo.png", fullPage: true });
+  const ardoServiceResponse = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/v1/admin/service-requests",
+  );
+  await page.getByLabel("Report", { exact: true }).selectOption("service");
+  const ardoServiceQuery = new URL((await ardoServiceResponse).url()).searchParams;
+  assert.equal(ardoServiceQuery.get("tool"), "ardo");
+  assert.equal(ardoServiceQuery.has("mode"), false);
+  assert.equal(ardoServiceQuery.has("metric"), false);
+  await page.getByText("No version request counts are available for this period.").waitFor();
+  assert.equal(await page.locator("#service-total").innerText(), "");
+  assert.equal(await page.locator("#mode-filter").isVisible(), false);
+  assert.equal(await page.locator("#detail-report").isVisible(), false);
+  await page.getByLabel("Tool", { exact: true }).selectOption("palamedes");
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await page.getByText("42 requests", { exact: true }).waitFor();
+  assert.match(await page.locator("#service-rows").innerText(), /palamedes \/ github \/ stable/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.ok(
+    await page
+      .locator("#service-table")
+      .evaluate((region) => region.scrollWidth <= region.clientWidth),
+  );
+  await page.screenshot({
+    path: "dist/reporting-evidence/version-requests-mobile.png",
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await page.screenshot({
+    path: "dist/reporting-evidence/version-requests-desktop.png",
+    fullPage: true,
+  });
+  await page.getByLabel("Tool", { exact: true }).selectOption("ardo");
   await page.getByLabel("Report", { exact: true }).selectOption("legacy");
   assert.equal(await page.locator("#tool").inputValue(), "all");
   assert.notEqual(await page.locator("#ardo-option").getAttribute("disabled"), null);

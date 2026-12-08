@@ -5,12 +5,12 @@ export const adminHTML = `<!doctype html>
 <title>Tool usage · app-tracking</title><link rel="stylesheet" href="/admin/style.css"><script src="/admin/app.js" defer></script></head>
 <body><a class="skip" href="#main">Skip to content</a>
 <header class="masthead"><a class="brand" href="/admin"><span aria-hidden="true" class="mark">▥</span> app-tracking</a><span class="private">Maintainer view</span><button id="signout" hidden>Sign out</button></header>
-<main id="main"><section class="intro"><p class="eyebrow">Optional tool reports</p><h1>Tool usage</h1><p>Understand how consenting installations use your tools.</p></section>
+<main id="main"><section class="intro"><h1>Tool usage</h1><p>Review usage reports and demand for the version service.</p></section>
 <section id="login" class="login" aria-labelledby="access-title"><h2 id="access-title">Maintainer access</h2><p>Sign in with your maintainer account to view usage statistics.</p>
 <p><a id="signin" class="signin" href="/admin/login">Continue with WorkOS</a></p>
 <p class="muted">Only approved maintainers can access this view.</p></section>
 <section id="workspace" hidden aria-label="Usage statistics">
-<form id="filters" class="filters"><label>Report<select id="source" aria-label="Report"><option value="legacy">Legacy CLI invocations</option><option value="events">Generic events</option><option value="history">Monthly history</option><option value="profiles">Cross-tool profiles</option></select></label>
+<form id="filters" class="filters"><label>Report<select id="source" aria-label="Report"><option value="legacy">Legacy CLI invocations</option><option value="events">Generic events</option><option value="history">Monthly history</option><option value="profiles">Cross-tool profiles</option><option value="service">Version requests</option></select></label>
 <label id="history-stream-filter" hidden>History stream<select id="history-stream" aria-label="History stream"><option value="legacy">Legacy CLI invocations</option><option value="events">Generic events</option></select></label>
 <label id="metric-filter" hidden>Metric<select id="metric" aria-label="Metric"><option value="cli.invocation">CLI invocations</option><option value="resource.download">Verified resource downloads</option><option value="language.use">Language-use observations</option></select></label>
 <label id="tool-filter">Tool<select id="tool" aria-label="Tool"><option value="all">All tools</option><option value="palamedes">Palamedes</option><option value="dalo">Dalo</option><option id="ardo-option" value="ardo" hidden disabled>Ardo</option><option id="ferriki-option" value="ferriki" hidden disabled>Ferriki</option></select></label>
@@ -26,14 +26,21 @@ export const adminHTML = `<!doctype html>
 <section id="systems-panel" class="panel system-panel" aria-labelledby="systems-title" hidden><div class="panel-heading"><h3 id="systems-title">System context</h3><label>Breakdown<select id="system-dimension" aria-label="Breakdown"><option value="os">Operating system</option><option value="os_version">OS version</option><option value="arch">Executable architecture</option><option value="cpu_family">CPU family</option><option value="linux_distribution">Linux distribution</option><option value="linux_distribution_version">Linux distribution version</option><option value="linux_kernel_version">Linux kernel version</option></select></label></div><div class="table-scroll" tabindex="0" role="region" aria-label="System context table"><table><thead><tr><th scope="col">Category</th><th scope="col" class="number" data-count-heading>Observations</th></tr></thead><tbody id="systems"></tbody></table></div><p class="muted table-note">Counts describe observations in the selected metric, not distinct devices. Linux breakdowns cover Linux observations only. Unknown values remain visible.</p><p id="event-truncated" class="muted table-note" hidden>Some breakdowns exceed the limit of 100 rows per field. Totals include all observations.</p><p class="muted table-note">Host, runtime, and separate library versions are not collected by the current event contract. Software versions appear in Version adoption.</p></section>
 </div><section id="history-panel" hidden aria-labelledby="history-title"><h3 id="history-title">Monthly summaries</h3><p class="muted">A dash means unavailable data, not zero. Monthly unique counts cannot be summed into annual uniques. Summaries expire 24 months after the end of their occurrence month.</p><div class="panel"><div class="table-scroll" tabindex="0" role="region" aria-label="Monthly history table"><table><thead><tr><th scope="col">Month / tool</th><th scope="col">State</th><th scope="col" class="number">Observations</th><th scope="col" class="number">Monthly installations</th><th scope="col" class="number">Monthly projects</th></tr></thead><tbody id="months"></tbody></table></div></div><section class="panel system-panel" aria-labelledby="history-details-title"><div class="panel-heading"><h3 id="history-details-title">Monthly breakdowns</h3><label>Month details<select id="history-month" aria-label="Month details"></select></label></div><div class="table-scroll" tabindex="0" role="region" aria-label="Monthly breakdowns table"><table><thead><tr><th scope="col">Dimension / category</th><th scope="col" class="number">Observations</th></tr></thead><tbody id="history-breakdowns"></tbody></table></div><p id="history-suppressed" class="muted table-note"></p></section></section>
 <section id="profiles-panel" hidden aria-labelledby="profiles-title"><h3 id="profiles-title">Cross-tool overlap</h3><p id="profiles-total" class="muted"></p><div class="panel"><div class="table-scroll" tabindex="0" role="region" aria-label="Profile overlap table"><table><thead><tr><th scope="col">Tools observed in this period</th><th scope="col" class="number">Linked profiles</th></tr></thead><tbody id="profiles"></tbody></table></div></div><p class="muted table-note">Each profile appears once, with the tools that reported eligible activity anywhere in the selected period. These are consenting local profiles, not verified people or physical machines. Tool credentials remain separate. CI is excluded. Linking starts after its own server acknowledgement and never reconstructs earlier overlap.</p></section>
-<aside class="measurement"><h3>What these numbers mean</h3><p>These are metric-specific observations, installations, and repository projects from consenting tool users. Legacy CLI invocations and generic events are separate; they are never added together. Downloads, actual language use (including cache hits), and dependency grammar loads answer different questions. Language-use source categories distinguish explicit and dependency loads; the integrating tool defines the exact counting boundary. They are not counts of people or all users. Local and CI activity are measured separately.</p><p>Project identities are shared across clones and tools. Installation identities are scoped to a tool. Period-wide unique counts are calculated for the whole selected window; daily unique counts must not be added together.</p><p>Recent days can change as delayed batches arrive. Deletion and expiry remove contributions from subsequent queries. Detailed usage is retained for 90 days. Separately permitted, screened monthly summaries can be retained for 24 months. A deletion can invalidate a historical month when its source data can no longer be recomputed. No reports does not mean no users; these totals cannot establish adoption outside the reporting population.</p></aside>
+<section id="service-panel" hidden aria-labelledby="service-title">
+<div class="panel"><div class="panel-heading"><h3 id="service-title">Version requests</h3><span id="service-total" class="number"></span></div>
+<p class="muted table-note">Counts cover requests that reach the version service. Local and CDN cache hits can bypass the service.</p>
+<p id="service-empty" class="empty" hidden>No version request counts are available for this period.</p>
+<div id="service-table" class="table-scroll" tabindex="0" role="region" aria-label="Version request counts"><table>
+<thead><tr><th scope="col">UTC day</th><th scope="col">Tool / route</th><th scope="col">HTTP status</th><th scope="col" class="number">Requests</th></tr></thead>
+<tbody id="service-rows"></tbody></table></div></div></section>
+<aside id="usage-measurement" class="measurement"><h3>What these numbers mean</h3><p>These are metric-specific observations, installations, and repository projects from consenting tool users. Legacy CLI invocations and generic events are separate; they are never added together. Downloads, actual language use (including cache hits), and dependency grammar loads answer different questions. Language-use source categories distinguish explicit and dependency loads; the integrating tool defines the exact counting boundary. They are not counts of people or all users. Local and CI activity are measured separately.</p><p>Project identities are shared across clones and tools. Installation identities are scoped to a tool. Period-wide unique counts are calculated for the whole selected window; daily unique counts must not be added together.</p><p>Recent days can change as delayed batches arrive. Deletion and expiry remove contributions from subsequent queries. Detailed usage is retained for 90 days. Separately permitted, screened monthly summaries can be retained for 24 months. A deletion can invalidate a historical month when its source data can no longer be recomputed. No reports does not mean no users; these totals cannot establish adoption outside the reporting population.</p></aside>
 </section><p id="status" role="status" aria-live="polite"></p><button id="retry" hidden>Try again</button></main>
 <footer>app-tracking · Private reporting · All dates in UTC</footer></body></html>`;
 
 export const adminCSS = `
 :root{color-scheme:light;--ink:#182b39;--muted:#526674;--line:#d6e0e6;--accent:#075c59;--bg:#f4f7f8;--surface:#fff;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:15px;line-height:1.5}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink)}[hidden]{display:none!important}a{color:var(--accent)}button,input,select{font:inherit}button,input,select{border:1px solid #a4b6c0;border-radius:5px;background:white;color:var(--ink);min-height:42px;padding:8px 12px}button{cursor:pointer;font-weight:600}button:hover{background:#e7f0ef}button:disabled{cursor:wait;opacity:.65}button.primary{color:white;background:var(--accent);border-color:var(--accent)}button.primary:hover{background:#044743}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,.table-scroll:focus-visible{outline:3px solid #186df1;outline-offset:3px}input,select{max-width:100%;min-width:0}label{font-size:.85rem;font-weight:600;display:flex;flex-direction:column;gap:6px}.masthead{display:flex;align-items:center;gap:18px;min-height:76px;background:var(--surface);border-bottom:1px solid var(--line);padding:16px max(24px,calc((100vw - 1200px)/2))}.brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink);font-weight:750;font-size:1.15rem;letter-spacing:-.035em}.mark{display:grid;place-items:center;color:white;background:var(--accent);border-radius:6px;width:30px;height:30px;font-size:22px}.private{font-size:.78rem;padding:4px 9px;background:#edf3f5;border-radius:4px;color:#405867}.masthead button{margin-left:auto}main{max-width:1248px;padding:38px 24px 24px;margin:auto}.intro{margin-bottom:28px}.eyebrow{text-transform:uppercase;letter-spacing:.13em;font-size:.72rem;font-weight:750;color:var(--accent);margin:0 0 7px}h1{font-size:clamp(2rem,4vw,2.8rem);line-height:1.15;letter-spacing:-.045em;margin:0 0 10px}h2,h3,p{margin-top:0}h2{font-size:1.2rem;letter-spacing:-.02em}h3{font-size:1rem;margin-bottom:0}.intro>p:last-child{color:var(--muted);margin:0}.muted{color:var(--muted);font-size:.84rem}.login{max-width:620px;background:var(--surface);border:1px solid var(--line);padding:28px;border-radius:8px}.login h2{margin-bottom:8px}.key-row{display:flex;gap:10px;margin:8px 0 14px}.key-row input{flex:1;width:200px}.login .muted{margin-bottom:0}.filters{display:flex;flex-wrap:wrap;align-items:end;gap:14px;padding:18px;background:var(--surface);border:1px solid var(--line);border-radius:8px;margin-bottom:28px}.filters label{flex:1;min-width:140px}.presets{display:flex;gap:6px;flex-basis:100%;padding-top:4px}.presets button{min-height:32px;font-size:.8rem;padding:4px 10px;background:#f8fafb}.report-heading{display:flex;justify-content:space-between;align-items:baseline;gap:16px}.report-heading h2{margin-bottom:14px}.report-heading p{margin-bottom:14px}.metrics{display:grid;grid-template-columns:repeat(4,1fr);margin:0 0 28px;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:24px 0}.metrics>div{padding:0 24px;border-left:1px solid var(--line)}.metrics>div:first-child{border:0}.metrics span{font-size:.82rem;color:var(--muted);display:block;margin-bottom:5px}.metrics strong{display:block;font-variant-numeric:tabular-nums;font-size:clamp(1.55rem,3vw,2.25rem);letter-spacing:-.04em;line-height:1.2}.metrics>div:first-child strong{color:var(--accent)}.panel{border:1px solid var(--line);border-radius:8px;background:var(--surface);overflow:hidden}.panel-heading{padding:18px 22px;display:flex;justify-content:space-between;gap:12px;align-items:baseline}.trend{margin-bottom:24px}#metric-filter{min-width:210px}#chart{padding:0 22px 12px;min-height:235px}#chart svg{display:block;width:100%;height:220px;overflow:visible}.chart-axis{font:12px system-ui;fill:var(--muted)}.chart-grid{stroke:#e6ecef;stroke-width:1}.chart-line{stroke:var(--accent);stroke-width:2.5;fill:none}.tables{display:grid;grid-template-columns:1fr 1fr;gap:24px}.table-scroll{max-height:350px;overflow:auto}[aria-label="Monthly history table"] table{min-width:740px}#history-panel td{overflow-wrap:normal}#history-panel td:first-child,#history-panel td:nth-child(2){white-space:nowrap}table{border-collapse:collapse;width:100%;font-size:.88rem}th{position:sticky;top:0;background:#f3f7f8;text-align:left;color:var(--muted);font-weight:600;font-size:.75rem}td,th{padding:12px 22px;border-bottom:1px solid #e4ebef}td{overflow-wrap:anywhere}td small{display:block;color:var(--muted);font-size:.73rem}.number{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.table-note{padding:12px 22px;margin:0}.measurement{margin-top:28px;border-top:1px solid var(--line);padding-top:22px;max-width:850px;color:var(--muted);font-size:.85rem}.measurement h3{color:var(--ink);margin-bottom:10px}.measurement p{margin-bottom:8px}.notice{background:#fff4db;color:#67450b;padding:12px 16px;border:1px solid #e2c98e;border-radius:5px;font-size:.86rem}.empty{text-align:center;padding:18px;color:var(--muted)}#status{margin:18px 0 8px;min-height:1.5em;color:var(--muted)}#status.error{color:#a02424}footer{max-width:1248px;margin:auto;padding:0 24px 28px;color:var(--muted);font-size:.75rem}.skip{position:absolute;left:16px;top:-100px;background:white;padding:10px;z-index:10}.skip:focus{top:10px}
-.system-panel{margin-top:24px}.signin{display:inline-flex;align-items:center;min-height:44px;padding:9px 15px;border-radius:5px;background:var(--accent);color:white;text-decoration:none;font-weight:600}.signin:hover{background:#044743}
+#service-table :is(th,td){padding-inline:clamp(8px,2vw,22px)}#service-table td:first-child{white-space:nowrap}.system-panel{margin-top:24px}.signin{display:inline-flex;align-items:center;min-height:44px;padding:9px 15px;border-radius:5px;background:var(--accent);color:white;text-decoration:none;font-weight:600}.signin:hover{background:#044743}
 @media(max-width:760px){main{padding-top:28px}.metrics{grid-template-columns:1fr 1fr;gap:24px 0}.metrics>div:nth-child(3){border-left:0}.tables{grid-template-columns:1fr}.report-heading{display:block}.filters label{min-width:calc(50% - 14px)}.filters .date-filter{flex-basis:100%}.filters>.primary{width:100%}.key-row{flex-direction:column}.key-row input{width:100%}.private{margin-left:auto}.masthead{flex-wrap:wrap}.masthead button{margin-left:0}.panel-heading{padding:16px}.metrics>div{padding:0 18px}td,th{padding:12px 16px}}
 @media(prefers-reduced-motion:no-preference){button{transition:background-color .12s ease}}
 `;
@@ -51,8 +58,9 @@ export const adminJS = String.raw`
   function clear() {
     latest = undefined; historyResult = undefined; $('period').textContent = 'Usage overview';
     for (const name of ['invocations','installations','projects','unknown']) $(name).textContent = '—';
-    for (const name of ['chart','commands','versions','systems','months','history-breakdowns','history-month','profiles']) $(name).replaceChildren();
+    for (const name of ['chart','commands','versions','systems','months','history-breakdowns','history-month','profiles','service-rows']) $(name).replaceChildren();
     $('profiles-total').textContent='';$('history-suppressed').textContent=''; $('snapshot').textContent = ''; $('command-count').textContent = ''; $('version-count').textContent = '';
+    $('service-total').textContent = ''; $('service-empty').hidden = true; $('service-table').hidden = true;
     $('coverage').hidden = true; $('empty').hidden = true; $('truncated').hidden = true; $('event-truncated').hidden = true;
   }
   async function signout() {
@@ -120,18 +128,46 @@ export const adminJS = String.raw`
     for(const item of result.combinations){const tr=document.createElement('tr'),label=document.createElement('td'),number=document.createElement('td');label.textContent=item.tools.join(' + ');number.className='number';number.textContent=format(item.profiles);tr.append(label,number);$('profiles').append(tr);}
     status(result.enabled?(result.combinations.length?'Overlap loaded for the complete selected period.':'No eligible linked reports are available for this period.'):'Profile linking is not enabled. Independent tool reporting remains available.');
   }
+  function renderService(result) {
+    $('workspace').hidden=false; $('login').hidden=true; $('signout').hidden=false;
+    $('period').textContent=result.period.covered_from+' — '+addDay(result.period.until,-1);
+    $('coverage').hidden=!result.coverage.clipped;
+    $('coverage').textContent='Version request counts before '+result.coverage.retained_from+' have expired.';
+    const hasRows=result.rows.length>0;
+    $('service-empty').hidden=hasRows;
+    $('service-table').hidden=!hasRows;
+    if(hasRows) {
+      const total=result.rows.reduce((sum,row)=>sum+BigInt(row.count),0n);
+      $('service-total').textContent=format(total)+(total===1n?' request':' requests');
+    }
+    for(const row of result.rows) {
+      const tr=document.createElement('tr');
+      for(const value of [row.day,row.tool_id+' / '+row.distribution+' / '+row.channel,row.status,format(row.count)]) {
+        const cell=document.createElement('td');
+        cell.textContent=value;
+        tr.append(cell);
+      }
+      tr.lastElementChild.className='number';
+      $('service-rows').append(tr);
+    }
+    status(hasRows?'Version request counts loaded. Today may be partial.':'No version request counts loaded.');
+  }
   function sourceControls() {
     const profiles=$('source').value==='profiles';
+    const service=$('source').value==='service';
     const history=$('source').value==='history';
     const events=$('source').value==='events'||(history&&$('history-stream').value==='events');
     $('history-stream-filter').hidden=!history;$('day-presets').hidden=history;$('month-presets').hidden=!history;
     const type=history?'month':'date';
     if($('from').type!==type){$('from').type=type;$('through').type=type;if(history)monthRange();else range(30);}
-    $('detail-report').hidden=history||profiles;$('history-panel').hidden=!history;$('profiles-panel').hidden=!profiles;
-    $('tool-filter').hidden=profiles;$('mode-filter').hidden=profiles;
+    $('detail-report').hidden=history||profiles||service;$('history-panel').hidden=!history;$('profiles-panel').hidden=!profiles;
+    $('service-panel').hidden=!service; $('usage-measurement').hidden=service;
+    $('tool-filter').hidden=profiles;$('mode-filter').hidden=profiles||service;
     $('metric-filter').hidden=!events; $('metric').disabled=!events;
-    for(const id of ['ardo-option','ferriki-option']) { $(id).hidden=!events; $(id).disabled=!events; }
-    if(!events && ['ardo','ferriki'].includes($('tool').value)) $('tool').value='all';
+    const ardoAvailable=events||service;
+    $('ardo-option').hidden=!ardoAvailable; $('ardo-option').disabled=!ardoAvailable;
+    $('ferriki-option').hidden=!events; $('ferriki-option').disabled=!events;
+    if($('tool').selectedOptions[0]?.disabled) $('tool').value='all';
     $('systems-panel').hidden=!events;
   }
   function chart(data) {
@@ -192,6 +228,7 @@ export const adminJS = String.raw`
   async function load() {
     pending?.abort(); pending=undefined;
     const profiles=$('source').value==='profiles';
+    const service=$('source').value==='service';
     const history=$('source').value==='history';
     const events=$('source').value==='events'||(history&&$('history-stream').value==='events');
     clear(); $('workspace').removeAttribute('aria-busy');
@@ -202,13 +239,14 @@ export const adminJS = String.raw`
     }
     const params=new URLSearchParams({from:$('from').value,until:history?shiftMonth($('through').value,1)+'-01':addDay($('through').value,1),tool:$('tool').value,mode:$('mode').value});
     if(events)params.set('metric',$('metric').value);
-    if(profiles){params.delete('tool');params.delete('mode');}
+    if(profiles)params.delete('tool');
+    if(profiles||service)params.delete('mode');
     if(history){params.set('from',$('from').value+'-01');params.set('until',shiftMonth($('through').value,1)+'-01');params.set('stream',$('history-stream').value);params.set('metric',events?$('metric').value:'cli.invocation');}
     const controller=new AbortController(); pending=controller;
     status('Loading statistics…');
     $('workspace').setAttribute('aria-busy','true');
     try {
-      const response=await fetch((profiles?'/v1/admin/profiles?':history?'/v1/admin/history?':events?'/v1/admin/events?':'/v1/admin/usage?')+params,{cache:'no-store',credentials:'same-origin',signal:controller.signal});
+      const response=await fetch((service?'/v1/admin/service-requests?':profiles?'/v1/admin/profiles?':history?'/v1/admin/history?':events?'/v1/admin/events?':'/v1/admin/usage?')+params,{cache:'no-store',credentials:'same-origin',signal:controller.signal});
       const result=await response.json();
       if(controller.signal.aborted) return;
       if(response.status===401 || response.status===403) {
@@ -217,8 +255,8 @@ export const adminJS = String.raw`
         status(response.status===403 || reason==='denied'?'Your account does not have maintainer access. Contact your administrator.':reason==='failed'?'Sign-in could not be completed. Try again.':'Sign in to view usage statistics.');
         return;
       }
-      if(!response.ok) throw new Error(response.status===422?'This period is outside the 90-day detail window. Choose a more recent period.':response.status===400?(history?'Choose a valid range of at most 24 whole months.':'Choose a valid date range of at most 90 days.'):'Statistics are unavailable. No zero values have been substituted.');
-      if(profiles)renderProfiles(result);else if(history)renderHistory(result);else render(result);
+      if(!response.ok) throw new Error(response.status===422?(service?'This period is outside the 24-month version request window. Choose a more recent period.':'This period is outside the 90-day detail window. Choose a more recent period.'):response.status===400?(history?'Choose a valid range of at most 24 whole months.':'Choose a valid date range of at most 90 days.'):'Statistics are unavailable. No zero values have been substituted.');
+      if(service)renderService(result);else if(profiles)renderProfiles(result);else if(history)renderHistory(result);else render(result);
     } catch(error) { if(!controller.signal.aborted) status(error.message==='Failed to fetch'?'Statistics are unavailable. Try again.':error.message,true); }
     finally { if(pending===controller) $('workspace').removeAttribute('aria-busy'); }
   }

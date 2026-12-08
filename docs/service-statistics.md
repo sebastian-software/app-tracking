@@ -82,9 +82,19 @@ aggregate read, and cleanup functions. Runtime gets only
 Neither gets table access or the other role's capability. The migration also
 prevents opt-out event definitions from selecting device/project collectors.
 
-Set repository variable `APP_TRACKING_SERVICE_METRICS_ENABLED=1` for the next
-normal deployment after updating the public privacy disclosure. This is
-independent of `APP_TRACKING_TELEMETRY_ENABLED`. `configure-telemetry.ts`
+1. Publish the [English](https://sebastian-software.com/privacy#tool-version-statistics)
+   and [German](https://sebastian-software.de/privacy#tool-version-statistics)
+   disclosures and confirm that both live pages show the version statistics section.
+2. Set `APP_TRACKING_SERVICE_METRICS_ENABLED=1` and run the normal main
+   deployment. Confirm that its runtime configuration step reports
+   `"service_metrics_enabled":true`.
+3. Use the reporting read check to verify aggregate database access. Then open
+   **Version requests** in the private dashboard, verify the first real counts,
+   and record the first observed date. Empty dates have no established
+   collection coverage. Deployment probes send `DNT: 1` so they do not
+   contribute to the totals.
+
+The version requests switch is independent of `APP_TRACKING_TELEMETRY_ENABLED`. `configure-telemetry.ts`
 applies migrations and grants when either path is enabled. An unset switch
 leaves existing deployments off. Rollback requires both the artifact and the
 current switch to support collection. Editing these files performs no deployment.
@@ -92,9 +102,8 @@ current switch to support collection. Editing these files performs no deployment
 `GET /v1/admin/service-requests?from=2026-10-01&until=2026-10-29&tool=all`
 uses existing WorkOS session and same-origin checks. `from` is inclusive,
 `until` exclusive, with at most 90 days per query; query 24-month history in
-bounded windows. Tools are `all`, `dalo`, or `palamedes`. Other parameters,
-including client/CI/project filters, are rejected. Results contain
+bounded windows. Tools are `all`, `ardo`, `dalo`, or `palamedes`. Other
+parameters, including client/CI/project filters, are rejected. Results contain
 `schema_version`, `period`, `scope`, `coverage`, and aggregate `rows` with
-decimal-string counts. Expired windows return `outside_retention`. This API
-serves authenticated reporting clients; the existing dashboard retains its
-separate opt-in usage series.
+decimal-string counts. Expired windows return `outside_retention`. The
+authenticated dashboard's **Version requests** report uses this API.

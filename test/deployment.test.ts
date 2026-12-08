@@ -70,6 +70,7 @@ test("deployment probe rejects a stale revision and uncached private-route viola
     if (url.pathname.startsWith("/v1/versions/")) {
       if (url.search || String(input).endsWith("?"))
         return Response.json({ error: { code: "invalid_request" } }, { status: 400, headers });
+      assert.equal(new Headers(init?.headers).get("dnt"), "1");
       headers.set("ETag", '"synthetic"');
       headers.set("CDN-Cache", "HIT");
       if (new Headers(init?.headers).has("if-none-match"))

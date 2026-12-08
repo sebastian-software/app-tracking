@@ -125,7 +125,9 @@ environment.set("APP_TRACKING_REPORTING_ENABLED", "0");
 assert.equal((await handle(request(reportingPath))).status, 404);
 environment.set("APP_TRACKING_SERVICE_METRICS_ENABLED", "1");
 const before = databaseRequests;
-assert.equal((await handle(request(path, { headers: { DNT: "1" } }))).status, 200);
+for (const name of ["DNT", "Sec-GPC"]) {
+  assert.equal((await handle(request(path, { headers: { [name]: "1" } }))).status, 200);
+}
 assert.equal(background.length, 0);
 assert.equal(databaseRequests, before);
 assert.equal((await handle(request(path))).status, 200);

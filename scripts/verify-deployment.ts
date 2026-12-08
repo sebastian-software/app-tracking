@@ -16,8 +16,10 @@ export async function verifyDeployment(
   assert.equal(url.search, "");
   assert.equal(url.username + url.password, "");
   const get = async (path: string, headers?: HeadersInit) => {
+    const requestHeaders = new Headers(headers);
+    requestHeaders.set("DNT", "1");
     const response = await fetcher(new URL(path, base), {
-      headers,
+      headers: requestHeaders,
       redirect: "error",
       signal: AbortSignal.timeout(10_000),
     });

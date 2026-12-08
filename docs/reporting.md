@@ -176,10 +176,12 @@ processes maintainer identity/session data for this separate login purpose.
 `GET /v1/admin/service-requests` exposes the independent, consent-free service
 series through the same authenticated session. The [service contract](service-statistics.md)
 owns query fields, 24-month retention, origin-only coverage, and deployment.
-It reports existing version requests by day and route/response category, with
-no installation, project, or local/CI attribution. It is an API for reporting
-clients; the current dashboard continues to display its separate opt-in usage
-series. Never add these request counts to CLI or event counts.
+Select **Version requests** in the dashboard to see the same daily counts by
+route and response status. They describe requests reaching the version service,
+with no installation, project, or local/CI attribution. An empty date range
+can reflect disabled collection or a lack of eligible requests. Client and CDN
+cache hits can bypass the service. Keep these counts separate from CLI and
+event counts.
 
 ## Enable on the existing Bunny service
 
