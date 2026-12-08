@@ -1,7 +1,26 @@
+use std::sync::Arc;
+
 use crate::{CLOCK_SKEW, DAY, Error, HOUR, NETWORK_BUDGET, Tool, cache::State};
+
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use ureq::http::Uri;
+
+pub(crate) fn http_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    // Honor the host application's provider and retain ring as the fallback.
+    #[expect(
+        deprecated,
+        reason = "Keep the ring fallback without adding AWS-LC build requirements"
+    )]
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+    ureq::Agent::config_builder().tls_config(
+        ureq::tls::TlsConfig::builder()
+            .unversioned_rustls_crypto_provider(provider)
+            .build(),
+    )
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub(crate) struct Release {
@@ -75,7 +94,7 @@ pub(crate) fn fetch(
     now: u64,
     service_metrics: bool,
 ) -> Result<(Release, Option<String>), Error> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = http_config()
         .timeout_global(Some(NETWORK_BUDGET))
         .max_redirects(0)
         .http_status_as_error(false)

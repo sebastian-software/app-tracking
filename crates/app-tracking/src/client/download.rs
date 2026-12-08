@@ -192,7 +192,7 @@ fn valid_signed_url(url: &str, prefix: &str) -> bool {
 }
 
 fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
+    crate::wire::http_config()
         .timeout_global(Some(timeout))
         .max_redirects(0)
         .max_response_header_size(16_384)
