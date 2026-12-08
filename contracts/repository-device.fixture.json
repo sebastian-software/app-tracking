@@ -1,0 +1,56 @@
+[
+  {
+    "name": "canonical public Git origin",
+    "origin": "https://github.com/Test-Team/Example.git",
+    "machine": "00112233445566778899aabbccddeeff",
+    "digest": "963285e9cbc7ad721711eac541629025df7e103252dd7188f9fc0c4dfee27c22"
+  },
+  {
+    "name": "equivalent Git and UUID spelling",
+    "origin": "git@github.com:test-team/example.git",
+    "machine": "00112233-4455-6677-8899-AABBCCDDEEFF",
+    "digest": "963285e9cbc7ad721711eac541629025df7e103252dd7188f9fc0c4dfee27c22"
+  },
+  {
+    "name": "same device on another repository",
+    "origin": "https://github.com/test-team/other",
+    "machine": "00112233445566778899aabbccddeeff",
+    "digest": "67a09300f562ebe1161170141e3add7d96a84a7156e9f4ac7d636502df27417c"
+  },
+  {
+    "name": "same repository on another device",
+    "origin": "https://github.com/test-team/example",
+    "machine": "123456789012345678901234567890AB",
+    "digest": "ff24b759d93f675fa956c308b843bb4ae90f81be4cefd547085cd145a19f0e09"
+  },
+  {
+    "name": "missing machine ID",
+    "origin": "https://github.com/test-team/example",
+    "machine": null,
+    "digest": null
+  },
+  {
+    "name": "zero machine ID",
+    "origin": "https://github.com/test-team/example",
+    "machine": "00000000000000000000000000000000",
+    "digest": null
+  },
+  {
+    "name": "uninitialized machine ID",
+    "origin": "https://github.com/test-team/example",
+    "machine": "uninitialized",
+    "digest": null
+  },
+  {
+    "name": "missing origin",
+    "origin": null,
+    "machine": "00112233445566778899aabbccddeeff",
+    "digest": null
+  },
+  {
+    "name": "local path does not identify a repository",
+    "origin": "/local/path.git",
+    "machine": "00112233445566778899aabbccddeeff",
+    "digest": null
+  }
+]

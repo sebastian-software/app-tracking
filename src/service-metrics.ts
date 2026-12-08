@@ -11,6 +11,7 @@ export interface VersionObservation {
   platform?: string;
   ci?: boolean;
   nodeMajor?: number;
+  repositoryDevice?: string;
 }
 export type VersionObserver = (observation: VersionObservation) => void;
 export interface ServiceMetricsStorage {
@@ -30,12 +31,18 @@ export function observeVersion(
   try {
     const client =
       entry.tool === "palamedes" ? parsePalamedesAgent(request.headers.get("user-agent")) : {};
+    const pair = request.headers.get("app-tracking-repository-device");
+    const repositoryDevice =
+      "ci" in client && pair !== null && pair.length === 64 && /^[0-9a-f]+$/.test(pair)
+        ? pair
+        : undefined;
     observer({
       tool: entry.tool,
       distribution: entry.distribution,
       channel: entry.channel,
       status,
       ...client,
+      ...(repositoryDevice === undefined ? {} : { repositoryDevice }),
     });
   } catch {
     // Optional statistics must never change update availability.

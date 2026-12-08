@@ -80,6 +80,11 @@ export function projectIdentity(context: ProjectContext): string | undefined {
       return;
     }
   }
+  const canonical = canonicalGitOrigin(input);
+  return canonical === undefined ? undefined : hash(canonical);
+}
+
+export function canonicalGitOrigin(input: string): string | undefined {
   if (!input || input.length > 8192 || /[^\x21-\x7e]|[\\?#]/.test(input)) return;
   let transport: string, authority: string, path: string;
   const url = /^([^:]+):\/\/([^/]+)\/(.*)$/.exec(input);
@@ -124,10 +129,10 @@ export function projectIdentity(context: ProjectContext): string | undefined {
       (host !== "gitlab.com" && path.split("/").length !== 2)
     )
       return;
-    return hash(`${host}/${host === "github.com" ? path.toLowerCase() : path}`);
+    return `${host}/${host === "github.com" ? path.toLowerCase() : path}`;
   }
   if (transport !== "https" || !validPath(path.replace(/\/$/, ""))) return;
-  return hash(`https://${host}${port !== undefined && port !== 443 ? `:${port}` : ""}/${path}`);
+  return `https://${host}${port !== undefined && port !== 443 ? `:${port}` : ""}/${path}`;
 }
 
 export function numericVersion(raw: string): string {

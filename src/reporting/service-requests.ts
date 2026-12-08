@@ -28,6 +28,7 @@ export interface ServiceRequestResult {
   palamedes_versions?: { version: string; count: string }[];
   palamedes_platforms?: { platform: string; count: string }[];
   palamedes_context?: { context: string; count: string }[];
+  palamedes_repository_devices?: string;
 }
 export function serviceQuery(url: URL): ServiceQuery {
   for (const key of url.searchParams.keys()) {
@@ -146,6 +147,16 @@ export function checkedServiceRequests(value: unknown, query: ServiceQuery): Ser
   const context = breakdown(value.palamedes_context, "context", isPalamedesContext)?.map(
     ({ label, count }) => ({ context: label, count }),
   );
+  const repositoryDevices = value.palamedes_repository_devices;
+  if (
+    repositoryDevices !== undefined &&
+    (maxRows === 0 ||
+      typeof repositoryDevices !== "string" ||
+      /^(?:0|[1-9][0-9]{0,5})$/.exec(repositoryDevices)?.[0] !== repositoryDevices ||
+      Number(repositoryDevices) > Math.min(days, 30) * 4096)
+  ) {
+    throw invalid();
+  }
   return {
     schema_version: 1,
     period: { from: query.from, until: query.until, covered_from: value.period.covered_from },
@@ -158,6 +169,7 @@ export function checkedServiceRequests(value: unknown, query: ServiceQuery): Ser
     rows,
     ...(versions === undefined ? {} : { palamedes_versions: versions }),
     ...(platforms === undefined ? {} : { palamedes_platforms: platforms }),
+    ...(repositoryDevices === undefined ? {} : { palamedes_repository_devices: repositoryDevices }),
     ...(context === undefined ? {} : { palamedes_context: context }),
   };
 }

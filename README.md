@@ -25,11 +25,12 @@ Update checks and usage reporting remain independent. Every metric in the
 current shipped event catalog requires opt-in:
 
 - **Reporting starts with your opt-in.** Before consent, the client creates no
-  reporting identity, project hash, usage counters, or queue. CI reporting
+  usage-reporting identity, project hash, counters, or queue. CI reporting
   requires a separate explicit opt-in.
 - **Updates work without reporting.** The update client checks public release
-  metadata without a reporting identity or project information. It never
-  installs or executes an update.
+  metadata without a reporting identity. Palamedes can attach a combined
+  repository–device statistic in standard mode. The check never installs or
+  executes an update.
 - **You can inspect and change your choice.** Integrating tools must expose
   status, an unsent-payload preview, disable, and deletion controls. Disabling
   stops collection and upload and discards unsent usage. Deletion is a separate
@@ -53,8 +54,9 @@ functional version requests by day, tool, distribution/channel, and response
 category without usage consent. Eligible Palamedes clients can also supply
 their running stable version, operating system, CI flag, and Node.js major when
 available for separate daily counts.
-The service stores shared counters without a client identifier and honors
-DNT/GPC. Rust uses
+Standard-mode Palamedes can also supply one combined repository–device hash
+to count distinct pairs over a 30-day window. The hash is stored separately
+from the shared counters. The service honors DNT/GPC. Rust uses
 `UpdateClient::with_service_metrics(false)`; Node uses `serviceMetrics: false`.
 Both retain functional update checks.
 The path has its own deployment switch and private reporting API; it measures
@@ -189,6 +191,7 @@ each task shows Rust followed by Node.js, including deliberate differences.
 | Task                                                                                                               | Rust                                                                   | Node.js                                                |
 | ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------------------ |
 | [Independent update checks](docs/client-comparison.md#check-for-updates)                                           | `UpdateClient::check`                                                  | `UpdateClient.check`                                   |
+| Palamedes repository–device statistics                                                                             | `UpdateClient::check_with_repository_origin`                           | `UpdateClient.check` with `repositoryOrigin`           |
 | [Ordinary consent and spaced reminders](docs/client-comparison.md#ask-for-reporting-permission)                    | `request_opt_in`, `request_opt_in_reminder`                            | `requestOptIn`, `requestOptInReminder`                 |
 | [Consent-gated repository context](docs/client-comparison.md#supply-optional-repository-context-lazily)            | `with_project_context`                                                 | Lazy `projectContext` option                           |
 | [Hosted reporting and per-session counters](docs/client-comparison.md#use-hosted-reporting-from-a-library)         | `Client::hosted`, `record_once`                                        | `hostedReportingClient`, `recordOnce`                  |

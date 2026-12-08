@@ -5,6 +5,7 @@ import { isIP } from "node:net";
 import { directory, lock, random, type Lease } from "./state.ts";
 import { endpoint, readBody, request } from "./transport.ts";
 import { updatePlatform } from "./context.ts";
+import { machineId, repositoryDevicePair } from "./repository-device.ts";
 import { TrackingError } from "./types.ts";
 import { strictJSON } from "../../../src/telemetry/json.ts";
 import { isNodeMajor, isPalamedesVersion } from "../../../src/palamedes-version.ts";
@@ -92,7 +93,12 @@ export class UpdateClient {
   /** One attempt when due; await completion or cancel and await rejection before exit. */
   async check(
     mode: UpdateMode,
-    options: { signal?: AbortSignal } = {},
+    options: {
+      signal?: AbortSignal;
+      /** Supply a Git origin only when the host allows standard-mode collection.
+       * The callback runs only for an eligible Palamedes network request. */
+      repositoryOrigin?: () => string | null | undefined | Promise<string | null | undefined>;
+    } = {},
   ): Promise<Update | undefined> {
     if (!["enabled", "disabled", "offline"].includes(mode)) throw new UpdateError("Configuration");
     if (mode !== "enabled") return;
@@ -120,7 +126,7 @@ export class UpdateClient {
         await this.#save(state, lease, signal);
         cancelled(signal);
         lease.check();
-        const result = await this.#fetch(state, now, signal);
+        const result = await this.#fetch(state, now, signal, options.repositoryOrigin);
         cancelled(signal);
         state.release = result.release;
         state.etag = result.etag;
@@ -230,7 +236,12 @@ export class UpdateClient {
       await rm(temporary, { force: true });
     }
   }
-  async #fetch(state: UpdateState, now: number, signal?: AbortSignal) {
+  async #fetch(
+    state: UpdateState,
+    now: number,
+    signal?: AbortSignal,
+    repositoryOrigin?: () => string | null | undefined | Promise<string | null | undefined>,
+  ) {
     const headers: Record<string, string> = {
       Accept: "application/json",
       "Accept-Encoding": "identity",
@@ -250,6 +261,15 @@ export class UpdateClient {
           : "";
       headers["User-Agent"] =
         "Palamedes/" + this.#options.version + " (" + platform + "; ci=" + ci + nodejs + ")";
+      if (repositoryOrigin && !signal?.aborted) {
+        try {
+          const origin = await repositoryOrigin();
+          const pair = await repositoryDevicePair(origin, () => machineId(signal));
+          if (pair !== undefined) headers["App-Tracking-Repository-Device"] = pair;
+        } catch {
+          // Optional local metadata must not interfere with the update.
+        }
+      }
     }
     cancelled(signal);
     if (!this.#options.serviceMetrics) headers.DNT = "1";

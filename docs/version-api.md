@@ -59,8 +59,13 @@ no legacy `/check` route or telemetry endpoint in this slice. For optional
 [service statistics](service-statistics.md), eligible Palamedes requests may
 carry `User-Agent: Palamedes/<version> (<platform>/<os-version>; ci=0; nodejs/24)`.
 The Node.js suffix is optional. The server also accepts requests with only the
-Palamedes version or containing just the Palamedes version and OS. The response and cache policy do not vary by User-Agent. Repository URL/hash, installation identity, and invocation
-counts are never request inputs.
+Palamedes version or containing just the Palamedes version and OS. Eligible
+standard-mode requests can also carry `App-Tracking-Repository-Device` with
+a 64-character lowercase hex SHA-256 value. The server requires the full
+Palamedes agent format with the CI flag for the pair and ignores a malformed
+value. The response and cache policy stay the same for all User-Agents and
+pairs. Raw repository URLs or machine IDs, standalone project hashes,
+installation IDs, and invocation counts are excluded from update requests.
 
 ## Successful response
 

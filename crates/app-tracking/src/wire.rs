@@ -123,16 +123,17 @@ pub(crate) fn fetch(
     state: &State,
     now: u64,
     service_metrics: bool,
+    repository_origin: impl FnOnce() -> crate::project::Origin,
 ) -> Result<(Release, Option<String>), Error> {
     let version = &tool.installed;
-    let user_agent = if service_metrics
+    let palamedes_metrics = service_metrics
         && tool.id == "palamedes"
         && version.pre.is_empty()
         && version.build.is_empty()
         && [version.major, version.minor, version.patch]
             .into_iter()
-            .all(|n| n <= 9999)
-    {
+            .all(|n| n <= 9999);
+    let user_agent = if palamedes_metrics {
         let os = crate::client::update_platform();
         let ci = u8::from(palamedes_ci());
         let nodejs = std::env::var("PALAMEDES_NPM_NODE_MAJOR")
@@ -155,6 +156,14 @@ pub(crate) fn fetch(
     let mut request = agent.get(resource).header("Accept", "application/json");
     if !service_metrics {
         request = request.header("DNT", "1");
+    }
+    if palamedes_metrics
+        && let Some(pair) = crate::repository_device::pair(
+            repository_origin(),
+            crate::repository_device::machine_id,
+        )
+    {
+        request = request.header("App-Tracking-Repository-Device", pair);
     }
     let cached = state
         .release

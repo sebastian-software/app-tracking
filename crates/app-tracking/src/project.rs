@@ -2,7 +2,7 @@
 //! [`git_origin`] helper reads Git configuration for a host-selected checkout.
 //!
 //! Supply context lazily, after resolving the effective reporting policy.
-//! Update checks never request project context. Unknown identity is `None`.
+//! Unknown identity is `None`.
 //!
 //! ```
 //! use app_tracking::project::{identify, Origin, RepositoryContext};
@@ -237,7 +237,7 @@ fn package_repository(package: &str) -> Option<String> {
     normalize(&expanded)
 }
 
-fn normalize(input: &str) -> Option<String> {
+pub(crate) fn normalize(input: &str) -> Option<String> {
     if input.is_empty()
         || input.len() > MAX_URL_BYTES
         || !input.is_ascii()

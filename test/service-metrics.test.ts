@@ -88,6 +88,49 @@ test("version statistics extract only a stable Palamedes product version", async
   ]);
 });
 
+test("repository-device values require a reviewed Palamedes agent and respect privacy signals", async () => {
+  const values: VersionObservation[] = [];
+  const handle = createHandler(
+    { now: () => NOW, fetch: async () => Response.json(metricsDocument()) },
+    (value) => values.push(value),
+  );
+  const route = "/v1/versions/palamedes/github/stable";
+  const agent = "Palamedes/2.1.1 (macos/15.5; ci=0)";
+  const pair = "ab".repeat(32);
+  for (const [url, userAgent, digest] of [
+    [route, agent, pair],
+    [route, agent, pair.toUpperCase()],
+    [route, agent, pair + ", " + pair],
+    [route, agent, "https://example.com/private/repository"],
+    [route, agent, pair.slice(1)],
+    [route, "Palamedes/2.1.1 (macos/15.5)", pair],
+    [path, agent, pair],
+  ] as const) {
+    assert.equal(
+      (
+        await handle(
+          request(url, {
+            headers: { "User-Agent": userAgent, "App-Tracking-Repository-Device": digest },
+          }),
+        )
+      ).status,
+      200,
+    );
+  }
+  for (const header of ["DNT", "Sec-GPC"]) {
+    await handle(
+      request(route, {
+        headers: { "User-Agent": agent, "App-Tracking-Repository-Device": pair, [header]: "1" },
+      }),
+    );
+  }
+  assert.deepEqual(
+    values.map((value) => value.repositoryDevice),
+    [pair, ...Array(6).fill(undefined)],
+  );
+  assert.equal(values[1]?.clientVersion, "2.1.1");
+});
+
 test("operating system breakdown is limited to the exact Palamedes agent format", async () => {
   const values: VersionObservation[] = [];
   const handle = createHandler(
@@ -257,6 +300,7 @@ test("edge cache hits count each request's validated agent through the real SQL 
       request(route, {
         headers: {
           "User-Agent": local,
+          "App-Tracking-Repository-Device": "ab".repeat(32),
           "X-Forwarded-For": "192.0.2.3",
           Cookie: "private=value",
         },
@@ -289,8 +333,8 @@ test("edge cache hits count each request's validated agent through the real SQL 
     assert.deepEqual(calls, [
       {
         query:
-          "SELECT app_tracking.count_palamedes_context_request_v1($1,$2,$3,$4,$5,$6,$7) AS result",
-        params: ["github", "stable", "200", "2.1.1", "macos/15.5", "false", "24"],
+          "SELECT app_tracking.count_palamedes_repository_device_request_v1($1,$2,$3,$4,$5,$6,$7,$8) AS result",
+        params: ["github", "stable", "200", "2.1.1", "macos/15.5", "false", "24", "ab".repeat(32)],
       },
       {
         query:

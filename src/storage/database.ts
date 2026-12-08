@@ -85,10 +85,40 @@ export function createStorage(url: string) {
   }
   return {
     async countVersionRequest(observation: VersionObservation, signal: AbortSignal) {
-      const { tool, distribution, channel, status, clientVersion, platform, ci, nodeMajor } =
-        observation;
+      const {
+        tool,
+        distribution,
+        channel,
+        status,
+        clientVersion,
+        platform,
+        ci,
+        nodeMajor,
+        repositoryDevice,
+      } = observation;
       let counted;
-      if (clientVersion !== undefined && platform !== undefined && ci !== undefined) {
+      if (
+        tool === "palamedes" &&
+        repositoryDevice !== undefined &&
+        clientVersion !== undefined &&
+        platform !== undefined &&
+        ci !== undefined
+      ) {
+        counted = await query(
+          "SELECT app_tracking.count_palamedes_repository_device_request_v1($1,$2,$3,$4,$5,$6,$7,$8) AS result",
+          [
+            distribution,
+            channel,
+            status,
+            clientVersion,
+            platform,
+            ci,
+            nodeMajor ?? null,
+            repositoryDevice,
+          ],
+          signal,
+        );
+      } else if (clientVersion !== undefined && platform !== undefined && ci !== undefined) {
         counted = await query(
           "SELECT app_tracking.count_palamedes_context_request_v1($1,$2,$3,$4,$5,$6,$7) AS result",
           [distribution, channel, status, clientVersion, platform, ci, nodeMajor ?? null],

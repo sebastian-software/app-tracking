@@ -213,6 +213,51 @@ export async function serviceMetricsIntegration(admin: string, runtime: string, 
     await assert.rejects(
       psql(url, "SELECT * FROM app_tracking.palamedes_context_requests_v1 LIMIT 1"),
     );
+  const writePair = (distribution: "github" | "npm", pair: string) =>
+    `SELECT app_tracking.count_palamedes_repository_device_request_v1('${distribution}','stable',200,'2.1.1','macos/15.5',false,NULL,${pair});`;
+  const pairs = (
+    await psql(
+      admin,
+      `BEGIN; SET LOCAL ROLE "${owner}";
+    INSERT INTO app_tracking.palamedes_repository_devices_v1 VALUES
+      (CURRENT_DATE-1,decode(repeat('ab',32),'hex')),
+      (CURRENT_DATE-30,decode(repeat('ff',32),'hex'));
+    ${writePair("github", "repeat('ab',32)")}
+    ${writePair("npm", "repeat('ab',32)")}
+    ${writePair("github", "repeat('bc',32)")}
+    ${writePair("github", "repeat('XY',32)")}
+    SELECT app_tracking.admin_service_requests_v1(CURRENT_DATE-30,CURRENT_DATE+1,'all');
+    SELECT app_tracking.admin_service_requests_v1(CURRENT_DATE-30,CURRENT_DATE+1,'dalo');
+    INSERT INTO app_tracking.palamedes_repository_devices_v1
+      SELECT CURRENT_DATE,decode(lpad(to_hex(n),64,'0'),'hex') FROM generate_series(1,4094) AS n;
+    ${writePair("github", "repeat('cd',32)")}
+    SELECT count(*) FROM app_tracking.palamedes_repository_devices_v1 WHERE day=CURRENT_DATE;
+    SELECT app_tracking.maintain_service_requests_v1(1000);
+    SELECT count(*) FROM app_tracking.palamedes_repository_devices_v1 WHERE day=CURRENT_DATE-30;
+    ROLLBACK;`,
+    )
+  ).split("\n");
+  assert.deepEqual(
+    pairs.slice(0, 4).map((value) => JSON.parse(value).status),
+    Array(4).fill("counted"),
+  );
+  const pairReport = JSON.parse(pairs[4]!) as ServiceRequestResult;
+  assert.equal(pairReport.palamedes_repository_devices, "2");
+  checkedServiceRequests(pairReport, { ...pairReport.period, tool: "all" });
+  assert.equal(JSON.parse(pairs[5]!).palamedes_repository_devices, undefined);
+  assert.equal(JSON.parse(pairs[6]!).status, "counted");
+  assert.equal(pairs[7], "4096");
+  assert.equal(pairs[9], "0");
+  assert.equal(
+    JSON.parse(await psql(runtime, `BEGIN; ${writePair("github", "repeat('ab',32)")} ROLLBACK;`))
+      .status,
+    "counted",
+  );
+  await assert.rejects(psql(reporter, writePair("github", "repeat('ab',32)")));
+  for (const url of [runtime, reporter])
+    await assert.rejects(
+      psql(url, "SELECT * FROM app_tracking.palamedes_repository_devices_v1 LIMIT 1"),
+    );
   const reported = JSON.parse(
     await psql(
       reporter,
@@ -230,7 +275,7 @@ export async function serviceMetricsIntegration(admin: string, runtime: string, 
   );
   return {
     status: "passed",
-    checks: 47,
+    checks: 58,
     scope: "transaction-rolled-back service aggregates and actual role boundaries",
   };
 }

@@ -2266,6 +2266,7 @@ test("installed Palamedes client sends its version only for eligible service sta
         assert.equal(agent, expected);
       }
       assert.equal(req.headers.dnt, serviceMetrics ? undefined : "1");
+      assert.equal(req.headers["app-tracking-repository-device"], undefined);
       res.setHeader("content-type", "application/json");
       res.end(
         JSON.stringify({
@@ -2282,7 +2283,21 @@ test("installed Palamedes client sends its version only for eligible service sta
       const updates = new UpdateClient(
         updateOptions(s.origin, root, { tool: "palamedes", version, serviceMetrics }),
       );
-      await updates.check("enabled");
+      let reads = 0;
+      const options = {
+        repositoryOrigin: () => {
+          reads++;
+          return undefined;
+        },
+      };
+      await updates.check("disabled", options);
+      await updates.check("offline", options);
+      assert.equal(reads, 0);
+      await updates.check("enabled", options);
+      const expectedReads = Number(expected.startsWith("Palamedes/"));
+      assert.equal(reads, expectedReads);
+      await updates.check("enabled", options);
+      assert.equal(reads, expectedReads);
     } finally {
       await s.close();
     }
