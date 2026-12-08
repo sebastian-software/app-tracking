@@ -48,6 +48,7 @@ workspace = true
 
 [dependencies]
 getrandom = "0.4.3"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.154"
@@ -55,7 +56,10 @@ sha2 = { version = "0.11.1", default-features = false }
 tempfile = "3"
 thiserror = "2"
 time = { version = "0.3", default-features = false, features = ["parsing"] }
-ureq = { version = "3.4.2", default-features = false, features = ["rustls"] }
+ureq = { version = "3.6.0", default-features = false, features = [
+  "rustls-no-provider",
+  "rustls-webpki-roots",
+] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }
@@ -65,7 +69,7 @@ sysctl = "0.7.1"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56.0"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_System_Threading",

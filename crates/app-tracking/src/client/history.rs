@@ -172,7 +172,7 @@ impl Client {
     /// Offline mode keeps the choice pending; identical retries keep its timestamp.
     pub fn sync_history_permission(&self) -> Result<bool, Error> {
         self.sync_history_with(|url, token, body| {
-            let agent: ureq::Agent = ureq::Agent::config_builder()
+            let agent: ureq::Agent = crate::wire::http_config()
                 .timeout_global(Some(Duration::from_secs(5)))
                 .max_redirects(0)
                 .max_response_header_size(16_384)

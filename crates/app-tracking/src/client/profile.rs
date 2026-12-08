@@ -162,7 +162,7 @@ fn settings_request(
     tool: &str,
     body: Option<&str>,
 ) -> Option<(u16, String)> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::wire::http_config()
         .timeout_global(Some(Duration::from_secs(5)))
         .max_redirects(0)
         .max_response_header_size(16_384)

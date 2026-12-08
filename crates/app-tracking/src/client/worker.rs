@@ -107,7 +107,7 @@ impl Client {
             return Ok(true);
         }
         self.deliver(nonce, |body, token| {
-            let agent: ureq::Agent = ureq::Agent::config_builder()
+            let agent: ureq::Agent = crate::wire::http_config()
                 .timeout_global(Some(Duration::from_secs(5)))
                 .max_redirects(0)
                 .max_response_header_size(16_384)
@@ -168,7 +168,7 @@ impl Client {
         }
         let identity = store.state.identity.as_ref().ok_or(Error::State)?.clone();
         drop(store);
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = crate::wire::http_config()
             .timeout_global(Some(Duration::from_secs(5)))
             .max_redirects(0)
             .max_response_header_size(16_384)

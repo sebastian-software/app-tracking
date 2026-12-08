@@ -323,7 +323,7 @@ pub(super) fn send_with_budget(
     now: u64,
     budget: std::time::Duration,
 ) -> Response {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::wire::http_config()
         .timeout_global(Some(budget))
         .max_redirects(0)
         .http_status_as_error(false)
