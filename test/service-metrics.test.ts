@@ -3,6 +3,8 @@ import test from "node:test";
 import { createHandler } from "../src/handler.ts";
 import { createServiceMetrics, type VersionObservation } from "../src/service-metrics.ts";
 import { metricsDocument, NOW, path, request } from "./helpers.ts";
+import { createStorage } from "../src/storage/database.ts";
+import { createVersionCache } from "../src/version-cache.ts";
 
 test("functional version statistics contain only reviewed route and response categories", async () => {
   const observations: VersionObservation[] = [];
@@ -168,6 +170,7 @@ test("statistics do not wait for writes, bound pending work, and recover after f
     release = resolve;
   });
   let calls = 0;
+  let failures = 0;
   const observer = createServiceMetrics(
     () => ({
       async countVersionRequest(value, signal) {
@@ -180,6 +183,9 @@ test("statistics do not wait for writes, bound pending work, and recover after f
     }),
     (pending) => {
       work.push(pending);
+    },
+    () => {
+      failures++;
     },
   );
   const handle = createHandler(
@@ -194,4 +200,105 @@ test("statistics do not wait for writes, bound pending work, and recover after f
   assert.equal((await handle(request(path))).status, 200);
   await Promise.all(work);
   assert.equal(calls, 9);
+  assert.equal(failures, 1);
+});
+
+test("edge cache hits count each request's validated agent through the real SQL adapter", async () => {
+  const calls: { query: string; params: string[] }[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    calls.push(JSON.parse(String(init?.body)));
+    return Response.json({
+      fields: [{ name: "result", dataTypeID: 3802 }],
+      rows: [[JSON.stringify({ status: "counted" })]],
+      rowCount: 1,
+      command: "SELECT",
+      rowAsArray: true,
+    });
+  };
+  try {
+    const pending: Promise<unknown>[] = [];
+    const background = (work: Promise<unknown>) => {
+      pending.push(work);
+    };
+    const storage = createStorage(
+      "postgresql://synthetic:synthetic@fixture.pg.psdb.cloud/postgres",
+    );
+    const observer = createServiceMetrics(() => storage, background);
+    const entries = new Map<string, Response>();
+    const cache = createVersionCache(
+      async () => ({
+        async match(key) {
+          return entries.get(key.url)?.clone();
+        },
+        async put(key, value) {
+          assert.deepEqual([...key.headers], []);
+          entries.set(key.url, value.clone());
+        },
+      }),
+      background,
+    );
+    let upstream = 0;
+    const handle = createHandler(
+      {
+        now: () => NOW,
+        fetch: async () => {
+          upstream++;
+          return Response.json(metricsDocument());
+        },
+      },
+      observer,
+      () => cache,
+    );
+    const route = "/v1/versions/palamedes/github/stable";
+    const local = "Palamedes/2.1.1 (macos/15.5; ci=0; nodejs/24)";
+    const ci = "Palamedes/2.2.0 (linux-ubuntu/24.4; ci=1)";
+    const first = await handle(
+      request(route, {
+        headers: {
+          "User-Agent": local,
+          "X-Forwarded-For": "192.0.2.3",
+          Cookie: "private=value",
+        },
+      }),
+    );
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get("x-app-version-cache"), "MISS");
+    assert.equal(first.headers.get("cache-control"), "no-cache");
+    await Promise.all(pending);
+    const hit = await handle(
+      request(route, {
+        headers: { "User-Agent": ci, "If-None-Match": first.headers.get("etag")! },
+      }),
+    );
+    assert.equal(hit.status, 304);
+    assert.equal(hit.headers.get("x-app-version-cache"), "HIT");
+    for (const optOut of ["DNT", "Sec-GPC"]) {
+      const excluded = await handle(
+        request(route, { headers: { "User-Agent": ci, [optOut]: "1" } }),
+      );
+      assert.equal(excluded.status, 200);
+      assert.equal(excluded.headers.get("x-app-version-cache"), "HIT");
+    }
+    assert.equal(
+      (await handle(request(route + "?invalid=1", { headers: { "User-Agent": ci } }))).status,
+      400,
+    );
+    await Promise.all(pending);
+    assert.equal(upstream, 1);
+    assert.deepEqual(calls, [
+      {
+        query:
+          "SELECT app_tracking.count_palamedes_context_request_v1($1,$2,$3,$4,$5,$6,$7) AS result",
+        params: ["github", "stable", "200", "2.1.1", "macos/15.5", "false", "24"],
+      },
+      {
+        query:
+          "SELECT app_tracking.count_palamedes_context_request_v1($1,$2,$3,$4,$5,$6,$7) AS result",
+        params: ["github", "stable", "304", "2.2.0", "linux-ubuntu/24.4", "true", null],
+      },
+    ]);
+  } finally {
+    globalThis.fetch = original;
+  }
 });

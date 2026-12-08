@@ -4,6 +4,7 @@ import { createTelemetryService } from "./telemetry/service.ts";
 import { createReportingService } from "./reporting/service.ts";
 import { createServiceMetrics } from "./service-metrics.ts";
 import { createStorage } from "./storage/database.ts";
+import { createVersionCache } from "./version-cache.ts";
 declare const __APP_REVISION__: string;
 const deno = (
   globalThis as unknown as { Deno?: { env: { get(name: string): string | undefined } } }
@@ -17,13 +18,27 @@ const runtime = (
     Bunny?: { v1?: { waitUntil?: (work: Promise<unknown>) => void } };
   }
 ).Bunny;
+const cacheStorage = (
+  globalThis as unknown as {
+    caches?: { open(name: string): Promise<Cache> };
+  }
+).caches;
+const versionCache = createVersionCache(
+  () => {
+    if (!cacheStorage) throw new Error("Edge cache unavailable");
+    return cacheStorage.open("app-tracking-version-v1");
+  },
+  (work) => runtime?.v1?.waitUntil?.(work),
+);
 const serviceMetrics = createServiceMetrics(
   () => {
     if (env("APP_TRACKING_SERVICE_METRICS_ENABLED") !== "1") return undefined;
     const url = env("APP_TRACKING_DATABASE_URL");
-    return url ? (metricsStorage ??= createStorage(url)) : undefined;
+    if (!url) throw new Error("Service statistics storage is not configured");
+    return (metricsStorage ??= createStorage(url));
   },
   (work) => runtime?.v1?.waitUntil?.(work),
+  () => console.warn("service_statistics_write_failed"),
 );
 const handle = createService(
   () => {
@@ -61,6 +76,7 @@ const handle = createService(
     if (env("APP_TRACKING_SERVICE_METRICS_ENABLED") === "1" && runtime?.v1?.waitUntil)
       serviceMetrics(observation);
   },
+  () => (env("APP_TRACKING_SERVICE_METRICS_ENABLED") === "1" ? versionCache : undefined),
 );
 BunnySDK.net.http.serve(async (request) => {
   const response = await handle(request);

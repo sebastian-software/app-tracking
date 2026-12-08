@@ -36,8 +36,10 @@ no recognized CI flag was set. Older client requests without this field do
 not contribute to the CI breakdown. Node-based update checks and the Palamedes
 npm launcher supply only their Node.js major as `; nodejs/24`. A directly
 launched native binary has no Node.js major. The aggregates do not retain
-environment values or CI provider labels. Palamedes checks for updates in CI
-only when `PALAMEDES_UPDATE_CHECK=1` explicitly enables the check.
+environment values or CI provider labels. New Palamedes releases check for
+updates by default in CI, using a short-lived background worker and a separate
+CI cache. A runner can stop the worker during cleanup. Earlier releases require
+`PALAMEDES_UPDATE_CHECK=1` to check in CI.
 
 Each daily group caps at one trillion requests. Each Palamedes breakdown has
 at most 128 distinct buckets per UTC day. The base route count still includes
@@ -92,24 +94,28 @@ measurement decision explain the narrower candidates and contrary evidence.
 
 ## Coverage and delivery
 
-The unit is **origin version requests**. The Palamedes breakdown shows the
+The unit is **version requests handled by the Edge Script**. The private API
+keeps the existing `origin_version_requests` unit identifier. The Palamedes breakdown shows the
 mix of stable versions among requests that carry a valid version. One install
 can contribute multiple checks, and older clients contribute no version
 breakdown. The server does not attest the reported version. Distribution
 aliases label the requested route.
 
-Only requests executing this script are counted. CDN hits outside the script,
-client cache hits, offline use, opt-outs, isolate teardown, the eight-pending-write
-limit, and storage failures reduce coverage. CDN request statistics would be a
-distinct source. Do not disable caching or issue synthetic requests to inflate
-coverage. Anonymous clients can generate traffic; counts do not authenticate
-human use.
+When enabled, the Edge Script runs before Bunny's CDN cache. It uses the
+[Bunny Cache API](https://bunny.net/docs/scripting/cache) for fresh release
+metadata, and records the validated fields of each eligible request even on a
+script-cache hit. An older post-cache deployment counts only requests that
+miss its CDN cache. Client cache hits, offline use, opt-outs, runner/isolate
+teardown, the eight-pending-write limit, and storage failures reduce coverage.
+Anonymous clients can generate traffic; counts do not authenticate human use.
 
 Writes use [Bunny's documented `Bunny.v1.waitUntil`](https://bunny.net/docs/scripting/runtime),
 a one-second network cancellation signal, and no application retry. Unknown
 commit outcomes must not increment twice. A missing background runtime hook
 disables collection. Statistics failures cannot change the update response or
-its cache/ETag behavior. Accounting is best effort.
+its cache/ETag behavior. Accounting is best effort. A failed write emits only
+the fixed `service_statistics_write_failed` label at most once per minute
+per isolate. No request values or database error text appear in that message.
 
 ## Deployment and private reads
 
@@ -128,7 +134,9 @@ prevents opt-out event definitions from selecting device/project collectors.
    disclosures and confirm that both live pages show the version statistics section.
 2. Set `APP_TRACKING_SERVICE_METRICS_ENABLED=1` and run the normal main
    deployment. Confirm that its runtime configuration step reports
-   `"service_metrics_enabled":true`.
+   `"service_metrics_enabled":true`. The deployment verifies
+   `EdgeScriptExecutionPhase=2` and probes both a script-cache HIT and ETag
+   revalidation without counting test traffic.
 3. Use the reporting read check to verify aggregate database access. Then open
    **Version requests** in the private dashboard, verify the first real counts,
    and record the first observed date. Empty dates have no established

@@ -58,7 +58,8 @@ DNT/GPC. Rust uses
 `UpdateClient::with_service_metrics(false)`; Node uses `serviceMetrics: false`.
 Both retain functional update checks.
 The path has its own deployment switch and private reporting API; it measures
-origin request demand, not users, installations, or local invocations.
+version requests handled by the Edge Script. One installation can contribute
+multiple requests.
 
 The [measurement decision](docs/adr/0010-metrics-purposes-and-consent.md) records
 the objective of maximum useful measurement without unnecessary consent,

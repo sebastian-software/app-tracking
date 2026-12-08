@@ -2,6 +2,7 @@ import { createHandler } from "./handler.ts";
 import { failure } from "./telemetry/contract.ts";
 import type { UpstreamOptions } from "./upstream.ts";
 import type { VersionObserver } from "./service-metrics.ts";
+import type { VersionCache } from "./version-cache.ts";
 
 type Handler = (request: Request) => Promise<Response>;
 
@@ -12,8 +13,9 @@ export function createService(
   options: Partial<UpstreamOptions> = {},
   reporting: () => Handler | undefined = () => undefined,
   observer?: VersionObserver,
+  cache?: () => VersionCache | undefined,
 ): Handler {
-  const version = createHandler(options, observer);
+  const version = createHandler(options, observer, cache);
   return async (request) => {
     const path = new URL(request.url).pathname;
     if (

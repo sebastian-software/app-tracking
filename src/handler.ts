@@ -3,8 +3,13 @@ import { errorResponse, type VersionResponse } from "./contract.ts";
 import { createResolver, FRESH_SECONDS, MAX_AGE_SECONDS } from "./resolver.ts";
 import type { UpstreamOptions } from "./upstream.ts";
 import { observeVersion, type VersionObserver } from "./service-metrics.ts";
+import type { VersionCache } from "./version-cache.ts";
 
-export function createHandler(options: Partial<UpstreamOptions> = {}, observer?: VersionObserver) {
+export function createHandler(
+  options: Partial<UpstreamOptions> = {},
+  observer?: VersionObserver,
+  cache?: () => VersionCache | undefined,
+) {
   const now = options.now ?? Date.now;
   const resolve = createResolver({ ...options, fetch: options.fetch ?? fetch, now });
 
@@ -34,13 +39,16 @@ export function createHandler(options: Partial<UpstreamOptions> = {}, observer?:
     if (!distributions.length) return errorResponse(404, "unsupported_distribution");
     const entry = distributions.find((entry) => entry.channel === channel);
     if (!entry) return errorResponse(404, "unsupported_channel");
-    const checked = await resolve(entry);
+    const edgeCache = cache?.();
+    const cached = edgeCache ? await edgeCache.read(url.origin, entry, now()) : undefined;
+    const checked = cached ?? (await resolve(entry));
     const ageMs = checked ? now() - checked.checkedAt : Infinity;
     if (!checked || ageMs < 0 || ageMs >= MAX_AGE_SECONDS * 1_000) {
       observeVersion(request, entry, 503, observer);
       return errorResponse(503, "release_unavailable");
     }
     const stale = ageMs >= FRESH_SECONDS * 1_000;
+    if (!cached && !stale) edgeCache?.write(url.origin, entry, checked, now());
     const payload: VersionResponse = {
       schema_version: 1,
       tool_id: entry.tool,
@@ -58,8 +66,11 @@ export function createHandler(options: Partial<UpstreamOptions> = {}, observer?:
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": stale
         ? "no-store"
-        : `public, max-age=0, s-maxage=${remaining}, must-revalidate`,
+        : edgeCache
+          ? "no-cache"
+          : `public, max-age=0, s-maxage=${remaining}, must-revalidate`,
       ETag: etag,
+      ...(edgeCache ? { "X-App-Version-Cache": cached ? "HIT" : "MISS" } : {}),
     };
     const validators = request.headers
       .get("if-none-match")

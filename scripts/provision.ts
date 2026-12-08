@@ -14,7 +14,6 @@ export const SETTINGS = {
   LoggingSaveToStorage: false,
   RequestLimit: 20,
   BurstSize: 40,
-  EdgeScriptExecutionPhase: 0,
 };
 interface Script {
   Id: number;

@@ -28,7 +28,7 @@ export const adminHTML = `<!doctype html>
 <section id="profiles-panel" hidden aria-labelledby="profiles-title"><h3 id="profiles-title">Cross-tool overlap</h3><p id="profiles-total" class="muted"></p><div class="panel"><div class="table-scroll" tabindex="0" role="region" aria-label="Profile overlap table"><table><thead><tr><th scope="col">Tools observed in this period</th><th scope="col" class="number">Linked profiles</th></tr></thead><tbody id="profiles"></tbody></table></div></div><p class="muted table-note">Each profile appears once, with the tools that reported eligible activity anywhere in the selected period. These are consenting local profiles, not verified people or physical machines. Tool credentials remain separate. CI is excluded. Linking starts after its own server acknowledgement and never reconstructs earlier overlap.</p></section>
 <section id="service-panel" hidden aria-labelledby="service-title">
 <div class="panel"><div class="panel-heading"><h3 id="service-title">Version requests</h3><span id="service-total" class="number"></span></div>
-<p class="muted table-note">Counts cover requests that reach the version service. Local and CDN cache hits can bypass the service.</p>
+<p class="muted table-note">Counts cover requests handled by the version service. Local cache hits skip the request.</p>
 <p id="service-empty" class="empty" hidden>No version request counts are available for this period.</p>
 <div id="service-table" class="table-scroll" tabindex="0" role="region" aria-label="Version request counts"><table>
 <thead><tr><th scope="col">UTC day</th><th scope="col">Tool / route</th><th scope="col">HTTP status</th><th scope="col" class="number">Requests</th></tr></thead>
@@ -51,7 +51,7 @@ export const adminHTML = `<!doctype html>
 </section>
 <section id="service-context-panel" class="panel system-panel" aria-labelledby="service-context-title" hidden>
 <div class="panel-heading"><h3 id="service-context-title">Palamedes CI and Node.js</h3></div>
-<p class="muted table-note">CI checks count only when update checks are enabled in CI. Node.js versions count when a Node.js process participates in the check.</p>
+<p class="muted table-note">CI checks run in the background. Runners may stop them at job cleanup. Node.js versions count when a Node.js process participates in the check.</p>
 <p id="service-context-empty" class="empty" hidden>No CI or Node.js context was reported for this period.</p>
 <div id="service-context-table" class="table-scroll" tabindex="0" role="region" aria-label="Palamedes CI and Node.js request counts"><table>
 <thead><tr><th scope="col">Context</th><th scope="col" class="number">Requests</th></tr></thead>

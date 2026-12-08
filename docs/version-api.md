@@ -126,7 +126,10 @@ check interval add delay; there is no one-hour end-to-end guarantee.
 The initial last-success cache and concurrent-refresh coalescing are bounded
 to catalog entries in one service instance. They are not durable or shared
 between Bunny isolates. Cold starts and eviction remove stale fallback; an
-outage then returns `503`. Release resolution does not use Bunny's Cache API, PlanetScale, a second
+outage then returns `503`. With service statistics enabled, the before-cache
+handler stores fresh release metadata in Bunny's Cache API with a TTL bounded
+by the original snapshot time. It returns `Cache-Control: no-cache` so each
+request re-enters the handler. Release resolution does not require PlanetScale, a second
 release feed, or client reporting state. Separately enabled background service
 statistics may persist shared request counters in PlanetScale; they cannot
 block release resolution or change its response. A cold

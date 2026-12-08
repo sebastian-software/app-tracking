@@ -12,6 +12,13 @@ service, publishes the bundle, purges the CDN, and verifies the live API. Pull
 requests run checks without deploying. There is no separate staging environment
 or manual promotion gate.
 
+With service statistics enabled, publishing verifies Bunny's
+[before-cache execution phase](https://bunny.net/docs/scripting/before-cache)
+and keeps caching inside the version handler. The application stores only
+fresh public release metadata there. The cache key contains the host and
+catalog route. Each eligible request can contribute its own validated fields,
+regardless of the metadata cache result.
+
 The workflow uses the organization Actions secret `BUNNY_API_KEY` only for
 deployment. No account credential enters the runtime bundle. Resource IDs and
 generated hostnames stay in ignored `.deployment/` runner files. Existing
@@ -60,11 +67,14 @@ caching and stale background/offline responses, and disables Pull Zone access
 logging, forwarding, and log storage. Health, invalid requests, and future
 private routes bypass shared caches.
 
-Every deployment checks all configured distributions, revision headers, an
-observed CDN HIT and conditional requests for fresh data, bounded age and
-uncached handling for stale data, invalid-query rejection,
+Every deployment checks all configured distributions, revision headers, a
+cache HIT and conditional requests for fresh data, bounded age and uncached
+handling for stale data, invalid-query rejection,
 and repeated uncached health/admin/report paths. Deterministic tests cover
 snapshot failure, release eligibility, retry limits, cold outages, and maximum retained stale age.
+The probe expects a script cache HIT with statistics enabled and a CDN HIT
+in post-cache mode. Rollback uses before-cache mode only for artifacts whose
+manifest supports it and while statistics are enabled.
 No synthetic failure bundle is published to the live service.
 
 Initial live validation on 2026-10-23 also exercised same-node CDN expiry and

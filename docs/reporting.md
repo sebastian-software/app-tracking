@@ -175,7 +175,7 @@ processes maintainer identity/session data for this separate login purpose.
 
 `GET /v1/admin/service-requests` exposes the independent, consent-free service
 series through the same authenticated session. The [service contract](service-statistics.md)
-owns query fields, 24-month retention, origin-only coverage, and deployment.
+owns query fields, 24-month retention, Edge Script coverage, and deployment.
 Select **Version requests** in the dashboard to see the same daily counts by
 route and response status. They describe requests reaching the version service,
 with no installation, project, or local/CI attribution. For Palamedes, the

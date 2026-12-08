@@ -45,8 +45,10 @@ export function observeVersion(
 export function createServiceMetrics(
   storage: () => ServiceMetricsStorage | undefined,
   waitUntil: (work: Promise<unknown>) => void,
+  writeFailed: () => void = () => {},
 ): VersionObserver {
   let pending = 0;
+  let nextFailureNotice = 0;
   return (observation) => {
     // Bound optional work during an outage. There is no request-level queue or
     // retry: an unknown commit outcome must not be counted twice.
@@ -54,7 +56,16 @@ export function createServiceMetrics(
     pending++;
     const work = Promise.resolve()
       .then(() => storage()?.countVersionRequest(observation, AbortSignal.timeout(1000)))
-      .catch(() => undefined)
+      .catch(() => {
+        const now = Date.now();
+        if (now < nextFailureNotice) return;
+        nextFailureNotice = now + 60_000;
+        try {
+          writeFailed();
+        } catch {
+          // A diagnostic must not turn a background write into an unhandled rejection.
+        }
+      })
       .finally(() => {
         pending--;
       });

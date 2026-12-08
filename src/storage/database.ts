@@ -84,53 +84,36 @@ export function createStorage(url: string) {
     }
   }
   return {
-    countVersionRequest(observation: VersionObservation, signal: AbortSignal) {
-      if (
-        observation.clientVersion !== undefined &&
-        observation.platform !== undefined &&
-        observation.ci !== undefined
-      )
-        return query(
+    async countVersionRequest(observation: VersionObservation, signal: AbortSignal) {
+      const { tool, distribution, channel, status, clientVersion, platform, ci, nodeMajor } =
+        observation;
+      let counted;
+      if (clientVersion !== undefined && platform !== undefined && ci !== undefined) {
+        counted = await query(
           "SELECT app_tracking.count_palamedes_context_request_v1($1,$2,$3,$4,$5,$6,$7) AS result",
-          [
-            observation.distribution,
-            observation.channel,
-            observation.status,
-            observation.clientVersion,
-            observation.platform,
-            observation.ci,
-            observation.nodeMajor ?? null,
-          ],
+          [distribution, channel, status, clientVersion, platform, ci, nodeMajor ?? null],
           signal,
         );
-      if (observation.clientVersion !== undefined && observation.platform !== undefined)
-        return query(
+      } else if (clientVersion !== undefined && platform !== undefined) {
+        counted = await query(
           "SELECT app_tracking.count_palamedes_platform_request_v1($1,$2,$3,$4,$5) AS result",
-          [
-            observation.distribution,
-            observation.channel,
-            observation.status,
-            observation.clientVersion,
-            observation.platform,
-          ],
+          [distribution, channel, status, clientVersion, platform],
           signal,
         );
-      if (observation.clientVersion !== undefined)
-        return query(
+      } else if (clientVersion !== undefined) {
+        counted = await query(
           "SELECT app_tracking.count_palamedes_version_request_v1($1,$2,$3,$4) AS result",
-          [
-            observation.distribution,
-            observation.channel,
-            observation.status,
-            observation.clientVersion,
-          ],
+          [distribution, channel, status, clientVersion],
           signal,
         );
-      return query(
-        "SELECT app_tracking.count_version_request_v1($1,$2,$3,$4) AS result",
-        [observation.tool, observation.distribution, observation.channel, observation.status],
-        signal,
-      );
+      } else {
+        counted = await query(
+          "SELECT app_tracking.count_version_request_v1($1,$2,$3,$4) AS result",
+          [tool, distribution, channel, status],
+          signal,
+        );
+      }
+      if (counted.result?.status !== "counted") throw new StorageError("unavailable");
     },
     setProfileLink(
       tool: string,
