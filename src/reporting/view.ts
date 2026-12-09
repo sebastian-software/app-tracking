@@ -34,30 +34,34 @@ export const adminHTML = `<!doctype html>
 <thead><tr><th scope="col">UTC day</th><th scope="col">Tool / route</th><th scope="col">HTTP status</th><th scope="col" class="number">Requests</th></tr></thead>
 <tbody id="service-rows"></tbody></table></div></div>
 <section id="service-versions-panel" class="panel system-panel" aria-labelledby="service-versions-title" hidden>
-<div class="panel-heading"><h3 id="service-versions-title">Running Palamedes versions</h3></div>
+<div class="panel-heading"><h3 id="service-versions-title">Running versions</h3></div>
 <p class="muted table-note">Update requests with a reported version during the selected period. Repeated checks can come from the same installation.</p>
-<p id="service-versions-empty" class="empty" hidden>No running Palamedes versions were reported for this period.</p>
-<div id="service-versions-table" class="table-scroll" tabindex="0" role="region" aria-label="Running Palamedes version counts"><table>
-<thead><tr><th scope="col">Version</th><th scope="col" class="number">Requests</th></tr></thead>
+<p id="service-versions-empty" class="empty" hidden>No running versions were reported for this period.</p>
+<div id="service-versions-table" class="table-scroll" tabindex="0" role="region" aria-label="Running version counts"><table>
+<thead><tr><th scope="col">Tool / version</th><th scope="col" class="number">Requests</th></tr></thead>
 <tbody id="service-versions"></tbody></table></div>
 </section>
 <section id="service-platforms-panel" class="panel system-panel" aria-labelledby="service-platforms-title" hidden>
-<div class="panel-heading"><h3 id="service-platforms-title">Palamedes operating systems</h3></div>
+<div class="panel-heading"><h3 id="service-platforms-title">Operating systems</h3></div>
 <p class="muted table-note">Update requests with a reported operating system during the selected period.</p>
-<p id="service-platforms-empty" class="empty" hidden>No Palamedes operating systems were reported for this period.</p>
-<div id="service-platforms-table" class="table-scroll" tabindex="0" role="region" aria-label="Palamedes operating system counts"><table>
+<p id="service-platforms-empty" class="empty" hidden>No operating systems were reported for this period.</p>
+<div id="service-platforms-table" class="table-scroll" tabindex="0" role="region" aria-label="Operating system counts"><table>
 <thead><tr><th scope="col">Operating system / version</th><th scope="col" class="number">Requests</th></tr></thead>
 <tbody id="service-platforms"></tbody></table></div>
 </section>
 <section id="service-repository-devices-panel" class="panel system-panel" aria-labelledby="service-repository-devices-title" hidden>
-<div class="panel-heading"><h3 id="service-repository-devices-title">Palamedes repository–device pairs</h3></div>
-<p class="table-note"><strong id="service-repository-devices"></strong> distinct pairs in the selected period, within the last 30 UTC days.</p>
+<div class="panel-heading"><h3 id="service-repository-devices-title">Repository–device pairs</h3></div>
+<p class="muted table-note">Distinct pairs observed in the selected period, within the last 30 UTC days. Pair hashes are scoped per tool and cannot be linked across tools.</p>
+<p id="service-repository-devices-empty" class="empty" hidden>No repository–device pairs were reported for this period.</p>
+<div id="service-repository-devices-table" class="table-scroll" tabindex="0" role="region" aria-label="Repository–device pair counts"><table>
+<thead><tr><th scope="col">Tool</th><th scope="col" class="number">Distinct pairs (30 days)</th></tr></thead>
+<tbody id="service-repository-devices"></tbody></table></div>
 </section>
 <section id="service-context-panel" class="panel system-panel" aria-labelledby="service-context-title" hidden>
-<div class="panel-heading"><h3 id="service-context-title">Palamedes CI and Node.js</h3></div>
+<div class="panel-heading"><h3 id="service-context-title">CI and Node.js</h3></div>
 <p class="muted table-note">CI checks run in the background. Runners may stop them at job cleanup. Node.js versions count when a Node.js process participates in the check.</p>
 <p id="service-context-empty" class="empty" hidden>No CI or Node.js context was reported for this period.</p>
-<div id="service-context-table" class="table-scroll" tabindex="0" role="region" aria-label="Palamedes CI and Node.js request counts"><table>
+<div id="service-context-table" class="table-scroll" tabindex="0" role="region" aria-label="CI and Node.js request counts"><table>
 <thead><tr><th scope="col">Context</th><th scope="col" class="number">Requests</th></tr></thead>
 <tbody id="service-context"></tbody></table></div>
 </section></section>
@@ -86,9 +90,9 @@ export const adminJS = String.raw`
   function clear() {
     latest = undefined; historyResult = undefined; $('period').textContent = 'Usage overview';
     for (const name of ['invocations','installations','projects','unknown']) $(name).textContent = '—';
-    for (const name of ['chart','commands','versions','systems','months','history-breakdowns','history-month','profiles','service-rows','service-versions','service-platforms','service-context']) $(name).replaceChildren();
+    for (const name of ['chart','commands','versions','systems','months','history-breakdowns','history-month','profiles','service-rows','service-versions','service-platforms','service-repository-devices','service-context']) $(name).replaceChildren();
     $('profiles-total').textContent='';$('history-suppressed').textContent=''; $('snapshot').textContent = ''; $('command-count').textContent = ''; $('version-count').textContent = '';
-    $('service-total').textContent = ''; $('service-empty').hidden = true; $('service-table').hidden = true; $('service-versions-panel').hidden = true; $('service-platforms-panel').hidden = true; $('service-context-panel').hidden = true; $('service-repository-devices-panel').hidden = true; $('service-repository-devices').textContent = '';
+    $('service-total').textContent = ''; $('service-empty').hidden = true; $('service-table').hidden = true; $('service-versions-panel').hidden = true; $('service-platforms-panel').hidden = true; $('service-context-panel').hidden = true; $('service-repository-devices-panel').hidden = true;
     $('coverage').hidden = true; $('empty').hidden = true; $('truncated').hidden = true; $('event-truncated').hidden = true;
   }
   async function signout() {
@@ -204,18 +208,15 @@ export const adminJS = String.raw`
       tr.lastElementChild.className='number';
       $('service-rows').append(tr);
     }
-    if(result.scope.tool==='all'||result.scope.tool==='palamedes') {
-      serviceBreakdown('versions',(result.palamedes_versions??[]).map(item=>[item.version,item.count]));
-      serviceBreakdown('platforms',(result.palamedes_platforms??[]).map(item=>[platformLabel(item.platform),item.count]));
-      if(result.palamedes_repository_devices!==undefined) {
-        $('service-repository-devices').textContent=format(result.palamedes_repository_devices);
-        $('service-repository-devices-panel').hidden=false;
-      }
-      const contextLabels={'ci/yes':'CI detected','ci/no':'CI not detected'};
-      serviceBreakdown('context',(result.palamedes_context??[]).map(item=>[
-        contextLabels[item.context]??'Node.js '+item.context.slice('nodejs/'.length),item.count
-      ]));
-    }
+    serviceBreakdown('versions',(result.versions??[]).map(item=>[
+      result.scope.tool==='all'?item.tool_id+' / '+item.version:item.version,item.count
+    ]));
+    serviceBreakdown('platforms',(result.platforms??[]).map(item=>[platformLabel(item.platform),item.count]));
+    serviceBreakdown('repository-devices',(result.repository_devices??[]).map(item=>[item.tool_id,item.count]));
+    const contextLabels={'ci/yes':'CI detected','ci/no':'CI not detected'};
+    serviceBreakdown('context',(result.context??[]).map(item=>[
+      contextLabels[item.context]??'Node.js '+item.context.slice('nodejs/'.length),item.count
+    ]));
     status(hasRows?'Version request counts loaded. Today may be partial.':'No version request counts loaded.');
   }
   function sourceControls() {

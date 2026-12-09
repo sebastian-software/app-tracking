@@ -1,54 +1,84 @@
 [
   {
     "name": "canonical public Git origin",
+    "tool": "palamedes",
     "origin": "https://github.com/Test-Team/Example.git",
     "machine": "00112233445566778899aabbccddeeff",
     "digest": "963285e9cbc7ad721711eac541629025df7e103252dd7188f9fc0c4dfee27c22"
   },
   {
     "name": "equivalent Git and UUID spelling",
+    "tool": "palamedes",
     "origin": "git@github.com:test-team/example.git",
     "machine": "00112233-4455-6677-8899-AABBCCDDEEFF",
     "digest": "963285e9cbc7ad721711eac541629025df7e103252dd7188f9fc0c4dfee27c22"
   },
   {
+    "name": "same device and repository under dalo stays unlinkable",
+    "tool": "dalo",
+    "origin": "https://github.com/Test-Team/Example.git",
+    "machine": "00112233445566778899aabbccddeeff",
+    "digest": "f1a1bc134253a9410f0586df776806a98d89ad60bff5ab9e4f087a91e1b4be89"
+  },
+  {
+    "name": "equivalent Git and UUID spelling under dalo",
+    "tool": "dalo",
+    "origin": "git@github.com:test-team/example.git",
+    "machine": "00112233-4455-6677-8899-AABBCCDDEEFF",
+    "digest": "f1a1bc134253a9410f0586df776806a98d89ad60bff5ab9e4f087a91e1b4be89"
+  },
+  {
+    "name": "same device and repository under ardo stays unlinkable",
+    "tool": "ardo",
+    "origin": "https://github.com/Test-Team/Example.git",
+    "machine": "00112233445566778899aabbccddeeff",
+    "digest": "2908b81b8223696a89507f5dfae581718f93bc4cfb0f04ded12883290b20437f"
+  },
+  {
     "name": "same device on another repository",
+    "tool": "palamedes",
     "origin": "https://github.com/test-team/other",
     "machine": "00112233445566778899aabbccddeeff",
     "digest": "67a09300f562ebe1161170141e3add7d96a84a7156e9f4ac7d636502df27417c"
   },
   {
     "name": "same repository on another device",
+    "tool": "palamedes",
     "origin": "https://github.com/test-team/example",
     "machine": "123456789012345678901234567890AB",
     "digest": "ff24b759d93f675fa956c308b843bb4ae90f81be4cefd547085cd145a19f0e09"
   },
   {
     "name": "missing machine ID",
+    "tool": "palamedes",
     "origin": "https://github.com/test-team/example",
     "machine": null,
     "digest": null
   },
   {
     "name": "zero machine ID",
+    "tool": "palamedes",
     "origin": "https://github.com/test-team/example",
     "machine": "00000000000000000000000000000000",
     "digest": null
   },
   {
     "name": "uninitialized machine ID",
+    "tool": "palamedes",
     "origin": "https://github.com/test-team/example",
     "machine": "uninitialized",
     "digest": null
   },
   {
     "name": "missing origin",
+    "tool": "palamedes",
     "origin": null,
     "machine": "00112233445566778899aabbccddeeff",
     "digest": null
   },
   {
     "name": "local path does not identify a repository",
+    "tool": "dalo",
     "origin": "/local/path.git",
     "machine": "00112233445566778899aabbccddeeff",
     "digest": null

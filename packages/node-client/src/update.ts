@@ -8,7 +8,7 @@ import { updatePlatform } from "./context.ts";
 import { machineId, repositoryDevicePair } from "./repository-device.ts";
 import { TrackingError } from "./types.ts";
 import { strictJSON } from "../../../src/telemetry/json.ts";
-import { isNodeMajor, isPalamedesVersion } from "../../../src/palamedes-version.ts";
+import { canonicalProduct, isNodeMajor, isStableVersion } from "../../../src/update-agent.ts";
 import {
   UPDATE_NETWORK_BUDGET_MS,
   HOUR,
@@ -247,11 +247,8 @@ export class UpdateClient {
       "Accept-Encoding": "identity",
       "User-Agent": "app-tracking-update-client",
     };
-    if (
-      this.#options.serviceMetrics &&
-      this.#options.tool === "palamedes" &&
-      isPalamedesVersion(this.#options.version)
-    ) {
+    if (this.#options.serviceMetrics && isStableVersion(this.#options.version)) {
+      const product = canonicalProduct(this.#options.tool);
       const platform = await updatePlatform(signal);
       const ci = detectUpdateCI(process.env) ? 1 : 0;
       const major = process.versions.node?.split(".")[0];
@@ -260,11 +257,13 @@ export class UpdateClient {
           ? "; nodejs/" + major
           : "";
       headers["User-Agent"] =
-        "Palamedes/" + this.#options.version + " (" + platform + "; ci=" + ci + nodejs + ")";
+        product + "/" + this.#options.version + " (" + platform + "; ci=" + ci + nodejs + ")";
       if (repositoryOrigin && !signal?.aborted) {
         try {
           const origin = await repositoryOrigin();
-          const pair = await repositoryDevicePair(origin, () => machineId(signal));
+          const pair = await repositoryDevicePair(this.#options.tool, origin, () =>
+            machineId(signal),
+          );
           if (pair !== undefined) headers["App-Tracking-Repository-Device"] = pair;
         } catch {
           // Optional local metadata must not interfere with the update.

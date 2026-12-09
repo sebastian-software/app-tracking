@@ -80,6 +80,7 @@ for (const name of [
   "update",
   "update-contract",
   "cli",
+  "telemetry-command",
 ])
   await copyFile(
     join(dist, "declarations/packages/node-client/src", `${name}.d.ts`),

@@ -57,13 +57,13 @@ test("functional version statistics contain only reviewed route and response cat
   assert.equal((await throwing(request(path))).status, 200);
 });
 
-test("version statistics extract only a stable Palamedes product version", async () => {
+test("version statistics extract stable product versions for every catalog tool and reject mismatches", async () => {
   const versions: (string | undefined)[] = [];
   const handle = createHandler(
     { now: () => NOW, fetch: async () => Response.json(metricsDocument()) },
     (value) => versions.push(value.clientVersion),
   );
-  const route = "/v1/versions/palamedes/github/stable";
+  const palamedesRoute = "/v1/versions/palamedes/github/stable";
   for (const agent of [
     "Palamedes/2.1.1",
     "Palamedes/2.1.1+local",
@@ -72,11 +72,22 @@ test("version statistics extract only a stable Palamedes product version", async
     "Palamedes/02.1.1",
     "Palamedes/2.12345.1",
   ]) {
-    assert.equal((await handle(request(route, { headers: { "User-Agent": agent } }))).status, 200);
+    assert.equal(
+      (await handle(request(palamedesRoute, { headers: { "User-Agent": agent } }))).status,
+      200,
+    );
   }
+  // Mismatched product token on another tool's route must not parse.
   await handle(request(path, { headers: { "User-Agent": "Palamedes/2.1.1" } }));
+  // Matching product tokens for Dalo and Ardo parse cleanly.
+  await handle(request(path, { headers: { "User-Agent": "Dalo/1.4.2" } }));
+  await handle(
+    request("/v1/versions/ardo/github/stable", { headers: { "User-Agent": "Ardo/0.9.0" } }),
+  );
   for (const name of ["DNT", "Sec-GPC"])
-    await handle(request(route, { headers: { "User-Agent": "Palamedes/2.1.1", [name]: "1" } }));
+    await handle(
+      request(palamedesRoute, { headers: { "User-Agent": "Palamedes/2.1.1", [name]: "1" } }),
+    );
   assert.deepEqual(versions, [
     "2.1.1",
     undefined,
@@ -85,10 +96,12 @@ test("version statistics extract only a stable Palamedes product version", async
     undefined,
     undefined,
     undefined,
+    "1.4.2",
+    "0.9.0",
   ]);
 });
 
-test("repository-device values require a reviewed Palamedes agent and respect privacy signals", async () => {
+test("repository-device values require a matching catalog agent and respect privacy signals", async () => {
   const values: VersionObservation[] = [];
   const handle = createHandler(
     { now: () => NOW, fetch: async () => Response.json(metricsDocument()) },
@@ -96,9 +109,11 @@ test("repository-device values require a reviewed Palamedes agent and respect pr
   );
   const route = "/v1/versions/palamedes/github/stable";
   const agent = "Palamedes/2.1.1 (macos/15.5; ci=0)";
+  const daloAgent = "Dalo/1.4.2 (macos/15.5; ci=0)";
   const pair = "ab".repeat(32);
   for (const [url, userAgent, digest] of [
     [route, agent, pair],
+    [path, daloAgent, pair],
     [route, agent, pair.toUpperCase()],
     [route, agent, pair + ", " + pair],
     [route, agent, "https://example.com/private/repository"],
@@ -126,18 +141,18 @@ test("repository-device values require a reviewed Palamedes agent and respect pr
   }
   assert.deepEqual(
     values.map((value) => value.repositoryDevice),
-    [pair, ...Array(6).fill(undefined)],
+    [pair, pair, ...Array(6).fill(undefined)],
   );
-  assert.equal(values[1]?.clientVersion, "2.1.1");
+  assert.equal(values[2]?.clientVersion, "2.1.1");
 });
 
-test("operating system breakdown is limited to the exact Palamedes agent format", async () => {
+test("operating system breakdown is limited to the exact catalog agent format", async () => {
   const values: VersionObservation[] = [];
   const handle = createHandler(
     { now: () => NOW, fetch: async () => Response.json(metricsDocument()) },
     (value) => values.push(value),
   );
-  const route = "/v1/versions/palamedes/github/stable";
+  const route = "/v1/versions/dalo/github/stable";
   for (const platform of [
     "macos/15.5",
     "windows/10.0.26100",
@@ -146,11 +161,9 @@ test("operating system breakdown is limited to the exact Palamedes agent format"
     "linux/unknown",
     "other/unknown",
   ]) {
-    await handle(
-      request(route, { headers: { "User-Agent": "Palamedes/2.1.1 (" + platform + ")" } }),
-    );
+    await handle(request(route, { headers: { "User-Agent": "Dalo/1.4.2 (" + platform + ")" } }));
     assert.equal(values.at(-1)?.platform, platform);
-    assert.equal(values.at(-1)?.clientVersion, "2.1.1");
+    assert.equal(values.at(-1)?.clientVersion, "1.4.2");
   }
   for (const value of [
     "linux-private/2",
@@ -161,14 +174,14 @@ test("operating system breakdown is limited to the exact Palamedes agent format"
     "linux-ubuntu/24.4 private",
     "windows/10.0.26100; host=private",
   ]) {
-    await handle(request(route, { headers: { "User-Agent": "Palamedes/2.1.1 (" + value + ")" } }));
+    await handle(request(route, { headers: { "User-Agent": "Dalo/1.4.2 (" + value + ")" } }));
     assert.equal(values.at(-1)?.platform, undefined);
     assert.equal(values.at(-1)?.clientVersion, undefined);
   }
   const total = values.length;
   for (const name of ["DNT", "Sec-GPC"])
     await handle(
-      request(route, { headers: { "User-Agent": "Palamedes/2.1.1 (macos/15.5)", [name]: "1" } }),
+      request(route, { headers: { "User-Agent": "Dalo/1.4.2 (macos/15.5)", [name]: "1" } }),
     );
   assert.equal(values.length, total);
 });
@@ -246,8 +259,8 @@ test("statistics do not wait for writes, bound pending work, and recover after f
   assert.equal(failures, 1);
 });
 
-test("edge cache hits count each request's validated agent through the real SQL adapter", async () => {
-  const calls: { query: string; params: string[] }[] = [];
+test("edge cache hits count each request's validated agent through the generalized SQL adapter", async () => {
+  const calls: { query: string; params: (string | null)[] }[] = [];
   const original = globalThis.fetch;
   globalThis.fetch = async (_input, init) => {
     calls.push(JSON.parse(String(init?.body)));
@@ -294,8 +307,10 @@ test("edge cache hits count each request's validated agent through the real SQL 
       () => cache,
     );
     const route = "/v1/versions/palamedes/github/stable";
+    const daloRoute = "/v1/versions/dalo/npm/stable";
     const local = "Palamedes/2.1.1 (macos/15.5; ci=0; nodejs/24)";
     const ci = "Palamedes/2.2.0 (linux-ubuntu/24.4; ci=1)";
+    const daloLocal = "Dalo/1.4.2 (macos/15.5; ci=0)";
     const first = await handle(
       request(route, {
         headers: {
@@ -317,6 +332,15 @@ test("edge cache hits count each request's validated agent through the real SQL 
     );
     assert.equal(hit.status, 304);
     assert.equal(hit.headers.get("x-app-version-cache"), "HIT");
+    const daloResponse = await handle(
+      request(daloRoute, {
+        headers: {
+          "User-Agent": daloLocal,
+          "App-Tracking-Repository-Device": "cd".repeat(32),
+        },
+      }),
+    );
+    assert.equal(daloResponse.status, 200);
     for (const optOut of ["DNT", "Sec-GPC"]) {
       const excluded = await handle(
         request(route, { headers: { "User-Agent": ci, [optOut]: "1" } }),
@@ -329,17 +353,52 @@ test("edge cache hits count each request's validated agent through the real SQL 
       400,
     );
     await Promise.all(pending);
-    assert.equal(upstream, 1);
+    assert.equal(upstream, 2);
     assert.deepEqual(calls, [
       {
         query:
-          "SELECT app_tracking.count_palamedes_repository_device_request_v1($1,$2,$3,$4,$5,$6,$7,$8) AS result",
-        params: ["github", "stable", "200", "2.1.1", "macos/15.5", "false", "24", "ab".repeat(32)],
+          "SELECT app_tracking.count_tool_service_request_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result",
+        params: [
+          "palamedes",
+          "github",
+          "stable",
+          "200",
+          "2.1.1",
+          "macos/15.5",
+          "false",
+          "24",
+          "ab".repeat(32),
+        ],
       },
       {
         query:
-          "SELECT app_tracking.count_palamedes_context_request_v1($1,$2,$3,$4,$5,$6,$7) AS result",
-        params: ["github", "stable", "304", "2.2.0", "linux-ubuntu/24.4", "true", null],
+          "SELECT app_tracking.count_tool_service_request_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result",
+        params: [
+          "palamedes",
+          "github",
+          "stable",
+          "304",
+          "2.2.0",
+          "linux-ubuntu/24.4",
+          "true",
+          null,
+          null,
+        ],
+      },
+      {
+        query:
+          "SELECT app_tracking.count_tool_service_request_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result",
+        params: [
+          "dalo",
+          "npm",
+          "stable",
+          "200",
+          "1.4.2",
+          "macos/15.5",
+          "false",
+          null,
+          "cd".repeat(32),
+        ],
       },
     ]);
   } finally {

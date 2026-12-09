@@ -47,19 +47,137 @@ export interface CliCompletion {
   reporting: AdvisoryResult<boolean>;
 }
 
-/** Choose the platform's per-tool state location without creating files. */
-export function defaultReportingStateRoot(tool: string): string | undefined {
+function absoluteCleanEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  key: string,
+  platform: string,
+): string | undefined {
+  const value = env[key];
+  if (!value || !isAbsolute(value)) return undefined;
+  const parts = value.split(platform === "win32" ? /[\\/]/ : "/");
+  if (parts.includes("..")) return undefined;
+  return value;
+}
+
+/** Choose the platform's per-tool state location without creating files.
+ *  Honors `APP_TRACKING_STATE_DIR` and explicit `XDG_STATE_HOME` overrides. */
+export function defaultReportingStateRoot(
+  tool: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  platform: string = process.platform,
+): string | undefined {
   if (typeof tool !== "string" || !/^[a-z][a-z0-9_.-]{0,63}$/.test(tool)) return;
-  const absoluteEnv = (key: string) => {
-    const value = process.env[key];
-    return value && isAbsolute(value) ? value : undefined;
-  };
-  const home = absoluteEnv("HOME");
+  const explicit = absoluteCleanEnv(env, "APP_TRACKING_STATE_DIR", platform);
+  if (explicit) return explicit;
+  const home = absoluteCleanEnv(env, "HOME", platform);
   const root =
-    process.platform === "win32"
-      ? absoluteEnv("LOCALAPPDATA")
-      : (absoluteEnv("XDG_STATE_HOME") ?? (home && join(home, ".local", "state")));
+    platform === "win32"
+      ? absoluteCleanEnv(env, "LOCALAPPDATA", platform)
+      : platform === "darwin"
+        ? (absoluteCleanEnv(env, "XDG_STATE_HOME", platform) ??
+          (home && join(home, "Library", "Application Support")))
+        : (absoluteCleanEnv(env, "XDG_STATE_HOME", platform) ??
+          (home && join(home, ".local", "state")));
   return root ? join(root, tool, "app-tracking") : undefined;
+}
+
+/** Choose the platform's shared v2 profile root without creating files. */
+export function defaultSharedProfileRoot(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  platform: string = process.platform,
+): string | undefined {
+  const home = absoluteCleanEnv(env, "HOME", platform);
+  const root =
+    platform === "win32"
+      ? absoluteCleanEnv(env, "LOCALAPPDATA", platform)
+      : platform === "darwin"
+        ? (absoluteCleanEnv(env, "XDG_STATE_HOME", platform) ??
+          (home && join(home, "Library", "Application Support")))
+        : (absoluteCleanEnv(env, "XDG_STATE_HOME", platform) ??
+          (home && join(home, ".local", "state")));
+  return root ? join(root, "sebastian-software", "app-tracking") : undefined;
+}
+
+/** Choose the platform's per-tool update cache root without creating files. */
+export function defaultCacheRoot(
+  tool: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  platform: string = process.platform,
+): string | undefined {
+  if (typeof tool !== "string" || !/^[a-z][a-z0-9_.-]{0,63}$/.test(tool)) return;
+  const home = absoluteCleanEnv(env, "HOME", platform);
+  const root =
+    platform === "win32"
+      ? absoluteCleanEnv(env, "LOCALAPPDATA", platform)
+      : platform === "darwin"
+        ? (absoluteCleanEnv(env, "XDG_CACHE_HOME", platform) ??
+          (home && join(home, "Library", "Caches")))
+        : (absoluteCleanEnv(env, "XDG_CACHE_HOME", platform) ?? (home && join(home, ".cache")));
+  return root ? join(root, tool) : undefined;
+}
+
+export interface ServiceStatisticsPolicyOptions {
+  hostTelemetryDisabled?: boolean;
+  hostServiceMetricsDisabled?: boolean;
+  personalStatus?: Pick<Status, "decision" | "disabled" | "collectOptIn" | "deletionPending">;
+  activeStatus?: Pick<Status, "decision" | "disabled" | "collectOptIn" | "deletionPending">;
+  stateUnavailable?: boolean;
+  legacyBlocksServiceStatistics?: boolean;
+  legacyBlocksRepositoryDevice?: boolean;
+  env?: Readonly<Record<string, string | undefined>>;
+}
+
+export interface ServiceStatisticsEvaluation {
+  serviceStatisticsAllowed: boolean;
+  repositoryDeviceStatisticsAllowed: boolean;
+}
+
+export function envFlagDisabled(value: string | undefined): boolean {
+  if (value === undefined) return false;
+  return ["0", "false", "off", "no", "disabled"].includes(value.trim().toLowerCase());
+}
+
+/** Centralize service-statistics and repository–device eligibility rules. */
+export function serviceStatisticsPolicy(
+  options: ServiceStatisticsPolicyOptions = {},
+): ServiceStatisticsEvaluation {
+  const env = options.env ?? process.env;
+  const dntRaw = env.DO_NOT_TRACK?.trim().toLowerCase();
+  const doNotTrack = dntRaw !== undefined && dntRaw !== "" && dntRaw !== "0" && dntRaw !== "false";
+  const telemetryEnv = env.APP_TRACKING_TELEMETRY;
+  const sharedServiceDisabled = envFlagDisabled(env.APP_TRACKING_SERVICE_STATISTICS);
+
+  const personalDisabled = options.personalStatus?.disabled === true;
+  const activeDisabled = options.activeStatus?.disabled === true;
+  const serviceStatisticsAllowed =
+    options.stateUnavailable !== true &&
+    !doNotTrack &&
+    (telemetryEnv === undefined || telemetryEnv === "on") &&
+    options.hostTelemetryDisabled !== true &&
+    options.hostServiceMetricsDisabled !== true &&
+    !sharedServiceDisabled &&
+    !personalDisabled &&
+    !activeDisabled &&
+    options.legacyBlocksServiceStatistics !== true;
+
+  const decision =
+    options.personalStatus && options.personalStatus.decision !== "undecided"
+      ? options.personalStatus.decision
+      : (options.activeStatus?.decision ?? options.personalStatus?.decision ?? "undecided");
+  const collectOptIn =
+    options.personalStatus?.collectOptIn === true || options.activeStatus?.collectOptIn === true;
+  const deletionPending =
+    options.personalStatus?.deletionPending === true ||
+    options.activeStatus?.deletionPending === true;
+
+  const repositoryDeviceStatisticsAllowed =
+    serviceStatisticsAllowed &&
+    decision === "undecided" &&
+    !collectOptIn &&
+    !deletionPending &&
+    options.legacyBlocksRepositoryDevice !== true;
+
+  return { serviceStatisticsAllowed, repositoryDeviceStatisticsAllowed };
 }
 
 function checkedPath(path: string): string {

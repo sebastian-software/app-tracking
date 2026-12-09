@@ -48,7 +48,12 @@ path = "crates/app-tracking/examples/cli-integration.rs"
 [lints]
 workspace = true
 
+[features]
+default = []
+clap = ["dep:clap"]
+
 [dependencies]
+clap = { version = "4", features = ["derive"], optional = true }
 getrandom = "0.4.3"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 semver = "1"
@@ -64,7 +69,7 @@ ureq = { version = "3.6.0", default-features = false, features = [
 ] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 sysctl = "0.7.1"

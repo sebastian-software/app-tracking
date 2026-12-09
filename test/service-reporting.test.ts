@@ -14,10 +14,16 @@ const fixture = (): ServiceRequestResult => ({
   period: { from: "2026-10-01", until: "2026-10-29", covered_from: "2026-10-01" },
   scope: { tool: "all" },
   coverage: { unit: "origin_version_requests", retained_from: "2024-10-29", clipped: false },
-  palamedes_versions: [{ version: "2.1.1", count: "10" }],
-  palamedes_platforms: [{ platform: "windows/10.0.26100", count: "5" }],
-  palamedes_repository_devices: "7",
-  palamedes_context: [
+  versions: [
+    { tool_id: "dalo", version: "1.4.2", count: "6" },
+    { tool_id: "palamedes", version: "2.1.1", count: "10" },
+  ],
+  platforms: [{ platform: "windows/10.0.26100", count: "5" }],
+  repository_devices: [
+    { tool_id: "dalo", count: "4" },
+    { tool_id: "palamedes", count: "7" },
+  ],
+  context: [
     { context: "ci/yes", count: "3" },
     { context: "nodejs/24", count: "4" },
   ],
@@ -43,10 +49,12 @@ test("service statistics require existing reporting authorization and project on
           ...fixture(),
           private: "secret",
           repository_device_hashes: ["ab".repeat(32)],
-          palamedes_versions: [{ version: "2.1.1", count: "10", userAgent: "private" }],
-          palamedes_platforms: [
-            { platform: "windows/10.0.26100", count: "5", userAgent: "private" },
-          ],
+          versions: fixture().versions!.map((item) => ({ ...item, userAgent: "private" })),
+          platforms: [{ platform: "windows/10.0.26100", count: "5", userAgent: "private" }],
+          repository_devices: fixture().repository_devices!.map((item) => ({
+            ...item,
+            pair: "ab".repeat(32),
+          })),
           rows: fixture().rows.map((r) => ({ ...r, ip: "secret" })),
         };
       },
@@ -80,13 +88,34 @@ test("service statistics reject unbounded queries, wrong scope, private labels, 
     checkedServiceRequests({ ...fixture(), rows: [...fixture().rows, ...fixture().rows] }, query),
   );
   assert.throws(() => checkedServiceRequests({ ...fixture(), scope: { tool: "dalo" } }, query));
-  for (const count of ["114689", "1\n", -1, "ab".repeat(32)])
+  for (const badPairs of [
+    [{ tool_id: "dalo", count: "114689" }],
+    [{ tool_id: "dalo", count: "0" }],
+    [{ tool_id: "private", count: "1" }],
+    [
+      { tool_id: "dalo", count: "1" },
+      { tool_id: "dalo", count: "2" },
+    ],
+    [{ tool_id: "dalo", count: "ab".repeat(32) }],
+  ])
     assert.throws(() =>
-      checkedServiceRequests({ ...fixture(), palamedes_repository_devices: count }, query),
+      checkedServiceRequests({ ...fixture(), repository_devices: badPairs }, query),
     );
+  const daloQuery = serviceQuery(new URL(target + "&tool=dalo"));
+  assert.throws(() =>
+    checkedServiceRequests(
+      {
+        ...fixture(),
+        scope: { tool: "dalo" },
+        versions: [{ tool_id: "palamedes", version: "2.1.1", count: "1" }],
+        repository_devices: [],
+      },
+      daloQuery,
+    ),
+  );
   for (const context of ["ci/0", "nodejs/024", "nodejs/24.1", "ci/private"])
     assert.throws(() =>
-      checkedServiceRequests({ ...fixture(), palamedes_context: [{ context, count: "1" }] }, query),
+      checkedServiceRequests({ ...fixture(), context: [{ context, count: "1" }] }, query),
     );
   for (const platforms of [
     [{ platform: "linux-private/24.4", count: "1" }],
@@ -96,18 +125,15 @@ test("service statistics reject unbounded queries, wrong scope, private labels, 
     ],
     [{ platform: "macos/15.5", count: "-5" }],
   ])
-    assert.throws(() =>
-      checkedServiceRequests({ ...fixture(), palamedes_platforms: platforms }, query),
-    );
+    assert.throws(() => checkedServiceRequests({ ...fixture(), platforms }, query));
   for (const versions of [
-    [{ version: "2.1.1+private", count: "1" }],
+    [{ tool_id: "palamedes", version: "2.1.1+private", count: "1" }],
+    [{ tool_id: "private", version: "2.1.1", count: "1" }],
     [
-      { version: "2.1.1", count: "1" },
-      { version: "2.1.1", count: "2" },
+      { tool_id: "palamedes", version: "2.1.1", count: "1" },
+      { tool_id: "palamedes", version: "2.1.1", count: "2" },
     ],
-    [{ version: "2.1.1", count: "28000000000001" }],
+    [{ tool_id: "palamedes", version: "2.1.1", count: "28000000000001" }],
   ])
-    assert.throws(() =>
-      checkedServiceRequests({ ...fixture(), palamedes_versions: versions }, query),
-    );
+    assert.throws(() => checkedServiceRequests({ ...fixture(), versions }, query));
 });

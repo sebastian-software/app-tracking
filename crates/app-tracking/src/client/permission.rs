@@ -191,6 +191,7 @@ impl Client {
         std::env::args_os().nth(1).is_some_and(|argument| {
             argument == super::BACKGROUND_WORKER_ARGUMENT
                 || argument == crate::telemetry::BACKGROUND_WORKER_ARGUMENT
+                || argument == super::cli::UPDATE_WORKER_ARGUMENT
         })
     }
 

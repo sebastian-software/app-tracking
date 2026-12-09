@@ -1,16 +1,12 @@
-import { catalog } from "../catalog.ts";
-import {
-  isPalamedesContext,
-  isPalamedesPlatform,
-  isPalamedesVersion,
-} from "../palamedes-version.ts";
+import { catalog, catalogTools } from "../catalog.ts";
+import { isStableVersion, isUpdateContext, isUpdatePlatform } from "../update-agent.ts";
 import { utcDay } from "./contract.ts";
 import { record } from "../telemetry/contract.ts";
 
 export interface ServiceQuery {
   from: string;
   until: string;
-  tool: "all" | "ardo" | "dalo" | "palamedes";
+  tool: string;
 }
 export interface ServiceRequestResult {
   schema_version: 1;
@@ -25,10 +21,10 @@ export interface ServiceRequestResult {
     status: number;
     count: string;
   }[];
-  palamedes_versions?: { version: string; count: string }[];
-  palamedes_platforms?: { platform: string; count: string }[];
-  palamedes_context?: { context: string; count: string }[];
-  palamedes_repository_devices?: string;
+  versions?: { tool_id: string; version: string; count: string }[];
+  platforms?: { platform: string; count: string }[];
+  context?: { context: string; count: string }[];
+  repository_devices?: { tool_id: string; count: string }[];
 }
 export function serviceQuery(url: URL): ServiceQuery {
   for (const key of url.searchParams.keys()) {
@@ -44,10 +40,10 @@ export function serviceQuery(url: URL): ServiceQuery {
     !utcDay(until) ||
     days < 1 ||
     days > 90 ||
-    !["all", "ardo", "dalo", "palamedes"].includes(tool)
+    (tool !== "all" && !catalogTools.includes(tool))
   )
     throw new Error("invalid_request");
-  return { from, until, tool } as ServiceQuery;
+  return { from, until, tool };
 }
 export function checkedServiceRequests(value: unknown, query: ServiceQuery): ServiceRequestResult {
   const invalid = () => new Error("Invalid service statistics");
@@ -111,52 +107,90 @@ export function checkedServiceRequests(value: unknown, query: ServiceQuery): Ser
     };
   });
   const days = (Date.parse(query.until) - Date.parse(coveredFrom)) / 86_400_000;
-  const maxRows = query.tool === "all" || query.tool === "palamedes" ? days * 128 : 0;
-  const maxCount = BigInt(days) * 1000000000000n;
+  const toolCount = query.tool === "all" ? catalogTools.length : 1;
+  const maxVersionRows = toolCount * days * 128;
+  const maxPerToolCount = BigInt(days) * 1000000000000n;
+  const maxAggregateCount = BigInt(toolCount) * maxPerToolCount;
+  const allowedTool = (toolId: unknown): toolId is string =>
+    typeof toolId === "string" &&
+    catalogTools.includes(toolId) &&
+    (query.tool === "all" || toolId === query.tool);
+
+  let versions: ServiceRequestResult["versions"];
+  if (value.versions !== undefined) {
+    if (!Array.isArray(value.versions) || value.versions.length > maxVersionRows) throw invalid();
+    const seenVersions = new Set<string>();
+    versions = value.versions.map((row) => {
+      if (
+        !record(row) ||
+        !allowedTool(row.tool_id) ||
+        !isStableVersion(row.version) ||
+        typeof row.count !== "string" ||
+        !/^[1-9][0-9]{0,14}$/.test(row.count) ||
+        BigInt(row.count) > maxPerToolCount
+      )
+        throw invalid();
+      const key = `${row.tool_id}\0${row.version}`;
+      if (seenVersions.has(key)) throw invalid();
+      seenVersions.add(key);
+      return { tool_id: row.tool_id, version: row.version, count: row.count };
+    });
+  }
+
   const breakdown = (
     input: unknown,
-    key: "version" | "platform" | "context",
+    key: "platform" | "context",
     valid: (value: unknown) => value is string,
   ) => {
     if (input === undefined) return;
-    // The context labels have a finite domain independent of the number of days.
-    const rowLimit = key === "context" && maxRows > 0 ? 1001 : maxRows;
+    // Context labels have a finite domain independent of the number of days.
+    const rowLimit = key === "context" ? 1001 : maxVersionRows;
     if (!Array.isArray(input) || input.length > rowLimit) throw invalid();
-    const seen = new Set<string>();
+    const seenLabels = new Set<string>();
     return input.map((row) => {
       if (!record(row)) throw invalid();
       const label = row[key];
       if (
         !valid(label) ||
-        seen.has(label) ||
+        seenLabels.has(label) ||
         typeof row.count !== "string" ||
-        !/^[1-9][0-9]{0,13}$/.test(row.count) ||
-        BigInt(row.count) > maxCount
+        !/^[1-9][0-9]{0,14}$/.test(row.count) ||
+        BigInt(row.count) > maxAggregateCount
       )
         throw invalid();
-      seen.add(label);
+      seenLabels.add(label);
       return { label, count: row.count };
     });
   };
-  const versions = breakdown(value.palamedes_versions, "version", isPalamedesVersion)?.map(
-    ({ label, count }) => ({ version: label, count }),
-  );
-  const platforms = breakdown(value.palamedes_platforms, "platform", isPalamedesPlatform)?.map(
+  const platforms = breakdown(value.platforms, "platform", isUpdatePlatform)?.map(
     ({ label, count }) => ({ platform: label, count }),
   );
-  const context = breakdown(value.palamedes_context, "context", isPalamedesContext)?.map(
-    ({ label, count }) => ({ context: label, count }),
-  );
-  const repositoryDevices = value.palamedes_repository_devices;
-  if (
-    repositoryDevices !== undefined &&
-    (maxRows === 0 ||
-      typeof repositoryDevices !== "string" ||
-      /^(?:0|[1-9][0-9]{0,5})$/.exec(repositoryDevices)?.[0] !== repositoryDevices ||
-      Number(repositoryDevices) > Math.min(days, 30) * 4096)
-  ) {
-    throw invalid();
+  const context = breakdown(value.context, "context", isUpdateContext)?.map(({ label, count }) => ({
+    context: label,
+    count,
+  }));
+
+  let repositoryDevices: ServiceRequestResult["repository_devices"];
+  if (value.repository_devices !== undefined) {
+    if (!Array.isArray(value.repository_devices) || value.repository_devices.length > toolCount)
+      throw invalid();
+    const seenTools = new Set<string>();
+    const maxPairs = Math.min(days, 30) * 4096;
+    repositoryDevices = value.repository_devices.map((row) => {
+      if (
+        !record(row) ||
+        !allowedTool(row.tool_id) ||
+        seenTools.has(row.tool_id) ||
+        typeof row.count !== "string" ||
+        !/^[1-9][0-9]{0,5}$/.test(row.count) ||
+        Number(row.count) > maxPairs
+      )
+        throw invalid();
+      seenTools.add(row.tool_id);
+      return { tool_id: row.tool_id, count: row.count };
+    });
   }
+
   return {
     schema_version: 1,
     period: { from: query.from, until: query.until, covered_from: value.period.covered_from },
@@ -167,9 +201,9 @@ export function checkedServiceRequests(value: unknown, query: ServiceQuery): Ser
       clipped: value.coverage.clipped,
     },
     rows,
-    ...(versions === undefined ? {} : { palamedes_versions: versions }),
-    ...(platforms === undefined ? {} : { palamedes_platforms: platforms }),
-    ...(repositoryDevices === undefined ? {} : { palamedes_repository_devices: repositoryDevices }),
-    ...(context === undefined ? {} : { palamedes_context: context }),
+    ...(versions === undefined ? {} : { versions }),
+    ...(platforms === undefined ? {} : { platforms }),
+    ...(repositoryDevices === undefined ? {} : { repository_devices: repositoryDevices }),
+    ...(context === undefined ? {} : { context }),
   };
 }

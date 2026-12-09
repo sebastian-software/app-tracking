@@ -19,7 +19,7 @@ pub(super) struct PublicUsageChoice {
     pub confirmed: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PublicUsagePermissionStatus {
     pub decision: super::OptInDecision,
     /// The saved choice has not received an exact server acknowledgement.

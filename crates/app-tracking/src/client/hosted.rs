@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 struct HostedService {
     origin: String,
     notice: String,
+    reminder_template: String,
 }
 
 static HOSTED: LazyLock<HostedService> = LazyLock::new(|| {
@@ -25,6 +26,20 @@ pub fn hosted_reporting_origin() -> &'static str {
 /// Standard disclosure for consumers of the hosted Sebastian Software service.
 pub fn hosted_reporting_notice() -> &'static str {
     &HOSTED.notice
+}
+
+/// Reminder template for consumers of the hosted Sebastian Software service.
+/// Contains `{command}` as a placeholder for the host's telemetry command prefix.
+pub fn hosted_reporting_reminder_template() -> &'static str {
+    &HOSTED.reminder_template
+}
+
+/// Format the hosted opt-in reminder disclosure using the host's purpose and
+/// telemetry command prefix (for example `"dalo telemetry"`).
+pub fn hosted_reporting_reminder_message(purpose: &str, command_name: &str) -> String {
+    let command = command_name.trim();
+    let management = HOSTED.reminder_template.replace("{command}", command);
+    format!("{}\n\n{}\n\n{}", purpose.trim(), management, HOSTED.notice)
 }
 
 /// Configuration for a host using registered SDK metrics.
@@ -123,6 +138,22 @@ impl Client {
             return Err(Error::Configuration);
         }
         self.request_opt_in_in_settings(&format!("{}\n\n{}", purpose.trim(), HOSTED.notice))
+    }
+
+    /// Offer an optional reminder using the hosted disclosure, product purpose,
+    /// and host telemetry command prefix (for example `"dalo telemetry"`).
+    pub fn request_hosted_opt_in_reminder(
+        &self,
+        purpose: &str,
+        command_name: &str,
+    ) -> Result<PermissionOutcome, Error> {
+        if self.origin != HOSTED.origin
+            || purpose.trim().is_empty()
+            || command_name.trim().is_empty()
+        {
+            return Err(Error::Configuration);
+        }
+        self.request_opt_in_reminder(&hosted_reporting_reminder_message(purpose, command_name))
     }
 
     /// Save a separate CI grant after explicit operator approval.

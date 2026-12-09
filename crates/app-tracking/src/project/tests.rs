@@ -234,16 +234,128 @@ fn primary_clone_worktree_and_monorepo_have_one_identity() {
     std::fs::create_dir_all(&nested).unwrap();
     let mut results = Vec::new();
     for directory in [&primary, &worktree, &clone, &nested] {
-        // Host adapter: Git resolves linked-worktree and nested-directory config.
-        // Production library code does not execute Git or inspect directories.
-        let origin = git(directory, &["config", "--get", "remote.origin.url"]);
+        let origin = git_origin_from_dir(directory);
         results.push(
             identify(true, || RepositoryContext {
-                origin: Origin::Present(origin),
+                origin,
                 package_json: None,
             })
             .unwrap(),
         );
     }
     assert!(results.windows(2).all(|pair| pair[0] == pair[1]));
+}
+
+#[test]
+fn git_origin_from_dir_handles_worktree_config_and_package_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    let plain = temp.path().join("plain");
+    let plain_sub = plain.join("nested");
+    std::fs::create_dir_all(&plain_sub).unwrap();
+    // No .git ancestor => Absent (enabling bounded package.json fallback).
+    assert!(matches!(git_origin_from_dir(&plain_sub), Origin::Absent));
+    std::fs::write(
+        plain.join("package.json"),
+        r#"{"name":"example","repository":"github:example-org/fallback-repo"}"#,
+    )
+    .unwrap();
+    let ctx = discover_repository_context(&plain_sub);
+    assert!(matches!(ctx.origin, Origin::Absent));
+    assert!(ctx.package_json.is_some());
+    assert!(identify(true, || ctx).is_some());
+
+    // Symlinked package.json must not be followed.
+    #[cfg(unix)]
+    {
+        let sym_dir = temp.path().join("symlink-pkg");
+        std::fs::create_dir(&sym_dir).unwrap();
+        std::os::unix::fs::symlink(plain.join("package.json"), sym_dir.join("package.json"))
+            .unwrap();
+        let sym_ctx = discover_repository_context(&sym_dir);
+        assert!(matches!(sym_ctx.origin, Origin::Absent));
+        assert!(sym_ctx.package_json.is_none());
+    }
+
+    // Linked worktree with extensions.worktreeConfig enabled.
+    let repo = temp.path().join("wt-primary");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=Synthetic",
+            "-c",
+            "user.email=synthetic@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    );
+    git(
+        &repo,
+        &["config", "--local", "extensions.worktreeConfig", "true"],
+    );
+    let wt = temp.path().join("wt-linked");
+    git(
+        &repo,
+        &["worktree", "add", "-b", "feat", wt.to_str().unwrap()],
+    );
+    let wt_nested = wt.join("subdir");
+    std::fs::create_dir(&wt_nested).unwrap();
+
+    // Neither local nor worktree sets remote.origin.url => Absent.
+    assert!(matches!(git_origin_from_dir(&wt_nested), Origin::Absent));
+
+    // Origin set only in worktree config => Present.
+    git(
+        &wt,
+        &[
+            "config",
+            "--worktree",
+            "remote.origin.url",
+            "https://github.com/example-org/wt-only.git",
+        ],
+    );
+    assert!(matches!(
+        git_origin_from_dir(&wt_nested),
+        Origin::Present(ref url) if url == "https://github.com/example-org/wt-only.git"
+    ));
+
+    // Matching origin in both local and worktree => still unambiguous Present.
+    git(
+        &repo,
+        &[
+            "config",
+            "--local",
+            "remote.origin.url",
+            "https://github.com/example-org/wt-only.git",
+        ],
+    );
+    assert!(matches!(
+        git_origin_from_dir(&wt_nested),
+        Origin::Present(ref url) if url == "https://github.com/example-org/wt-only.git"
+    ));
+
+    // Conflicting origin between local and worktree => ambiguous => Unavailable (no package fallback).
+    git(
+        &wt,
+        &[
+            "config",
+            "--worktree",
+            "remote.origin.url",
+            "https://github.com/example-org/wt-override.git",
+        ],
+    );
+    std::fs::write(
+        wt.join("package.json"),
+        r#"{"repository":"github:example-org/should-not-fallback"}"#,
+    )
+    .unwrap();
+    let ambiguous = discover_repository_context(&wt_nested);
+    assert!(matches!(ambiguous.origin, Origin::Unavailable));
+    assert!(ambiguous.package_json.is_none());
 }

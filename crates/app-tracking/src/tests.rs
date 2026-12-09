@@ -62,6 +62,25 @@ fn server(
 }
 
 #[test]
+fn silent_ci_update_check_uses_separate_cache_and_does_not_consume_notices() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, request, join) = server(200, fixture().to_string(), "", Duration::ZERO);
+    let ci_client = UpdateClient::for_ci(&base, dir.path(), tool("1.0.0")).unwrap();
+    ci_client
+        .check_at_with_origin_mode(Mode::Enabled, now(), || project::Origin::Unavailable, false)
+        .unwrap();
+    let _ = request.recv().unwrap();
+    join.join().unwrap();
+
+    // The CI cache is isolated in `<dir>/ci` and has not recorded a notice.
+    assert!(dir.path().join("ci").exists());
+    let notice = ci_client.check_at(Mode::Enabled, now() + 1).unwrap();
+    assert!(notice.is_some(), "silent check must not consume notices");
+    // The local cache root remains untouched.
+    assert!(!dir.path().join("dalo.npm.stable.json").exists());
+}
+
+#[test]
 fn service_statistics_opt_out_preserves_update_delivery() {
     let (base, request, join) = server(200, fixture().to_string(), "", Duration::ZERO);
     let dir = tempfile::tempdir().unwrap();
@@ -115,34 +134,37 @@ fn repository_device_origin_is_lazy_and_respects_the_statistics_opt_out() {
 }
 
 #[test]
-fn palamedes_update_sends_the_combined_hash_without_its_inputs() {
+fn update_sends_tool_scoped_combined_hash_without_its_inputs() {
     let origin = "git@github.com:example-org/test-repository.git";
-    let Some(pair) = repository_device::pair(
-        project::Origin::Present(origin.into()),
-        repository_device::machine_id,
-    ) else {
-        return;
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let mut release = fixture();
-    release["tool_id"] = json!("palamedes");
-    release["distribution"] = json!("github");
-    let (base, request, join) = server(200, release.to_string(), "", Duration::ZERO);
-    let updates = UpdateClient::new(
-        &base,
-        dir.path(),
-        Tool::new("palamedes", "1.0.0", "github", "stable").unwrap(),
-    )
-    .unwrap();
-    updates
-        .check_at_with_origin(Mode::Enabled, now(), || {
-            project::Origin::Present(origin.into())
-        })
+    for tool_id in ["palamedes", "dalo"] {
+        let Some(pair) = repository_device::pair(
+            tool_id,
+            project::Origin::Present(origin.into()),
+            repository_device::machine_id,
+        ) else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut release = fixture();
+        release["tool_id"] = json!(tool_id);
+        release["distribution"] = json!("github");
+        let (base, request, join) = server(200, release.to_string(), "", Duration::ZERO);
+        let updates = UpdateClient::new(
+            &base,
+            dir.path(),
+            Tool::new(tool_id, "1.0.0", "github", "stable").unwrap(),
+        )
         .unwrap();
-    let request = request.recv().unwrap().to_lowercase();
-    assert!(request.contains(&format!("app-tracking-repository-device: {pair}\r\n")));
-    assert!(!request.contains(origin));
-    join.join().unwrap();
+        updates
+            .check_at_with_origin(Mode::Enabled, now(), || {
+                project::Origin::Present(origin.into())
+            })
+            .unwrap();
+        let request = request.recv().unwrap().to_lowercase();
+        assert!(request.contains(&format!("app-tracking-repository-device: {pair}\r\n")));
+        assert!(!request.contains(origin));
+        join.join().unwrap();
+    }
 }
 
 #[test]
@@ -157,22 +179,51 @@ fn update_ci_uses_only_the_shared_flags() {
         assert_eq!(wire::nodejs_major(value), None);
     }
     assert_eq!(wire::nodejs_major("24"), Some(24));
+    // Standard APP_TRACKING_NPM_NODE_MAJOR applies to all tools; PALAMEDES_NPM_NODE_MAJOR only falls back for palamedes.
+    assert_eq!(
+        wire::launcher_nodejs_major("dalo", |name| match name {
+            "APP_TRACKING_NPM_NODE_MAJOR" => Some("24".into()),
+            "PALAMEDES_NPM_NODE_MAJOR" => Some("22".into()),
+            _ => None,
+        }),
+        Some(24)
+    );
+    assert_eq!(
+        wire::launcher_nodejs_major("dalo", |name| match name {
+            "PALAMEDES_NPM_NODE_MAJOR" => Some("22".into()),
+            _ => None,
+        }),
+        None
+    );
+    assert_eq!(
+        wire::launcher_nodejs_major("palamedes", |name| match name {
+            "PALAMEDES_NPM_NODE_MAJOR" => Some("22".into()),
+            _ => None,
+        }),
+        Some(22)
+    );
+    assert_eq!(
+        wire::launcher_nodejs_major("palamedes", |name| match name {
+            "APP_TRACKING_NPM_NODE_MAJOR" => Some("24".into()),
+            "PALAMEDES_NPM_NODE_MAJOR" => Some("22".into()),
+            _ => None,
+        }),
+        Some(24)
+    );
 }
 
 #[test]
-fn palamedes_version_is_sent_only_for_eligible_service_statistics() {
+fn catalog_tool_versions_are_sent_only_for_eligible_service_statistics() {
     let contract: Value =
         serde_json::from_str(include_str!("../fixtures/update-client.json")).unwrap();
-    for case in contract["palamedes_user_agents"].as_array().unwrap() {
+    for case in contract["tool_user_agents"].as_array().unwrap() {
+        let tool_id = case["tool"].as_str().unwrap();
         let installed = case["installed"].as_str().unwrap();
         let enabled = case["service_metrics"].as_bool().unwrap();
         let expected = case["user_agent"].as_str().unwrap();
-        let expected = if expected.starts_with("Palamedes/") {
-            let ci = u8::from(wire::palamedes_ci());
-            let major = std::env::var("PALAMEDES_NPM_NODE_MAJOR").ok();
-            let nodejs = major
-                .as_deref()
-                .and_then(wire::nodejs_major)
+        let expected = if expected != "app-tracking-update-client" {
+            let ci = u8::from(wire::env_ci());
+            let nodejs = wire::launcher_nodejs_major(tool_id, |name| std::env::var(name).ok())
                 .map(|value| format!("; nodejs/{value}"))
                 .unwrap_or_default();
             format!(
@@ -183,14 +234,15 @@ fn palamedes_version_is_sent_only_for_eligible_service_statistics() {
             expected.into()
         };
         let mut release = fixture();
-        release["tool_id"] = json!("palamedes");
+        release["tool_id"] = json!(tool_id);
         release["distribution"] = json!("github");
         release["latest_version"] = json!("3.0.0");
-        release["release_url"] =
-            json!("https://github.com/sebastian-software/palamedes/releases/tag/palamedes-v3.0.0");
+        release["release_url"] = json!(format!(
+            "https://github.com/sebastian-software/{tool_id}/releases/tag/{tool_id}-v3.0.0"
+        ));
         let (base, request, join) = server(200, release.to_string(), "", Duration::ZERO);
         let dir = tempfile::tempdir().unwrap();
-        let tool = Tool::new("palamedes", installed, "github", "stable").unwrap();
+        let tool = Tool::new(tool_id, installed, "github", "stable").unwrap();
         UpdateClient::new(&base, dir.path(), tool)
             .unwrap()
             .with_service_metrics(enabled)
@@ -203,7 +255,8 @@ fn palamedes_version_is_sent_only_for_eligible_service_statistics() {
                     .split_once(": ")
                     .is_some_and(|(name, value)| name.eq_ignore_ascii_case("user-agent")
                         && value == expected)
-            )
+            ),
+            "expected {expected} in {request}"
         );
         assert_eq!(
             request.to_ascii_lowercase().contains("dnt: 1\r\n"),
@@ -231,6 +284,7 @@ fn semver_precedence_is_local_and_build_metadata_does_not_create_updates() {
         );
         let dir = tempfile::tempdir().unwrap();
         let result = client(&base, dir.path(), installed)
+            .with_service_metrics(false)
             .check_at(Mode::Enabled, now())
             .unwrap();
         assert_eq!(result.is_some(), expected, "{installed}");

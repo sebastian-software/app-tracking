@@ -2,9 +2,13 @@ use crate::project::{Origin, normalize};
 use sha2::{Digest, Sha256};
 
 pub(crate) fn pair(
+    tool: &str,
     origin: Origin,
     read_machine_id: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
+    if !crate::slug(tool, 64) {
+        return None;
+    }
     let Origin::Present(raw) = origin else {
         return None;
     };
@@ -12,7 +16,8 @@ pub(crate) fn pair(
     let raw = read_machine_id()?;
     let machine = normalize_machine(&raw)?;
     let mut digest = Sha256::new();
-    digest.update(b"palamedes-repository-device-v1\0");
+    digest.update(tool.as_bytes());
+    digest.update(b"-repository-device-v1\0");
     digest.update(machine.as_bytes());
     digest.update([0]);
     digest.update(repository.as_bytes());
@@ -130,10 +135,11 @@ mod tests {
         ))
         .unwrap();
         for case in fixtures.as_array().unwrap() {
+            let tool = case["tool"].as_str().unwrap();
             let origin = case["origin"]
                 .as_str()
                 .map_or(Origin::Unavailable, |url| Origin::Present(url.into()));
-            let digest = pair(origin, || case["machine"].as_str().map(str::to_owned));
+            let digest = pair(tool, origin, || case["machine"].as_str().map(str::to_owned));
             assert_eq!(
                 digest.as_deref(),
                 case["digest"].as_str(),
@@ -141,6 +147,19 @@ mod tests {
                 case["name"]
             );
         }
-        assert!(pair(Origin::Absent, || panic!("must not read the machine ID")).is_none());
+        assert!(
+            pair("palamedes", Origin::Absent, || panic!(
+                "must not read the machine ID"
+            ))
+            .is_none()
+        );
+        assert!(
+            pair(
+                "InvalidTool",
+                Origin::Present("https://github.com/test-team/example".into()),
+                || { panic!("must not read machine ID for invalid tool") }
+            )
+            .is_none()
+        );
     }
 }

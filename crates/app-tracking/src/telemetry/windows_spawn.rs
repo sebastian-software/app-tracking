@@ -9,7 +9,8 @@ use std::os::windows::ffi::OsStrExt;
 use std::ptr::null;
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CreateProcessW, DETACHED_PROCESS, PROCESS_INFORMATION, STARTUPINFOW,
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateProcessW, DETACHED_PROCESS,
+    PROCESS_INFORMATION, STARTUPINFOW,
 };
 
 pub(super) fn spawn(nonce: &str, argument: &str) -> io::Result<()> {
@@ -22,15 +23,30 @@ pub(super) fn spawn(nonce: &str, argument: &str) -> io::Result<()> {
     {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
     }
+    spawn_fixed_args(
+        &[argument, nonce],
+        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+    )
+}
+
+pub(super) fn spawn_update_worker(argument: &str) -> io::Result<()> {
+    if argument != "--app-tracking-update-worker-v1" {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    spawn_fixed_args(&[argument], CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+}
+
+fn spawn_fixed_args(args: &[&str], creation_flags: u32) -> io::Result<()> {
     let executable = std::env::current_exe()?;
     // Windows file names cannot contain quotes. With an absolute application
     // path and only fixed ASCII/hex arguments, CRT argv parsing is unambiguous.
     let mut command = OsString::from("\"");
     command.push(&executable);
-    command.push("\" ");
-    command.push(argument);
-    command.push(" ");
-    command.push(nonce);
+    command.push("\"");
+    for arg in args {
+        command.push(" ");
+        command.push(arg);
+    }
     let application: Vec<u16> = executable
         .as_os_str()
         .encode_wide()
@@ -47,9 +63,9 @@ pub(super) fn spawn(nonce: &str, argument: &str) -> io::Result<()> {
     // are initialized ABI structs with the documented size. Null security,
     // environment and directory pointers select documented inherited defaults.
     // bInheritHandles is FALSE, so no pipe, file, token, or state-lock handle can
-    // escape into the child. DETACHED_PROCESS supplies no console/std handles;
-    // the worker never reads or writes command streams. Windows retains no
-    // pointers to our buffers after CreateProcessW returns.
+    // escape into the child. Creation flags suppress console creation; the worker
+    // never reads or writes command streams. Windows retains no pointers to our
+    // buffers after CreateProcessW returns.
     let created = unsafe {
         CreateProcessW(
             application.as_ptr(),
@@ -57,7 +73,7 @@ pub(super) fn spawn(nonce: &str, argument: &str) -> io::Result<()> {
             null(),
             null(),
             0,
-            DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+            creation_flags,
             null(),
             null(),
             &startup,

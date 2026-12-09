@@ -4,6 +4,14 @@ import notice from "../../../contracts/hosted-reporting-notice.json" with { type
 export const HOSTED_REPORTING_NOTICE = notice.notice;
 /** Default API origin for the hosted Sebastian Software reporting service. */
 export const HOSTED_REPORTING_ORIGIN = notice.origin;
+/** Reminder template containing `{command}` for the host's telemetry command prefix. */
+export const HOSTED_REPORTING_REMINDER_TEMPLATE = notice.reminder_template;
+
+/** Format the hosted opt-in reminder disclosure using the host's purpose and command prefix. */
+export function hostedReportingReminderMessage(purpose: string, commandName: string): string {
+  const management = HOSTED_REPORTING_REMINDER_TEMPLATE.replaceAll("{command}", commandName.trim());
+  return `${purpose.trim()}\n\n${management}\n\n${HOSTED_REPORTING_NOTICE}`;
+}
 
 export const HISTORY_CONSENT_REVISION = "monthly-history-v1";
 export const HISTORY_NOTICE =

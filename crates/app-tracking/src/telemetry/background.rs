@@ -60,12 +60,26 @@ pub(crate) fn spawn_worker(nonce: &str, argument: &str) -> Result<(), Error> {
     windows_spawn::spawn(nonce, argument).map_err(|_| Error::Background)
 }
 
+#[cfg(windows)]
+pub(crate) fn spawn_update_worker(argument: &str) -> Result<(), Error> {
+    windows_spawn::spawn_update_worker(argument).map_err(|_| Error::Background)
+}
+
 #[cfg(not(windows))]
 pub(crate) fn spawn_worker(nonce: &str, argument: &str) -> Result<(), Error> {
+    spawn_detached(&[argument, nonce])
+}
+
+#[cfg(not(windows))]
+pub(crate) fn spawn_update_worker(argument: &str) -> Result<(), Error> {
+    spawn_detached(&[argument])
+}
+
+#[cfg(not(windows))]
+fn spawn_detached(args: &[&str]) -> Result<(), Error> {
     let mut command = Command::new(std::env::current_exe().map_err(|_| Error::Background)?);
     command
-        .arg(argument)
-        .arg(nonce)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

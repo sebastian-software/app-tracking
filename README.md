@@ -28,7 +28,7 @@ current shipped event catalog requires opt-in:
   usage-reporting identity, project hash, counters, or queue. CI reporting
   requires a separate explicit opt-in.
 - **Updates work without reporting.** The update client checks public release
-  metadata without a reporting identity. Palamedes can attach a combined
+  metadata without a reporting identity. Catalog tools can attach a tool-scoped
   repository–device statistic in standard mode. The check never installs or
   executes an update.
 - **You can inspect and change your choice.** Integrating tools must expose
@@ -51,14 +51,15 @@ withdrawal, then shows deletion as unverified if it was not acknowledged.
 
 A separate [service-statistics path](docs/service-statistics.md) can count
 functional version requests by day, tool, distribution/channel, and response
-category without usage consent. Eligible Palamedes clients can also supply
-their running stable version, operating system, CI flag, and Node.js major when
-available for separate daily counts.
-Standard-mode Palamedes can also supply one combined repository–device hash
-to count distinct pairs over a 30-day window. The hash is stored separately
-from the shared counters. The service honors DNT/GPC. Rust uses
-`UpdateClient::with_service_metrics(false)`; Node uses `serviceMetrics: false`.
-Both retain functional update checks.
+category without usage consent. Eligible catalog tool clients (`ardo`, `dalo`,
+`palamedes`, and future catalog tools) can also supply their running stable
+version, operating system, CI flag, and Node.js major when available for
+separate per-tool daily counts.
+Standard-mode clients can also supply one tool-scoped repository–device hash
+to count distinct pairs over a 30-day window without linking across tools. The
+hash is stored separately from the shared counters. The service honors DNT/GPC.
+Rust uses `UpdateClient::with_service_metrics(false)`; Node uses
+`serviceMetrics: false`. Both retain functional update checks.
 The path has its own deployment switch and private reporting API; it measures
 version requests handled by the Edge Script. One installation can contribute
 multiple requests.
@@ -188,21 +189,22 @@ Both clients implement the same product contracts. This table and the
 [paired examples](docs/client-comparison.md) are the integration entry point:
 each task shows Rust followed by Node.js, including deliberate differences.
 
-| Task                                                                                                               | Rust                                                                   | Node.js                                                |
-| ------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------------------ |
-| [Independent update checks](docs/client-comparison.md#check-for-updates)                                           | `UpdateClient::check`                                                  | `UpdateClient.check`                                   |
-| Palamedes repository–device statistics                                                                             | `UpdateClient::check_with_repository_origin`                           | `UpdateClient.check` with `repositoryOrigin`           |
-| [Ordinary consent and spaced reminders](docs/client-comparison.md#ask-for-reporting-permission)                    | `request_opt_in`, `request_opt_in_reminder`                            | `requestOptIn`, `requestOptInReminder`                 |
-| [Consent-gated repository context](docs/client-comparison.md#supply-optional-repository-context-lazily)            | `with_project_context`                                                 | Lazy `projectContext` option                           |
-| [Hosted reporting and per-session counters](docs/client-comparison.md#use-hosted-reporting-from-a-library)         | `Client::hosted`, `record_once`                                        | `hostedReportingClient`, `recordOnce`                  |
-| [Registered counters and background handoff](docs/client-comparison.md#record-an-actual-invocation)                | `record`, `flush_in_background`; host handles worker entry             | `record`, `flushInBackground`; package owns worker     |
-| [Status and redacted preview](docs/client-comparison.md#inspect-and-change-settings)                               | `status`, `preview`                                                    | `status`, `preview`                                    |
-| [Withdrawal, disable, and deletion](docs/client-comparison.md#inspect-and-change-settings)                         | `set_opt_in`, `set_disabled`, `delete`                                 | `setOptIn`, `setDisabled`, `delete`                    |
-| [Verified downloads](docs/client-comparison.md#download-and-dispose-of-a-verified-resource)                        | `download`; shared resource ID grammar, temporary file removed on drop | `download`; same ID grammar, `close` or async disposal |
-| [Signed downloads](docs/client-comparison.md#download-a-pinned-resource-through-a-signed-link)                     | `SignedResource`, `download_signed`                                    | `SignedResource`, `downloadSigned`                     |
-| [Monthly history and public usage](docs/client-comparison.md#request-separate-history-and-publication-permissions) | Separate request/status/sync methods for each                          | Separate request/status/sync methods for each          |
-| [Shared v2 profile linking and reset](docs/client-comparison.md#link-and-reset-a-shared-v2-profile)                | Explicit `_v2` methods                                                 | Explicit linking/reset methods                         |
-| [CLI lifecycle composition](docs/client-comparison.md#compose-the-command-lifecycle)                               | Optional synchronous `cli::CliClient`                                  | Optional asynchronous `CliClient`                      |
+| Task                                                                                                               | Rust                                                                       | Node.js                                                |
+| ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- | ------------------------------------------------------ |
+| [Independent update checks](docs/client-comparison.md#check-for-updates)                                           | `UpdateClient::check`, `UpdateClient::for_ci`, `spawn_ci_background_check` | `UpdateClient.check`                                   |
+| Tool-scoped repository–device statistics                                                                           | `UpdateClient::check_with_repository_origin`                               | `UpdateClient.check` with `repositoryOrigin`           |
+| [Delegated `telemetry` subcommand & CLI helpers](docs/client-comparison.md#delegate-the-telemetry-subcommand)      | `cli::execute_telemetry`, optional `clap` feature `cli::TelemetryCommand`  | `runTelemetryCommand`, `serviceStatisticsPolicy`       |
+| [Ordinary consent and spaced reminders](docs/client-comparison.md#ask-for-reporting-permission)                    | `request_opt_in`, `request_opt_in_reminder`                                | `requestOptIn`, `requestOptInReminder`                 |
+| [Consent-gated repository context](docs/client-comparison.md#supply-optional-repository-context-lazily)            | `with_project_context`                                                     | Lazy `projectContext` option                           |
+| [Hosted reporting and per-session counters](docs/client-comparison.md#use-hosted-reporting-from-a-library)         | `Client::hosted`, `record_once`                                            | `hostedReportingClient`, `recordOnce`                  |
+| [Registered counters and background handoff](docs/client-comparison.md#record-an-actual-invocation)                | `record`, `flush_in_background`; host handles worker entry                 | `record`, `flushInBackground`; package owns worker     |
+| [Status and redacted preview](docs/client-comparison.md#inspect-and-change-settings)                               | `status`, `preview`                                                        | `status`, `preview`                                    |
+| [Withdrawal, disable, and deletion](docs/client-comparison.md#inspect-and-change-settings)                         | `set_opt_in`, `set_disabled`, `delete`                                     | `setOptIn`, `setDisabled`, `delete`                    |
+| [Verified downloads](docs/client-comparison.md#download-and-dispose-of-a-verified-resource)                        | `download`; shared resource ID grammar, temporary file removed on drop     | `download`; same ID grammar, `close` or async disposal |
+| [Signed downloads](docs/client-comparison.md#download-a-pinned-resource-through-a-signed-link)                     | `SignedResource`, `download_signed`                                        | `SignedResource`, `downloadSigned`                     |
+| [Monthly history and public usage](docs/client-comparison.md#request-separate-history-and-publication-permissions) | Separate request/status/sync methods for each                              | Separate request/status/sync methods for each          |
+| [Shared v2 profile linking and reset](docs/client-comparison.md#link-and-reset-a-shared-v2-profile)                | Explicit `_v2` methods                                                     | Explicit linking/reset methods                         |
+| [CLI lifecycle composition](docs/client-comparison.md#compose-the-command-lifecycle)                               | Optional synchronous `cli::CliClient`                                      | Optional asynchronous `CliClient`                      |
 
 ### Updates without reporting
 
