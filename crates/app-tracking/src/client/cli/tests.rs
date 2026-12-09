@@ -187,85 +187,129 @@ fn internal_workers_dispatch_reporting_and_update_without_touching_normal_comman
 
 #[test]
 fn os_idiomatic_default_paths_honor_platform_and_explicit_overrides() {
-    let mac_env = |key: &str| match key {
-        "HOME" => Some(OsString::from("/Users/alice")),
-        _ => None,
-    };
-    assert_eq!(
-        resolve_state_root("dalo", PathPlatform::MacOs, mac_env),
-        Some(PathBuf::from(
-            "/Users/alice/Library/Application Support/dalo/app-tracking"
-        ))
-    );
-    assert_eq!(
-        resolve_shared_profile_root(PathPlatform::MacOs, mac_env),
-        Some(PathBuf::from(
-            "/Users/alice/Library/Application Support/sebastian-software/app-tracking"
-        ))
-    );
-    assert_eq!(
-        resolve_cache_root("dalo", PathPlatform::MacOs, mac_env),
-        Some(PathBuf::from("/Users/alice/Library/Caches/dalo"))
-    );
+    #[cfg(unix)]
+    {
+        let mac_env = |key: &str| match key {
+            "HOME" => Some(OsString::from("/Users/alice")),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_state_root("dalo", PathPlatform::MacOs, mac_env),
+            Some(PathBuf::from(
+                "/Users/alice/Library/Application Support/dalo/app-tracking"
+            ))
+        );
+        assert_eq!(
+            resolve_shared_profile_root(PathPlatform::MacOs, mac_env),
+            Some(PathBuf::from(
+                "/Users/alice/Library/Application Support/sebastian-software/app-tracking"
+            ))
+        );
+        assert_eq!(
+            resolve_cache_root("dalo", PathPlatform::MacOs, mac_env),
+            Some(PathBuf::from("/Users/alice/Library/Caches/dalo"))
+        );
 
-    let xdg_mac_env = |key: &str| match key {
-        "HOME" => Some(OsString::from("/Users/alice")),
-        "XDG_STATE_HOME" => Some(OsString::from("/Users/alice/.xdg/state")),
-        "XDG_CACHE_HOME" => Some(OsString::from("/Users/alice/.xdg/cache")),
-        _ => None,
-    };
-    assert_eq!(
-        resolve_state_root("dalo", PathPlatform::MacOs, xdg_mac_env),
-        Some(PathBuf::from("/Users/alice/.xdg/state/dalo/app-tracking"))
-    );
-    assert_eq!(
-        resolve_shared_profile_root(PathPlatform::MacOs, xdg_mac_env),
-        Some(PathBuf::from(
-            "/Users/alice/.xdg/state/sebastian-software/app-tracking"
-        ))
-    );
-    assert_eq!(
-        resolve_cache_root("dalo", PathPlatform::MacOs, xdg_mac_env),
-        Some(PathBuf::from("/Users/alice/.xdg/cache/dalo"))
-    );
+        let xdg_mac_env = |key: &str| match key {
+            "HOME" => Some(OsString::from("/Users/alice")),
+            "XDG_STATE_HOME" => Some(OsString::from("/Users/alice/.xdg/state")),
+            "XDG_CACHE_HOME" => Some(OsString::from("/Users/alice/.xdg/cache")),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_state_root("dalo", PathPlatform::MacOs, xdg_mac_env),
+            Some(PathBuf::from("/Users/alice/.xdg/state/dalo/app-tracking"))
+        );
+        assert_eq!(
+            resolve_shared_profile_root(PathPlatform::MacOs, xdg_mac_env),
+            Some(PathBuf::from(
+                "/Users/alice/.xdg/state/sebastian-software/app-tracking"
+            ))
+        );
+        assert_eq!(
+            resolve_cache_root("dalo", PathPlatform::MacOs, xdg_mac_env),
+            Some(PathBuf::from("/Users/alice/.xdg/cache/dalo"))
+        );
 
-    let explicit_state = |key: &str| match key {
-        "APP_TRACKING_STATE_DIR" => Some(OsString::from("/custom/state/dalo")),
-        "HOME" => Some(OsString::from("/Users/alice")),
-        _ => None,
-    };
-    assert_eq!(
-        resolve_state_root("dalo", PathPlatform::MacOs, explicit_state),
-        Some(PathBuf::from("/custom/state/dalo"))
-    );
+        let explicit_state = |key: &str| match key {
+            "APP_TRACKING_STATE_DIR" => Some(OsString::from("/custom/state/dalo")),
+            "HOME" => Some(OsString::from("/Users/alice")),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_state_root("dalo", PathPlatform::MacOs, explicit_state),
+            Some(PathBuf::from("/custom/state/dalo"))
+        );
 
-    let linux_env = |key: &str| match key {
-        "HOME" => Some(OsString::from("/home/alice")),
-        _ => None,
-    };
-    assert_eq!(
-        resolve_state_root("dalo", PathPlatform::Unix, linux_env),
-        Some(PathBuf::from("/home/alice/.local/state/dalo/app-tracking"))
-    );
-    assert_eq!(
-        resolve_shared_profile_root(PathPlatform::Unix, linux_env),
-        Some(PathBuf::from(
-            "/home/alice/.local/state/sebastian-software/app-tracking"
-        ))
-    );
-    assert_eq!(
-        resolve_cache_root("dalo", PathPlatform::Unix, linux_env),
-        Some(PathBuf::from("/home/alice/.cache/dalo"))
-    );
+        let linux_env = |key: &str| match key {
+            "HOME" => Some(OsString::from("/home/alice")),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_state_root("dalo", PathPlatform::Unix, linux_env),
+            Some(PathBuf::from("/home/alice/.local/state/dalo/app-tracking"))
+        );
+        assert_eq!(
+            resolve_shared_profile_root(PathPlatform::Unix, linux_env),
+            Some(PathBuf::from(
+                "/home/alice/.local/state/sebastian-software/app-tracking"
+            ))
+        );
+        assert_eq!(
+            resolve_cache_root("dalo", PathPlatform::Unix, linux_env),
+            Some(PathBuf::from("/home/alice/.cache/dalo"))
+        );
 
-    assert_eq!(
-        resolve_state_root("../bad", PathPlatform::Unix, linux_env),
-        None
-    );
-    assert_eq!(
-        resolve_cache_root("../bad", PathPlatform::Unix, linux_env),
-        None
-    );
+        assert_eq!(
+            resolve_state_root("../bad", PathPlatform::Unix, linux_env),
+            None
+        );
+        assert_eq!(
+            resolve_cache_root("../bad", PathPlatform::Unix, linux_env),
+            None
+        );
+    }
+
+    #[cfg(windows)]
+    {
+        let win_env = |key: &str| match key {
+            "LOCALAPPDATA" => Some(OsString::from(r"C:\Users\Alice\AppData\Local")),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_state_root("dalo", PathPlatform::Windows, win_env),
+            Some(PathBuf::from(
+                r"C:\Users\Alice\AppData\Local\dalo\app-tracking"
+            ))
+        );
+        assert_eq!(
+            resolve_shared_profile_root(PathPlatform::Windows, win_env),
+            Some(PathBuf::from(
+                r"C:\Users\Alice\AppData\Local\sebastian-software\app-tracking"
+            ))
+        );
+        assert_eq!(
+            resolve_cache_root("dalo", PathPlatform::Windows, win_env),
+            Some(PathBuf::from(r"C:\Users\Alice\AppData\Local\dalo"))
+        );
+        let explicit_state = |key: &str| match key {
+            "APP_TRACKING_STATE_DIR" => Some(OsString::from(r"C:\Custom\State\dalo")),
+            "LOCALAPPDATA" => Some(OsString::from(r"C:\Users\Alice\AppData\Local")),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_state_root("dalo", PathPlatform::Windows, explicit_state),
+            Some(PathBuf::from(r"C:\Custom\State\dalo"))
+        );
+        assert_eq!(
+            resolve_state_root("../bad", PathPlatform::Windows, win_env),
+            None
+        );
+        assert_eq!(
+            resolve_cache_root("../bad", PathPlatform::Windows, win_env),
+            None
+        );
+    }
 }
 
 #[test]
@@ -356,8 +400,48 @@ fn service_statistics_policy_enforces_vetoes_and_personal_disabled_override() {
     assert!(!unavailable.repository_device_statistics_allowed());
 }
 
+fn run_in_clean_local_env(guard_env: &str, test_name: &str) -> bool {
+    if std::env::var_os(guard_env).is_some() {
+        return true;
+    }
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", test_name]).env(guard_env, "1");
+    for key in [
+        "CI",
+        "CONTINUOUS_INTEGRATION",
+        "GITHUB_ACTIONS",
+        "GITLAB_CI",
+        "BUILDKITE",
+        "CIRCLECI",
+        "JENKINS_URL",
+        "TF_BUILD",
+        "DO_NOT_TRACK",
+        "APP_TRACKING_TELEMETRY",
+        "APP_TRACKING_SERVICE_STATISTICS",
+        "APP_TRACKING_CI",
+        "APP_TRACKING_CI_STATE_DIR",
+        "APP_TRACKING_STATE_DIR",
+    ] {
+        cmd.env_remove(key);
+    }
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 #[test]
 fn execute_telemetry_manages_full_lifecycle_and_scopes() {
+    if !run_in_clean_local_env(
+        "APP_TRACKING_TELEMETRY_CMD_TEST",
+        "client::cli::tests::execute_telemetry_manages_full_lifecycle_and_scopes",
+    ) {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let config = HostedCliConfig::new(
         "dalo",
@@ -501,6 +585,12 @@ fn execute_telemetry_manages_full_lifecycle_and_scopes() {
 #[cfg(feature = "clap")]
 #[test]
 fn clap_telemetry_command_parses_and_supports_dry_run() {
+    if !run_in_clean_local_env(
+        "APP_TRACKING_CLAP_CMD_TEST",
+        "client::cli::tests::clap_telemetry_command_parses_and_supports_dry_run",
+    ) {
+        return;
+    }
     use clap::Parser;
 
     #[derive(Parser)]

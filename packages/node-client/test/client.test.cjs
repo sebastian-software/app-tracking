@@ -22,9 +22,18 @@ let hostedReportingClient, hostedCiReportingClient, HOSTED_REPORTING_ORIGIN;
 for (const name of [
   "CI",
   "CONTINUOUS_INTEGRATION",
+  "GITHUB_ACTIONS",
+  "GITLAB_CI",
+  "BUILDKITE",
+  "CIRCLECI",
+  "JENKINS_URL",
+  "TF_BUILD",
   "DO_NOT_TRACK",
   "APP_TRACKING_TELEMETRY",
+  "APP_TRACKING_SERVICE_STATISTICS",
   "APP_TRACKING_CI",
+  "APP_TRACKING_CI_STATE_DIR",
+  "APP_TRACKING_STATE_DIR",
 ])
   delete process.env[name];
 
