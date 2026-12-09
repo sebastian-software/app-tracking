@@ -286,15 +286,29 @@ export async function eventIntegration(admin: string, runtime: string) {
       await invoke("enable");
       await invoke("download");
       const until = Date.now() + 15000;
+      let settled = false;
       while (Date.now() < until) {
         if (
           Number(
             await sql("SELECT count(*) FROM app_tracking.event_counts_v1 WHERE tool_id='ferriki'"),
           ) > 0
-        )
-          break;
+        ) {
+          // Wait for the background worker to persist the receipt and release
+          // its nonblocking state and network locks before foreground controls.
+          try {
+            const state = JSON.parse((await invoke("preview")).stdout);
+            if (Array.isArray(state.batches) && state.batches.length === 0) {
+              await invoke("flush");
+              settled = true;
+              break;
+            }
+          } catch {
+            // Nonblocking state or network lock is still held while the worker finishes.
+          }
+        }
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
+      assert.equal(settled, true);
       assert.equal(
         await sql(
           "SELECT sum(count) FROM app_tracking.event_counts_v1 WHERE tool_id='ferriki' AND metric='resource.download'",
