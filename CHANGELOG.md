@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.11.0](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.10.0...app-tracking-v0.11.0) (2026-12-09)
+
+
+### Features
+
+* generalize update statistics and shared CLI telemetry infrastructure ([#149](https://github.com/sebastian-software/app-tracking/issues/149)) ([f57d9fe](https://github.com/sebastian-software/app-tracking/commit/f57d9fe055afac859e9d384df1dbc0bb0b70da74))
+
+
+### Bug Fixes
+
+* **deps:** update dependency jose to v6.3.0 ([#146](https://github.com/sebastian-software/app-tracking/issues/146)) ([b9f4bd7](https://github.com/sebastian-software/app-tracking/commit/b9f4bd7a554fd87e2f53759586dd1336f545288d))
+* **deps:** update dependency oxfmt to v0.82.0 ([#147](https://github.com/sebastian-software/app-tracking/issues/147)) ([c22299c](https://github.com/sebastian-software/app-tracking/commit/c22299c23634323b6deff62f709adba49605d565))
+
 ## [0.10.0](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.9.0...app-tracking-v0.10.0) (2026-12-08)
 
 
