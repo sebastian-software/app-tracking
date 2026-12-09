@@ -1,5 +1,5 @@
 import type { Distribution } from "./catalog.ts";
-import { parsePalamedesAgent } from "./palamedes-version.ts";
+import { parseUpdateAgent } from "./update-agent.ts";
 
 export type VersionStatus = 200 | 304 | 503;
 export interface VersionObservation {
@@ -29,8 +29,7 @@ export function observeVersion(
   if (!observer || request.headers.get("dnt") === "1" || request.headers.get("sec-gpc") === "1")
     return;
   try {
-    const client =
-      entry.tool === "palamedes" ? parsePalamedesAgent(request.headers.get("user-agent")) : {};
+    const client = parseUpdateAgent(entry.product, request.headers.get("user-agent"));
     const pair = request.headers.get("app-tracking-repository-device");
     const repositoryDevice =
       "ci" in client && pair !== null && pair.length === 64 && /^[0-9a-f]+$/.test(pair)

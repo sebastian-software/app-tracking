@@ -56,10 +56,17 @@ independent CI grants. Both also test interactive reconsideration of a saved
 refusal, a fresh affirmative answer after disabling, and generation-safe
 refusals. An explicit CI action requires the current disclosure revision,
 isolated state, and a real operator grant. Repeating deletion preserves the
-pending retry schedule. The same hosted-service notice is packaged in both SDKs.
-The Git helpers read a single raw local origin and distinguish verified absence
-from failed or ambiguous lookup. Existing consent, identity, reporting,
-persistence, and server contracts continue to apply.
+pending retry schedule. The same hosted-service notice and reminder template are packaged in both SDKs.
+Both SDKs now share:
+
+- Generalized extended update-request service statistics for all catalog tools (`<Product>/<version> (<platform>; ci=<0|1>[; nodejs/<major>])`) and tool-scoped repository–device hashes (`<tool>-repository-device-v1\0`), verified against `contracts/update-client.json` and `contracts/repository-device.fixture.json`.
+- Worktree-safe Git origin discovery (`project::git_origin_from_dir` / `discoverGitOrigin`) and bounded, non-symlink `package.json` fallback (`project::discover_repository_context` / `discoverRepositoryContext`), accounting for `extensions.worktreeConfig` and `--no-includes`.
+- OS-idiomatic default roots (`default_state_root` / `defaultReportingStateRoot`, `default_shared_profile_root` / `defaultSharedProfileRoot`, `default_cache_root` / `defaultCacheRoot`) honoring `APP_TRACKING_STATE_DIR`, `XDG_STATE_HOME`, and `XDG_CACHE_HOME` overrides.
+- Unified CI environment detection across `UpdateClient`, environment policy resolution, and hosts (`is_ci_environment` / `isCiEnvironment`), covering `CI`, `CONTINUOUS_INTEGRATION`, `GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `JENKINS_URL`, and `TF_BUILD`.
+- Centralized service-statistics eligibility (`ServiceStatisticsPolicy` / `serviceStatisticsPolicy`), ensuring a personal `disabled` veto also suppresses CI service statistics.
+- Delegated `telemetry` subcommand execution (`cli::execute_telemetry` plus optional `clap` feature `cli::TelemetryCommand` in Rust; `runTelemetryCommand` in Node) and hosted opt-in reminder helpers (`offer_hosted_opt_in_reminder` / `offerHostedOptInReminder`).
+
+Intentional runtime difference: Rust provides a dedicated detached silent CI update worker (`cli::UPDATE_WORKER_ARGUMENT`, `UpdateClient::for_ci`, `UpdateClient::spawn_ci_background_check`, `cli::handle_internal_workers`) because Rust CLI commands are synchronous and do not have a package-owned async runtime worker; Node retains its async `UpdateClient.check` with `AbortSignal`. Existing consent, identity, reporting, persistence, and server contracts continue to apply.
 
 ## Hosted library reporting
 

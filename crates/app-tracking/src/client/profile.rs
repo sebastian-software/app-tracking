@@ -22,7 +22,7 @@ pub(super) struct ProfileChoice {
     pub confirmed: bool,
     pub profile_id: Option<String>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ProfilePermissionStatus {
     pub decision: super::OptInDecision,
     pub pending: bool,

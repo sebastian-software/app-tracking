@@ -1,9 +1,21 @@
 import { fail, type ClientOptions } from "./types.ts";
+import { detectUpdateCI } from "./update-contract.ts";
 
 export const CI_CONSENT_REVISION = "telemetry-v1";
 
-const truthy = (value: string | undefined) =>
-  value !== undefined && value !== "" && value !== "0" && value !== "false";
+const truthy = (value: string | undefined) => {
+  const normalized = value?.toLowerCase();
+  return (
+    normalized !== undefined && normalized !== "" && normalized !== "0" && normalized !== "false"
+  );
+};
+
+/** Return true when any recognized CI environment variable is set to a truthy value. */
+export function isCiEnvironment(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  return detectUpdateCI(env);
+}
 
 /** One environment snapshot; environment settings can veto, never grant consent. */
 export function resolvePolicy(input: ClientOptions["policy"] = {}) {
@@ -16,8 +28,7 @@ export function resolvePolicy(input: ClientOptions["policy"] = {}) {
       ? envTelemetry
       : (policy.telemetry ?? envTelemetry);
   policy.doNotTrack = truthy(process.env.DO_NOT_TRACK) || policy.doNotTrack === true;
-  policy.ci =
-    truthy(process.env.CI) || truthy(process.env.CONTINUOUS_INTEGRATION) || policy.ci === true;
+  policy.ci = isCiEnvironment(process.env) || policy.ci === true;
   policy.ciRevision = process.env.APP_TRACKING_CI ?? policy.ciRevision;
   return policy;
 }

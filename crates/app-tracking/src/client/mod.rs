@@ -23,7 +23,10 @@ pub use download::{
     Cancellation, DownloadOptions, Resource, SignedResource, VerifiedDownload, download_signed,
 };
 pub use history::{HISTORY_CONSENT_REVISION, HISTORY_NOTICE, HistoryPermissionStatus};
-pub use hosted::{CiConsent, HostedOptions, hosted_reporting_origin};
+pub use hosted::{
+    CiConsent, HostedOptions, hosted_reporting_notice, hosted_reporting_origin,
+    hosted_reporting_reminder_message, hosted_reporting_reminder_template,
+};
 pub use permission::{Interaction, OptInDecision, PermissionOutcome};
 pub use profile::{PROFILE_CONSENT_REVISION, PROFILE_NOTICE, ProfilePermissionStatus};
 pub use public_usage::{
@@ -183,7 +186,7 @@ pub enum OnceRecorded {
     CapacityReached,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Status {
     pub opt_in: bool,
     pub decision: OptInDecision,

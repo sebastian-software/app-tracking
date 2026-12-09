@@ -16,8 +16,9 @@
 //! ```
 
 use std::fmt;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -30,28 +31,133 @@ const MAX_URL_BYTES: usize = 8_192;
 const MAX_PACKAGE_BYTES: usize = 1_048_576;
 const GIT_ORIGIN_BUDGET: Duration = Duration::from_millis(200);
 
-/// Read one raw local Git origin for a host-selected project directory.
-/// Call inside the consent-gated project callback. Git URL rewrites are not
-/// applied. Ambiguous origins, invalid output, and failed lookups are unknown.
+/// Read one raw local Git origin for a host-selected checkout directory.
+/// Call inside the consent-gated project callback. Git URL rewrites and config
+/// includes are not applied. Respects `extensions.worktreeConfig`; ambiguous
+/// origins, invalid output, and failed lookups return [`Origin::Unavailable`].
 pub fn git_origin(directory: &Path) -> Origin {
-    read_git_origin(directory).unwrap_or(Origin::Unavailable)
+    read_git_origin(directory, Instant::now() + GIT_ORIGIN_BUDGET).unwrap_or(Origin::Unavailable)
 }
 
-fn read_git_origin(directory: &Path) -> Option<Origin> {
+/// Walk ancestor directories for `.git` and read one worktree-safe raw origin.
+/// Returns [`Origin::Absent`] when no ancestor contains `.git` or when the
+/// checkout has no configured `remote.origin.url`, and [`Origin::Unavailable`]
+/// on I/O errors, timeouts, or ambiguous/multi-valued origin configuration.
+pub fn git_origin_from_dir(directory: &Path) -> Origin {
+    match find_git_root(directory) {
+        Ok(Some(root)) => git_origin(&root),
+        Ok(None) => Origin::Absent,
+        Err(()) => Origin::Unavailable,
+    }
+}
+
+/// Discover Git origin and bounded `package.json` fallback for `directory`.
+/// Call inside the consent-gated project callback. `package.json` is inspected
+/// only when Git origin is confirmed [`Origin::Absent`], bounded to 1 MiB, and
+/// opened without following symlinks or blocking on special files.
+pub fn discover_repository_context(directory: &Path) -> RepositoryContext {
+    let git_root = match find_git_root(directory) {
+        Ok(root) => root,
+        Err(()) => {
+            return RepositoryContext {
+                origin: Origin::Unavailable,
+                package_json: None,
+            };
+        }
+    };
+    let origin = match &git_root {
+        Some(root) => git_origin(root),
+        None => Origin::Absent,
+    };
+    let package_json = if matches!(origin, Origin::Absent) {
+        find_package_json(directory, git_root.as_deref())
+    } else {
+        None
+    };
+    RepositoryContext {
+        origin,
+        package_json,
+    }
+}
+
+fn find_git_root(directory: &Path) -> Result<Option<PathBuf>, ()> {
+    for ancestor in directory.ancestors() {
+        match fs::symlink_metadata(ancestor.join(".git")) {
+            Ok(_) => return Ok(Some(ancestor.to_path_buf())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(()),
+        }
+    }
+    Ok(None)
+}
+
+fn find_package_json(directory: &Path, stop_at: Option<&Path>) -> Option<String> {
+    for ancestor in directory.ancestors() {
+        let candidate = ancestor.join("package.json");
+        match fs::symlink_metadata(&candidate) {
+            Ok(meta) => {
+                if !meta.file_type().is_symlink() && meta.is_file() {
+                    return read_bounded_package_json(&candidate);
+                }
+                return None;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+        if stop_at.is_some_and(|root| ancestor == root) {
+            break;
+        }
+    }
+    None
+}
+
+fn read_bounded_package_json(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{Mode, OFlags};
+        let fd = rustix::fs::open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()?;
+        File::from(fd)
+    };
+    #[cfg(not(unix))]
+    let file = {
+        let meta = fs::symlink_metadata(path).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return None;
+        }
+        File::open(path).ok()?
+    };
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_PACKAGE_BYTES as u64 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_PACKAGE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_PACKAGE_BYTES {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn run_git_config(
+    directory: &Path,
+    args: &[&str],
+    deadline: Instant,
+) -> Option<(std::process::ExitStatus, Vec<u8>, u64)> {
     let mut output = tempfile::tempfile().ok()?;
     let stderr = tempfile::tempfile().ok()?;
     let mut command = Command::new("git");
     command
-        .args([
-            "config",
-            "--local",
-            "--includes",
-            "--null",
-            "--get-all",
-            "remote.origin.url",
-        ])
+        .args(args)
         .current_dir(directory)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::from(output.try_clone().ok()?))
         .stderr(Stdio::from(stderr.try_clone().ok()?));
@@ -62,6 +168,8 @@ fn read_git_origin(directory: &Path) -> Option<Origin> {
         "GIT_CONFIG",
         "GIT_CONFIG_COUNT",
         "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
     ] {
         command.env_remove(key);
     }
@@ -71,11 +179,10 @@ fn read_git_origin(directory: &Path) -> Option<Origin> {
         command.process_group(0);
     }
     let mut child = command.spawn().ok()?;
-    let start = Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() < GIT_ORIGIN_BUDGET => {
+            Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(1));
             }
             _ => {
@@ -93,10 +200,8 @@ fn read_git_origin(directory: &Path) -> Option<Origin> {
         }
     };
     let length = output.metadata().ok()?.len();
-    if status.code() == Some(1) && length == 0 && stderr.metadata().ok()?.len() == 0 {
-        return Some(Origin::Absent);
-    }
-    if !status.success() || length > (MAX_URL_BYTES + 1) as u64 {
+    let stderr_len = stderr.metadata().ok()?.len();
+    if length > (MAX_URL_BYTES + 1) as u64 {
         return None;
     }
     output.seek(SeekFrom::Start(0)).ok()?;
@@ -105,11 +210,83 @@ fn read_git_origin(directory: &Path) -> Option<Origin> {
         .take((MAX_URL_BYTES + 2) as u64)
         .read_to_end(&mut bytes)
         .ok()?;
+    if bytes.len() > MAX_URL_BYTES + 1 {
+        return None;
+    }
+    Some((status, bytes, stderr_len))
+}
+
+fn read_origin_scope(directory: &Path, scope_flag: &str, deadline: Instant) -> Option<Origin> {
+    let (status, bytes, stderr_len) = run_git_config(
+        directory,
+        &[
+            "config",
+            scope_flag,
+            "--no-includes",
+            "--null",
+            "--get-all",
+            "remote.origin.url",
+        ],
+        deadline,
+    )?;
+    if status.code() == Some(1) && bytes.is_empty() && stderr_len == 0 {
+        return Some(Origin::Absent);
+    }
+    if !status.success() {
+        return None;
+    }
     let raw = bytes.strip_suffix(&[0])?;
     if raw.is_empty() || raw.len() > MAX_URL_BYTES || raw.contains(&0) {
         return None;
     }
     Some(Origin::Present(std::str::from_utf8(raw).ok()?.to_owned()))
+}
+
+fn worktree_config_enabled(directory: &Path, deadline: Instant) -> Option<bool> {
+    let (status, bytes, stderr_len) = run_git_config(
+        directory,
+        &[
+            "config",
+            "--local",
+            "--no-includes",
+            "--bool",
+            "--get",
+            "extensions.worktreeConfig",
+        ],
+        deadline,
+    )?;
+    if status.code() == Some(1) && bytes.is_empty() && stderr_len == 0 {
+        return Some(false);
+    }
+    if !status.success() {
+        return None;
+    }
+    match std::str::from_utf8(&bytes).ok()?.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn read_git_origin(directory: &Path, deadline: Instant) -> Option<Origin> {
+    let worktree_enabled = worktree_config_enabled(directory, deadline)?;
+    let local = read_origin_scope(directory, "--local", deadline)?;
+    if !worktree_enabled {
+        return Some(local);
+    }
+    let worktree = read_origin_scope(directory, "--worktree", deadline)?;
+    Some(match (local, worktree) {
+        (Origin::Absent, Origin::Absent) => Origin::Absent,
+        (Origin::Present(url), Origin::Absent) | (Origin::Absent, Origin::Present(url)) => {
+            Origin::Present(url)
+        }
+        (Origin::Present(local_url), Origin::Present(worktree_url))
+            if local_url == worktree_url =>
+        {
+            Origin::Present(worktree_url)
+        }
+        _ => Origin::Unavailable,
+    })
 }
 
 /// Result of the host's Git-origin lookup. Lookup failure or multiple origins

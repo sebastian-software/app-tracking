@@ -5,9 +5,11 @@ import { isAbsolute, join } from "node:path";
 import { canonicalGitOrigin, hash } from "./context.ts";
 
 export async function repositoryDevicePair(
+  tool: string,
   origin: string | null | undefined,
   readMachineId: () => Promise<string | undefined>,
 ): Promise<string | undefined> {
+  if (typeof tool !== "string" || !/^[a-z][a-z0-9-]{0,63}$/.test(tool)) return;
   const repository = typeof origin === "string" ? canonicalGitOrigin(origin) : undefined;
   if (!repository) return;
   const raw = (await readMachineId())?.replace(/^[\x09-\x0d ]+|[\x09-\x0d ]+$/g, "");
@@ -18,7 +20,7 @@ export async function repositoryDevicePair(
     return;
   const machine = raw.replaceAll("-", "").toLowerCase();
   if (machine === "0".repeat(32)) return;
-  return hash("palamedes-repository-device-v1\0" + machine + "\0" + repository);
+  return hash(`${tool}-repository-device-v1\0${machine}\0${repository}`);
 }
 
 function machineCommand(executable: string, args: string[], signal?: AbortSignal) {

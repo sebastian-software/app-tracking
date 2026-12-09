@@ -170,8 +170,15 @@ impl UpdateClient {
         })
     }
 
+    /// Build a CI update client backed by a dedicated `ci` subdirectory under
+    /// `cache_dir` so background CI checks never interfere with or consume
+    /// local interactive update notices.
+    pub fn for_ci(origin: &str, cache_dir: impl Into<PathBuf>, tool: Tool) -> Result<Self, Error> {
+        Self::new(origin, cache_dir.into().join("ci"), tool)
+    }
+
     /// Allow aggregate statistics about functional version requests, including
-    /// Palamedes version, OS, CI flag, and launcher Node.js major when available.
+    /// tool version, OS, CI flag, and launcher Node.js major when available.
     /// False uses a generic User-Agent and sends
     /// `DNT: 1` while preserving update checks. Map host analytics opt-out and
     /// `DO_NOT_TRACK` here; this does not authorize additional usage reporting.
@@ -190,7 +197,7 @@ impl UpdateClient {
         self.check_with_repository_origin(mode, || project::Origin::Unavailable)
     }
 
-    /// Check for updates with an optional Palamedes repository-device statistic.
+    /// Check for updates with an optional tool-scoped repository–device statistic.
     ///
     /// Supply the origin only when the host's policy permits standard-mode
     /// collection. The callback runs only for an eligible network request with
@@ -207,19 +214,91 @@ impl UpdateClient {
             .duration_since(UNIX_EPOCH)
             .map_err(|_| Error::InvalidConfiguration)?
             .as_secs();
-        self.check_at_with_origin(mode, now, repository_origin)
+        self.check_at_with_origin_mode(mode, now, repository_origin, true)
+    }
+
+    /// Perform an eligible update check without recording or consuming an
+    /// interactive notice. Intended for silent CI background workers.
+    pub fn check_silently(&self, mode: Mode) -> Result<(), Error> {
+        self.check_silently_with_repository_origin(mode, || project::Origin::Unavailable)
+    }
+
+    /// Perform an eligible update check with an optional repository–device
+    /// statistic without recording or consuming an interactive notice.
+    pub fn check_silently_with_repository_origin(
+        &self,
+        mode: Mode,
+        repository_origin: impl FnOnce() -> project::Origin,
+    ) -> Result<(), Error> {
+        if mode != Mode::Enabled {
+            return Ok(());
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::InvalidConfiguration)?
+            .as_secs();
+        self.check_at_with_origin_mode(mode, now, repository_origin, false)?;
+        Ok(())
+    }
+
+    /// Launch a short-lived, detached background worker (`cli::UPDATE_WORKER_ARGUMENT`)
+    /// when a CI check is due. Returns `Ok(true)` if a worker was spawned and
+    /// `Ok(false)` when disabled, offline, already inside a worker, locked, or
+    /// still within the fresh cache window.
+    pub fn spawn_ci_background_check(&self, mode: Mode) -> Result<bool, Error> {
+        if mode != Mode::Enabled {
+            return Ok(false);
+        }
+        if std::env::args_os().nth(1).is_some_and(|arg| {
+            arg == cli::UPDATE_WORKER_ARGUMENT
+                || arg == client::BACKGROUND_WORKER_ARGUMENT
+                || arg == telemetry::BACKGROUND_WORKER_ARGUMENT
+        }) {
+            return Ok(false);
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Error::InvalidConfiguration)?
+            .as_secs();
+        let file = format!(
+            "{}.{}.{}",
+            self.tool.id, self.tool.distribution, self.tool.channel
+        );
+        let Some(store) = Store::claim(&self.cache_dir, &file)? else {
+            return Ok(false);
+        };
+        let state = store.load(&self.resource, now);
+        let due = now >= state.next_check;
+        drop(store);
+        if !due {
+            return Ok(false);
+        }
+        telemetry::background::spawn_update_worker(cli::UPDATE_WORKER_ARGUMENT)
+            .map_err(|_| Error::Network)?;
+        Ok(true)
     }
 
     #[cfg(test)]
     fn check_at(&self, mode: Mode, now: u64) -> Result<Option<Update>, Error> {
-        self.check_at_with_origin(mode, now, || project::Origin::Unavailable)
+        self.check_at_with_origin_mode(mode, now, || project::Origin::Unavailable, true)
     }
 
+    #[cfg(test)]
     fn check_at_with_origin(
         &self,
         mode: Mode,
         now: u64,
         repository_origin: impl FnOnce() -> project::Origin,
+    ) -> Result<Option<Update>, Error> {
+        self.check_at_with_origin_mode(mode, now, repository_origin, true)
+    }
+
+    fn check_at_with_origin_mode(
+        &self,
+        mode: Mode,
+        now: u64,
+        repository_origin: impl FnOnce() -> project::Origin,
+        consume_notice: bool,
     ) -> Result<Option<Update>, Error> {
         if mode != Mode::Enabled {
             return Ok(None);
@@ -260,7 +339,11 @@ impl UpdateClient {
                 }
             }
         }
-        let update = self.notice(&mut state, now);
+        let update = if consume_notice {
+            self.notice(&mut state, now)
+        } else {
+            None
+        };
         if due || update.is_some() {
             store.save(&state)?;
         }

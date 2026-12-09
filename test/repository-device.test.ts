@@ -13,61 +13,82 @@ test("Node matches the shared repository-device digest fixtures", async () => {
   const cases = JSON.parse(
     readFileSync(new URL("../contracts/repository-device.fixture.json", import.meta.url), "utf8"),
   );
-  for (const { name, origin, machine, digest } of cases) {
+  for (const { name, tool, origin, machine, digest } of cases) {
     assert.equal(
-      await repositoryDevicePair(origin, async () => machine ?? undefined),
+      await repositoryDevicePair(tool, origin, async () => machine ?? undefined),
       digest ?? undefined,
       name,
     );
   }
   assert.equal(
-    await repositoryDevicePair(null, async () => assert.fail("machine ID read without an origin")),
+    await repositoryDevicePair("palamedes", null, async () =>
+      assert.fail("machine ID read without an origin"),
+    ),
+    undefined,
+  );
+  assert.equal(
+    await repositoryDevicePair("InvalidTool", "https://github.com/test-team/example", async () =>
+      assert.fail("machine ID read for invalid tool"),
+    ),
     undefined,
   );
 });
 
-test("the Node update client sends the combined hash as a header", async (t) => {
+test("the Node update client sends the tool-scoped combined hash as a header", async (t) => {
   const repository = "git@github.com:example-org/test-repository.git";
-  const pair = await repositoryDevicePair(repository, () => machineId().catch(() => undefined));
-  if (pair === undefined) return t.skip("No OS machine ID on this host");
-  const checkedAt = new Date();
-  const server = createServer((request, response) => {
-    receivedPair = request.headers["app-tracking-repository-device"] === pair;
-    rawUrlSent = JSON.stringify(request.headers).includes(repository);
-    response.setHeader("Content-Type", "application/json");
-    response.end(
-      JSON.stringify({
-        schema_version: 1,
-        tool_id: "palamedes",
-        distribution: "github",
-        channel: "stable",
-        latest_version: "2.0.0",
-        published_at: checkedAt.toISOString(),
-        checked_at: checkedAt.toISOString(),
-        release_url: "https://github.com/example-org/test-repository/releases/2.0.0",
-        stale: false,
-      }),
-    );
-  });
-  let receivedPair = false;
-  let rawUrlSent = false;
-  const root = await mkdtemp(join(tmpdir(), "app-tracking-repository-device-"));
-  try {
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const { port } = server.address() as AddressInfo;
-    const client = new UpdateClient({
-      origin: "http://127.0.0.1:" + port,
-      cacheRoot: root,
-      tool: "palamedes",
-      version: "1.0.0",
-      distribution: "github",
+  const palamedesPair = await repositoryDevicePair("palamedes", repository, () =>
+    machineId().catch(() => undefined),
+  );
+  const daloPair = await repositoryDevicePair("dalo", repository, () =>
+    machineId().catch(() => undefined),
+  );
+  if (palamedesPair === undefined || daloPair === undefined)
+    return t.skip("No OS machine ID on this host");
+  assert.notEqual(palamedesPair, daloPair);
+
+  for (const [tool, expectedPair] of [
+    ["palamedes", palamedesPair],
+    ["dalo", daloPair],
+  ] as const) {
+    const checkedAt = new Date();
+    let receivedPair = false;
+    let rawUrlSent = false;
+    const server = createServer((request, response) => {
+      receivedPair = request.headers["app-tracking-repository-device"] === expectedPair;
+      rawUrlSent = JSON.stringify(request.headers).includes(repository);
+      response.setHeader("Content-Type", "application/json");
+      response.end(
+        JSON.stringify({
+          schema_version: 1,
+          tool_id: tool,
+          distribution: "github",
+          channel: "stable",
+          latest_version: "2.0.0",
+          published_at: checkedAt.toISOString(),
+          checked_at: checkedAt.toISOString(),
+          release_url: `https://github.com/example-org/${tool}/releases/2.0.0`,
+          stale: false,
+        }),
+      );
     });
-    const checked = await client.check("enabled", { repositoryOrigin: () => repository });
-    assert.equal(checked?.latestVersion, "2.0.0");
-    assert.ok(receivedPair, "Only the combined digest should reach the update service");
-    assert.equal(rawUrlSent, false);
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    await rm(root, { force: true, recursive: true });
+    const root = await mkdtemp(join(tmpdir(), "app-tracking-repository-device-"));
+    try {
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address() as AddressInfo;
+      const client = new UpdateClient({
+        origin: "http://127.0.0.1:" + port,
+        cacheRoot: root,
+        tool,
+        version: "1.0.0",
+        distribution: "github",
+      });
+      const checked = await client.check("enabled", { repositoryOrigin: () => repository });
+      assert.equal(checked?.latestVersion, "2.0.0");
+      assert.ok(receivedPair, `Only the combined ${tool} digest should reach the update service`);
+      assert.equal(rawUrlSent, false);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(root, { force: true, recursive: true });
+    }
   }
 });

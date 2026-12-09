@@ -1,13 +1,44 @@
 //! Optional synchronous CLI integration. Hosts select commands, output, and
 //! project scope. Construction does no reporting or permission prompting.
 
-use super::{BACKGROUND_WORKER_ARGUMENT, Client, Dimensions, Error, Recorded, Status};
+#[cfg(feature = "clap")]
+mod clap_args;
+mod telemetry_command;
+
+use super::{
+    BACKGROUND_WORKER_ARGUMENT, Client, Dimensions, Error, OptInDecision, Recorded, Status,
+};
 use crate::telemetry::Policy;
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::{env, fs, io};
 
-pub use super::hosted::hosted_reporting_notice;
+pub use super::hosted::{
+    hosted_reporting_notice, hosted_reporting_origin, hosted_reporting_reminder_message,
+    hosted_reporting_reminder_template,
+};
+#[cfg(feature = "clap")]
+pub use clap_args::{
+    ProfileCommand, ProfileSubcommand, ScopeCommand, ScopeSubcommand, TelemetryCommand,
+    TelemetrySubcommand, run_telemetry,
+};
+pub use telemetry_command::{
+    HostedCliConfig, OutputMode, ProfileAction, ScopeAction, TelemetryAction,
+    TelemetryCommandError, TelemetryStatusSnapshot, execute_telemetry,
+    offer_hosted_opt_in_reminder,
+};
+
+/// Reserved host entry point for the silent CI update background worker.
+/// Handle this alongside [`BACKGROUND_WORKER_ARGUMENT`] via
+/// [`handle_internal_workers`] before parsing normal CLI arguments.
+pub const UPDATE_WORKER_ARGUMENT: &str = "--app-tracking-update-worker-v1";
+
+/// Return true when any recognized CI environment variable is set to a truthy
+/// value (`CI`, `CONTINUOUS_INTEGRATION`, `GITHUB_ACTIONS`, `GITLAB_CI`,
+/// `BUILDKITE`, `CIRCLECI`, `JENKINS_URL`, `TF_BUILD`).
+pub fn is_ci_environment() -> bool {
+    crate::wire::env_ci()
+}
 
 /// Apply the shared CLI environment vetoes to a host policy. Product flags
 /// (including offline mode) are supplied by the host. Environment variables
@@ -22,7 +53,7 @@ fn resolve_policy(mut policy: Policy, read: impl Fn(&str) -> Option<String>) -> 
     let truthy = |key| {
         read(key)
             .as_deref()
-            .is_some_and(|value| !matches!(value, "" | "0" | "false"))
+            .is_some_and(|value| !matches!(value.to_ascii_lowercase().as_str(), "" | "0" | "false"))
     };
     if let Some(value) = read("APP_TRACKING_TELEMETRY")
         && (value != "on" || policy.telemetry.is_none())
@@ -30,30 +61,261 @@ fn resolve_policy(mut policy: Policy, read: impl Fn(&str) -> Option<String>) -> 
         policy.telemetry = Some(value);
     }
     policy.do_not_track |= truthy("DO_NOT_TRACK");
-    policy.ci |= truthy("CI") || truthy("CONTINUOUS_INTEGRATION");
+    policy.ci |= crate::wire::detect_ci(&read);
     policy.ci_revision = read("APP_TRACKING_CI").or(policy.ci_revision);
     policy
 }
 
-/// Resolve a per-tool reporting root using the current platform conventions.
-/// This computes a path without creating any files. Continue to pass the
-/// existing root when adopting the CLI helper in a released consumer.
-pub fn default_state_root(tool: &str) -> Option<PathBuf> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathPlatform {
+    MacOs,
+    Windows,
+    Unix,
+}
+
+fn current_platform() -> PathPlatform {
+    if cfg!(target_os = "macos") {
+        PathPlatform::MacOs
+    } else if cfg!(windows) {
+        PathPlatform::Windows
+    } else {
+        PathPlatform::Unix
+    }
+}
+
+fn absolute_clean_env(read: &impl Fn(&str) -> Option<OsString>, key: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(read(key)?);
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return None;
+    }
+    Some(path)
+}
+
+fn resolve_state_root(
+    tool: &str,
+    platform: PathPlatform,
+    read: impl Fn(&str) -> Option<OsString>,
+) -> Option<PathBuf> {
     if !super::label(tool, 64) {
         return None;
     }
-    let absolute_env = |key| {
-        env::var_os(key)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
-    let base = if cfg!(windows) {
-        absolute_env("LOCALAPPDATA")?
-    } else {
-        absolute_env("XDG_STATE_HOME")
-            .or_else(|| absolute_env("HOME").map(|home| home.join(".local/state")))?
+    if let Some(explicit) = absolute_clean_env(&read, "APP_TRACKING_STATE_DIR") {
+        return Some(explicit);
+    }
+    let base = match platform {
+        PathPlatform::Windows => absolute_clean_env(&read, "LOCALAPPDATA")?,
+        PathPlatform::MacOs => absolute_clean_env(&read, "XDG_STATE_HOME").or_else(|| {
+            absolute_clean_env(&read, "HOME")
+                .map(|home| home.join("Library").join("Application Support"))
+        })?,
+        PathPlatform::Unix => absolute_clean_env(&read, "XDG_STATE_HOME").or_else(|| {
+            absolute_clean_env(&read, "HOME").map(|home| home.join(".local").join("state"))
+        })?,
     };
     Some(base.join(tool).join("app-tracking"))
+}
+
+fn resolve_shared_profile_root(
+    platform: PathPlatform,
+    read: impl Fn(&str) -> Option<OsString>,
+) -> Option<PathBuf> {
+    let base = match platform {
+        PathPlatform::Windows => absolute_clean_env(&read, "LOCALAPPDATA")?,
+        PathPlatform::MacOs => absolute_clean_env(&read, "XDG_STATE_HOME").or_else(|| {
+            absolute_clean_env(&read, "HOME")
+                .map(|home| home.join("Library").join("Application Support"))
+        })?,
+        PathPlatform::Unix => absolute_clean_env(&read, "XDG_STATE_HOME").or_else(|| {
+            absolute_clean_env(&read, "HOME").map(|home| home.join(".local").join("state"))
+        })?,
+    };
+    Some(base.join("sebastian-software").join("app-tracking"))
+}
+
+fn resolve_cache_root(
+    tool: &str,
+    platform: PathPlatform,
+    read: impl Fn(&str) -> Option<OsString>,
+) -> Option<PathBuf> {
+    if !super::label(tool, 64) {
+        return None;
+    }
+    let base = match platform {
+        PathPlatform::Windows => absolute_clean_env(&read, "LOCALAPPDATA")?,
+        PathPlatform::MacOs => absolute_clean_env(&read, "XDG_CACHE_HOME").or_else(|| {
+            absolute_clean_env(&read, "HOME").map(|home| home.join("Library").join("Caches"))
+        })?,
+        PathPlatform::Unix => absolute_clean_env(&read, "XDG_CACHE_HOME")
+            .or_else(|| absolute_clean_env(&read, "HOME").map(|home| home.join(".cache")))?,
+    };
+    Some(base.join(tool))
+}
+
+/// Resolve a per-tool reporting root using the current platform conventions.
+/// Honors `APP_TRACKING_STATE_DIR` and explicit `XDG_STATE_HOME` overrides.
+/// Computes a path without creating any files.
+pub fn default_state_root(tool: &str) -> Option<PathBuf> {
+    resolve_state_root(tool, current_platform(), |key| env::var_os(key))
+}
+
+/// Resolve the shared v2 profile root across Sebastian Software tools using
+/// the current platform conventions. Honors explicit `XDG_STATE_HOME` overrides.
+/// Computes a path without creating any files.
+pub fn default_shared_profile_root() -> Option<PathBuf> {
+    resolve_shared_profile_root(current_platform(), |key| env::var_os(key))
+}
+
+/// Resolve a per-tool update cache root using the current platform conventions.
+/// Honors explicit `XDG_CACHE_HOME` overrides. Computes a path without creating
+/// any files.
+pub fn default_cache_root(tool: &str) -> Option<PathBuf> {
+    resolve_cache_root(tool, current_platform(), |key| env::var_os(key))
+}
+
+/// Evaluate whether functional update-request service statistics and
+/// repository–device pair statistics are permitted under the shared privacy
+/// contract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceStatisticsPolicy {
+    pub do_not_track: bool,
+    pub telemetry: Option<String>,
+    pub host_telemetry_disabled: bool,
+    pub host_service_metrics_disabled: bool,
+    pub personal_disabled: bool,
+    pub active_disabled: bool,
+    pub decision: OptInDecision,
+    pub collect_opt_in: bool,
+    pub deletion_pending: bool,
+    pub state_unavailable: bool,
+    pub legacy_blocks_service_statistics: bool,
+    pub legacy_blocks_repository_device: bool,
+}
+
+impl Default for ServiceStatisticsPolicy {
+    fn default() -> Self {
+        Self {
+            do_not_track: false,
+            telemetry: None,
+            host_telemetry_disabled: false,
+            host_service_metrics_disabled: false,
+            personal_disabled: false,
+            active_disabled: false,
+            decision: OptInDecision::Undecided,
+            collect_opt_in: false,
+            deletion_pending: false,
+            state_unavailable: false,
+            legacy_blocks_service_statistics: false,
+            legacy_blocks_repository_device: false,
+        }
+    }
+}
+
+pub(crate) fn env_flag_disabled(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "off" | "no" | "disabled"
+    )
+}
+
+impl ServiceStatisticsPolicy {
+    /// Resolve environment-level service-statistics vetoes (`DO_NOT_TRACK`,
+    /// `APP_TRACKING_TELEMETRY`, `APP_TRACKING_SERVICE_STATISTICS`) alongside
+    /// host-specific telemetry and service-statistics opt-out flags.
+    pub fn from_environment(
+        host_telemetry_disabled: bool,
+        host_service_metrics_disabled: bool,
+    ) -> Self {
+        Self::from_env_reader(
+            host_telemetry_disabled,
+            host_service_metrics_disabled,
+            |key| env::var_os(key).map(|v| v.to_string_lossy().into_owned()),
+        )
+    }
+
+    /// Resolve environment vetoes using a caller-provided reader (useful for tests).
+    pub fn from_env_reader(
+        host_telemetry_disabled: bool,
+        host_service_metrics_disabled: bool,
+        read: impl Fn(&str) -> Option<String>,
+    ) -> Self {
+        let do_not_track = read("DO_NOT_TRACK")
+            .as_deref()
+            .is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "0" | "false"));
+        let telemetry = read("APP_TRACKING_TELEMETRY");
+        let shared_service_disabled = read("APP_TRACKING_SERVICE_STATISTICS")
+            .as_deref()
+            .is_some_and(env_flag_disabled);
+        Self {
+            do_not_track,
+            telemetry,
+            host_telemetry_disabled,
+            host_service_metrics_disabled: host_service_metrics_disabled || shared_service_disabled,
+            ..Self::default()
+        }
+    }
+
+    /// Apply the active reporting client's status.
+    pub fn with_status(mut self, status: &Status) -> Self {
+        self.active_disabled |= status.disabled;
+        self.decision = status.decision;
+        self.collect_opt_in |= status.collect_opt_in;
+        self.deletion_pending |= status.deletion_pending;
+        self
+    }
+
+    /// Apply the user's personal reporting status. A personal `disabled` veto
+    /// suppresses service statistics everywhere, including CI runs; a personal
+    /// opt-in/decline/deletion suppresses standard-mode repository–device pairs.
+    pub fn with_personal_status(mut self, status: &Status) -> Self {
+        self.personal_disabled |= status.disabled;
+        if status.decision != OptInDecision::Undecided {
+            self.decision = status.decision;
+        }
+        self.collect_opt_in |= status.collect_opt_in;
+        self.deletion_pending |= status.deletion_pending;
+        self
+    }
+
+    /// Fail closed when saved reporting state could not be inspected safely.
+    pub fn with_state_unavailable(mut self) -> Self {
+        self.state_unavailable = true;
+        self
+    }
+
+    /// Optional hook for tools migrating from legacy v1 telemetry state.
+    pub fn with_legacy_status(
+        mut self,
+        blocks_service_statistics: bool,
+        blocks_repository_device: bool,
+    ) -> Self {
+        self.legacy_blocks_service_statistics |= blocks_service_statistics;
+        self.legacy_blocks_repository_device |= blocks_repository_device;
+        self
+    }
+
+    /// Return true when extended update-request service statistics (version, OS,
+    /// CI flag, Node.js major) may be sent with update checks.
+    pub fn service_statistics_allowed(&self) -> bool {
+        !self.state_unavailable
+            && !self.do_not_track
+            && self.telemetry.as_deref().is_none_or(|v| v == "on")
+            && !self.host_telemetry_disabled
+            && !self.host_service_metrics_disabled
+            && !self.personal_disabled
+            && !self.active_disabled
+            && !self.legacy_blocks_service_statistics
+    }
+
+    /// Return true when a tool-scoped repository–device hash may be attached in
+    /// standard mode (only while reporting decision is `Undecided`, not disabled,
+    /// not opted in, and no deletion is pending).
+    pub fn repository_device_statistics_allowed(&self) -> bool {
+        self.service_statistics_allowed()
+            && self.decision == OptInDecision::Undecided
+            && !self.collect_opt_in
+            && !self.deletion_pending
+            && !self.legacy_blocks_repository_device
+    }
 }
 
 /// Validate an existing private CI directory selected for this job. A CI root
@@ -101,6 +363,15 @@ fn canonical_prefix(path: &Path) -> Result<PathBuf, Error> {
     }
 }
 
+/// Outcome of dispatching an internal SDK background worker at startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerDispatch {
+    /// Ran the reporting background worker; boolean indicates whether work was delivered.
+    Reporting(bool),
+    /// Ran the silent CI update background worker.
+    Update,
+}
+
 /// Run this before the host parses normal CLI options. Arguments start after
 /// `argv[0]`. Only a matching reserved argument builds a reporting client.
 pub fn handle_worker(
@@ -120,6 +391,42 @@ pub fn handle_worker(
             .ok_or(Error::Background)
             .and_then(|nonce| client()?.run_background_worker(nonce)),
     )
+}
+
+/// Unified startup dispatcher for both the reporting background worker
+/// ([`BACKGROUND_WORKER_ARGUMENT`]) and the silent CI update worker
+/// ([`UPDATE_WORKER_ARGUMENT`]). Call at the top of `main()` before CLI parsing
+/// with `std::env::args_os().skip(1)`. Neither closure runs for normal commands.
+pub fn handle_internal_workers(
+    args: impl IntoIterator<Item = OsString>,
+    reporting_client: impl FnOnce() -> Result<Client, Error>,
+    update_worker: impl FnOnce() -> Result<(), crate::Error>,
+) -> Option<Result<WorkerDispatch, Error>> {
+    let mut args = args.into_iter();
+    let first = args.next()?;
+    if first == OsStr::new(BACKGROUND_WORKER_ARGUMENT) {
+        let nonce = args.next();
+        return Some(
+            nonce
+                .as_deref()
+                .and_then(OsStr::to_str)
+                .filter(|_| args.next().is_none())
+                .ok_or(Error::Background)
+                .and_then(|nonce| reporting_client()?.run_background_worker(nonce))
+                .map(WorkerDispatch::Reporting),
+        );
+    }
+    if first == OsStr::new(UPDATE_WORKER_ARGUMENT) {
+        if args.next().is_some() {
+            return Some(Err(Error::Background));
+        }
+        return Some(
+            update_worker()
+                .map(|()| WorkerDispatch::Update)
+                .map_err(|_| Error::Background),
+        );
+    }
+    None
 }
 
 /// Outcome of a CLI observation against a registered metric.

@@ -35,7 +35,10 @@ const server = createServer((incoming, outgoing) => {
   const request = new Request(`http://127.0.0.1${incoming.url}`, {
     headers: incoming.headers as Record<string, string>,
   });
-  assert.equal(request.headers.get("user-agent"), "app-tracking-update-client");
+  assert.match(
+    request.headers.get("user-agent") ?? "",
+    /^Dalo\/1\.0\.0 \([^()]+; ci=[01](?:; nodejs\/[1-9]\d{0,2})?\)$/,
+  );
   assert.equal(request.headers.get("authorization"), null);
   assert.equal(request.headers.get("cookie"), null);
   assert.equal(new URL(request.url).search, "");

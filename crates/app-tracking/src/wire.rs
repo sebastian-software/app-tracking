@@ -87,8 +87,9 @@ pub(crate) fn valid_etag(value: &str) -> bool {
             .all(|b| b == 0x21 || (0x23..=0x7e).contains(&b))
 }
 
-const CI_FLAGS: [&str; 7] = [
+pub(crate) const CI_FLAGS: [&str; 8] = [
     "CI",
+    "CONTINUOUS_INTEGRATION",
     "GITHUB_ACTIONS",
     "GITLAB_CI",
     "BUILDKITE",
@@ -104,8 +105,26 @@ pub(crate) fn detect_ci(read: impl Fn(&str) -> Option<String>) -> bool {
     })
 }
 
-pub(crate) fn palamedes_ci() -> bool {
+pub(crate) fn env_ci() -> bool {
     detect_ci(|name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()))
+}
+
+pub(crate) fn canonical_product(tool: &str) -> String {
+    tool.split('-')
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => {
+                    let mut segment = String::with_capacity(part.len());
+                    segment.push(first.to_ascii_uppercase());
+                    segment.push_str(chars.as_str());
+                    segment
+                }
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 pub(crate) fn nodejs_major(value: &str) -> Option<u16> {
@@ -117,6 +136,21 @@ pub(crate) fn nodejs_major(value: &str) -> Option<u16> {
     .then_some(n)
 }
 
+pub(crate) fn launcher_nodejs_major(
+    tool_id: &str,
+    read: impl Fn(&str) -> Option<String>,
+) -> Option<u16> {
+    if let Some(value) = read("APP_TRACKING_NPM_NODE_MAJOR") {
+        return nodejs_major(&value);
+    }
+    if tool_id == "palamedes"
+        && let Some(value) = read("PALAMEDES_NPM_NODE_MAJOR")
+    {
+        return nodejs_major(&value);
+    }
+    None
+}
+
 pub(crate) fn fetch(
     resource: &str,
     tool: &Tool,
@@ -126,22 +160,20 @@ pub(crate) fn fetch(
     repository_origin: impl FnOnce() -> crate::project::Origin,
 ) -> Result<(Release, Option<String>), Error> {
     let version = &tool.installed;
-    let palamedes_metrics = service_metrics
-        && tool.id == "palamedes"
+    let extended_metrics = service_metrics
         && version.pre.is_empty()
         && version.build.is_empty()
         && [version.major, version.minor, version.patch]
             .into_iter()
             .all(|n| n <= 9999);
-    let user_agent = if palamedes_metrics {
+    let user_agent = if extended_metrics {
+        let product = canonical_product(&tool.id);
         let os = crate::client::update_platform();
-        let ci = u8::from(palamedes_ci());
-        let nodejs = std::env::var("PALAMEDES_NPM_NODE_MAJOR")
-            .ok()
-            .and_then(|value| nodejs_major(&value))
+        let ci = u8::from(env_ci());
+        let nodejs = launcher_nodejs_major(&tool.id, |name| std::env::var(name).ok())
             .map(|major| format!("; nodejs/{major}"))
             .unwrap_or_default();
-        format!("Palamedes/{version} ({os}; ci={ci}{nodejs})")
+        format!("{product}/{version} ({os}; ci={ci}{nodejs})")
     } else {
         "app-tracking-update-client".into()
     };
@@ -157,8 +189,9 @@ pub(crate) fn fetch(
     if !service_metrics {
         request = request.header("DNT", "1");
     }
-    if palamedes_metrics
+    if extended_metrics
         && let Some(pair) = crate::repository_device::pair(
+            &tool.id,
             repository_origin(),
             crate::repository_device::machine_id,
         )

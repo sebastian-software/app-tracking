@@ -21,14 +21,16 @@ const storage: () => ReportingStorage = () => ({
       period: { from: query.from, until: query.until, covered_from: query.from },
       scope: { tool: query.tool },
       coverage: { unit: "origin_version_requests", retained_from: "2025-01-01", clipped: false },
-      ...(["all", "palamedes"].includes(query.tool) ? { palamedes_repository_devices: "7" } : {}),
-      palamedes_versions: ["all", "palamedes"].includes(query.tool)
-        ? [{ version: "2.1.1", count: "12" }]
+      repository_devices: ["all", "palamedes"].includes(query.tool)
+        ? [{ tool_id: "palamedes", count: "7" }]
         : [],
-      palamedes_platforms: ["all", "palamedes"].includes(query.tool)
+      versions: ["all", "palamedes"].includes(query.tool)
+        ? [{ tool_id: "palamedes", version: "2.1.1", count: "12" }]
+        : [],
+      platforms: ["all", "palamedes"].includes(query.tool)
         ? [{ platform: "linux-ubuntu/24.4", count: "9" }]
         : [],
-      palamedes_context: ["all", "palamedes"].includes(query.tool)
+      context: ["all", "palamedes"].includes(query.tool)
         ? [
             { context: "ci/yes", count: "2" },
             { context: "nodejs/24", count: "4" },
@@ -201,22 +203,23 @@ try {
   await page.getByRole("button", { name: "Apply filters" }).click();
   await page.getByText("42 requests", { exact: true }).waitFor();
   assert.match(await page.locator("#service-rows").innerText(), /palamedes \/ github \/ stable/);
-  await page
-    .getByRole("region", { name: "Running Palamedes version counts" })
-    .getByText("2.1.1")
-    .waitFor();
+  await page.getByRole("region", { name: "Running version counts" }).getByText("2.1.1").waitFor();
   assert.equal(await page.locator("#service-versions").innerText(), "2.1.1\t12");
   await page
-    .getByRole("region", { name: "Palamedes operating system counts" })
+    .getByRole("region", { name: "Operating system counts" })
     .getByText("Linux / ubuntu 24.04")
     .waitFor();
   assert.equal(await page.locator("#service-platforms").innerText(), "Linux / ubuntu 24.04\t9");
   await page
-    .getByRole("region", { name: "Palamedes CI and Node.js request counts" })
+    .getByRole("region", { name: "CI and Node.js request counts" })
     .getByText("Node.js 24")
     .waitFor();
   assert.equal(await page.locator("#service-context").innerText(), "CI detected\t2\nNode.js 24\t4");
-  assert.equal(await page.locator("#service-repository-devices").innerText(), "7");
+  await page
+    .getByRole("region", { name: "Repository–device pair counts" })
+    .getByText("palamedes")
+    .waitFor();
+  assert.equal(await page.locator("#service-repository-devices").innerText(), "palamedes\t7");
   assert.match(
     await page.locator("#service-repository-devices-panel").innerText(),
     /last 30 UTC days/,

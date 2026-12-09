@@ -11,37 +11,41 @@ the broader assessment and accepted uncertainty.
 For a valid catalog version route, count the returned `200`, `304`, or `503`.
 Store only server UTC day, reviewed tool/distribution/channel, response status,
 and aggregate count. Each request increments a shared group directly. Eligible
-Palamedes requests also increment a separate counter keyed by server UTC day
-and the running stable version. Rust and Node send `Palamedes/<version>` when
-service statistics are allowed. The service accepts only that exact
-User-Agent shape and three canonical decimal version components from 0 to 9999. Older clients, other products, prereleases, and custom build metadata
-are excluded from the version breakdown.
+catalog tool requests (`ardo`, `dalo`, `palamedes`, and future catalog tools)
+also increment separate per-tool counters keyed by tool ID, server UTC day, and
+the running stable version. Rust and Node send `<Product>/<version>` (using the
+tool's canonical product token, e.g., `Palamedes/2.1.1`, `Dalo/1.4.2`,
+`Ardo/0.9.0`) when service statistics are allowed. The service accepts only that
+exact User-Agent shape for the requested route's tool and three canonical
+decimal version components from 0 to 9999. Older clients, mismatched products,
+prereleases, and custom build metadata are excluded from the version breakdown.
 
-Eligible Palamedes clients also attach the OS platform and version, for example
-`Palamedes/2.1.1 (macos/15.5)`. The OS breakdown counts a bounded macOS product
-version, Windows release with build number, or a reviewed Linux distribution and
-its release version, with at most three numeric components. For Linux, the
-client reads the distribution and release from `/etc/os-release`. Missing
-versions are grouped as `unknown`. Unknown Linux distributions and other
-platforms use a family label with an unknown version. The server counts OS
-labels by UTC day in a separate aggregate. The database does not store a joint
-Palamedes-version and OS breakdown. The raw User-Agent, IP address,
-request timestamp, and installation or repository identifiers are never
+Eligible clients also attach the OS platform and version, for example
+`Dalo/1.4.2 (macos/15.5)` or `Palamedes/2.1.1 (macos/15.5)`. The OS breakdown
+counts a bounded macOS product version, Windows release with build number, or a
+reviewed Linux distribution and its release version, with at most three numeric
+components. For Linux, the client reads the distribution and release from
+`/etc/os-release`. Missing versions are grouped as `unknown`. Unknown Linux
+distributions and other platforms use a family label with an unknown version.
+The server counts OS labels per tool and UTC day in a separate aggregate. The
+database does not store a joint version and OS breakdown. The raw User-Agent, IP
+address, request timestamp, and installation or repository identifiers are never
 stored in these counters.
 Invalid requests, health, admin, and telemetry requests are excluded.
 
-After the OS label, current clients append `; ci=0` or `; ci=1`. They check
-the same allowlisted environment flags as Palamedes. A false value means that
-no recognized CI flag was set. Older client requests without this field do
-not contribute to the CI breakdown. Node-based update checks and the Palamedes
-npm launcher supply only their Node.js major as `; nodejs/24`. A directly
-launched native binary has no Node.js major. The aggregates do not retain
-environment values or CI provider labels. New Palamedes releases check for
-updates by default in CI, using a short-lived background worker and a separate
-CI cache. A runner can stop the worker during cleanup. Earlier releases require
-`PALAMEDES_UPDATE_CHECK=1` to check in CI.
+After the OS label, current clients append `; ci=0` or `; ci=1`. They check the
+unified allowlisted CI flags (`CI`, `CONTINUOUS_INTEGRATION`, `GITHUB_ACTIONS`,
+`GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `JENKINS_URL`, `TF_BUILD`). A false value
+means that no recognized CI flag was set. Older client requests without this
+field do not contribute to the CI breakdown. Node-based update checks and npm
+launchers (via `APP_TRACKING_NPM_NODE_MAJOR`, with `PALAMEDES_NPM_NODE_MAJOR`
+retained as a fallback for `palamedes`) supply only their Node.js major as
+`; nodejs/24`. A directly launched native binary has no Node.js major. The
+aggregates do not retain environment values or CI provider labels. CLIs can
+check for updates silently in CI using a short-lived detached background worker
+(`cli::UPDATE_WORKER_ARGUMENT`) and a separate CI cache (`UpdateClient::for_ci`).
 
-Each daily group caps at one trillion requests. Each Palamedes breakdown has
+Each daily group caps at one trillion requests. Each per-tool breakdown has
 at most 128 distinct buckets per UTC day. The base route count still includes
 otherwise eligible requests when a limit is reached. Counters are
 retained for 24 calendar months, excluded from reads on expiry, and removed by bounded
@@ -51,41 +55,45 @@ publication.
 
 `DNT: 1` and `Sec-GPC: 1` exclude a request from optional statistics.
 `UpdateClient::with_service_metrics(false)` sends DNT while preserving updates;
-the host maps its analytics disable setting and `DO_NOT_TRACK` to this builder.
-For eligible Palamedes checks the SDK reads only the allowlisted CI flags
-and the bounded Node.js major from the npm launcher or Node process. The
-service statistics control works both locally and in CI. Declining additional local reporting does not disable these aggregate
-functional-request statistics; use the independent service-statistics opt-out.
+the host maps its analytics disable setting, saved personal `disabled` veto, and
+`DO_NOT_TRACK` to this builder (centralized in `ServiceStatisticsPolicy` /
+`serviceStatisticsPolicy`). The service statistics control works both locally
+and in CI, and a saved personal `disabled` veto also suppresses CI service
+statistics. Declining additional local reporting does not disable these
+aggregate functional-request statistics; use `<tool> telemetry disable` or the
+independent service-statistics opt-out.
 
-## Palamedes repository–device pairs
+## Repository–device pairs
 
-Palamedes can attach one combined hash in standard mode, while there is no
-personal reporting decision. It adds the hash to an existing eligible
-version request. The SDK reads the Git origin lazily and uses the same
-[Git URL normalization](project-identity.md) as the opt-in project lookup.
-The input must be an unambiguous supported Git origin. The SDK reads
+Catalog tools can attach one combined hash in standard mode, while there is no
+personal reporting decision. It adds the hash to an existing eligible version
+request. The SDK reads the Git origin lazily and uses the same
+[Git URL normalization](project-identity.md) as the opt-in project lookup. The
+input must be an unambiguous supported Git origin. The SDK reads
 `/etc/machine-id` on Linux, `IOPlatformUUID` on macOS, or the Windows
-`MachineGuid`. When either input is unavailable, the check proceeds without
-the pair. The SDK computes SHA-256 over the UTF-8 bytes of
-`palamedes-repository-device-v1`, a NUL separator, the machine ID as 32
-lowercase hex digits, another NUL, and the canonical repository. The raw
-origin and machine identifier stay local.
+`MachineGuid`. When either input is unavailable, the check proceeds without the
+pair. The SDK computes SHA-256 over the UTF-8 bytes of
+`<tool>-repository-device-v1`, a NUL separator, the machine ID as 32 lowercase
+hex digits, another NUL, and the canonical repository. Scoping the domain prefix
+per tool keeps existing Palamedes counts intact while keeping hashes unlinkable
+across tools. The raw origin and machine identifier stay local.
 
-The service stores the pseudonymous hash with its UTC reporting day in a
-separate table. The dashboard calculates the number of distinct pairs in
-the selected period within the most recent 30 UTC days. Expired days are
-excluded from reads and removed through bounded maintenance. The table
-accepts at most 4,096 pairs per day. Client-side update caching, missing
-metadata, ephemeral CI machines, shared machines or cloned IDs, and the cap
-limit coverage. Counts represent observed pairs. The dashboard returns only
-a count, and the hash does not enter the opt-in or public reporting streams.
+The service stores the pseudonymous hash with its tool ID and UTC reporting day
+in `app_tracking.tool_repository_devices_v1`. The dashboard calculates the
+number of distinct pairs per tool in the selected period within the most recent
+30 UTC days. Expired days are excluded from reads and removed through bounded
+maintenance. The table accepts at most 4,096 pairs per tool per day. Client-side
+update caching, missing metadata, ephemeral CI machines, shared machines or
+cloned IDs, and the cap limit coverage. Counts represent observed pairs. The
+dashboard returns only counts, and the hash does not enter the opt-in or public
+reporting streams.
 
-`pmds telemetry disable` and the service-statistics veto prevent collection.
-A personal decline, withdrawal, or opt-in omits the pair. Opt-in usage
-reports use their separate repository hash and reporting profile. Network
-and processor disclosures apply to the version request that carries the
-pair. Review the additional end-device access and the basis for processing
-before distributing a client that sends the pair.
+`<tool> telemetry disable` and the service-statistics veto prevent collection.
+A personal decline, withdrawal, or opt-in omits the pair. Opt-in usage reports
+use their separate repository hash and reporting profile. Network and processor
+disclosures apply to the version request that carries the pair. Review the
+additional end-device access and the basis for processing before distributing a
+client that sends the pair.
 
 ## Assessment and limits
 
@@ -150,14 +158,16 @@ per isolate. No request values or database error text appear in that message.
 
 ## Deployment and private reads
 
-Migration `0013-service-statistics.sql` adds the route counters and
-`0015-palamedes-version-statistics.sql` and
-`0016-palamedes-platform-statistics.sql`, `0017-palamedes-context-statistics.sql`,
-and `0018-palamedes-repository-device-statistics.sql` add the Palamedes statistics. Runtime gets constrained writes via
-`count_version_request_v1`, `count_palamedes_version_request_v1`,
-`count_palamedes_platform_request_v1`, `count_palamedes_context_request_v1`,
-and `count_palamedes_repository_device_request_v1`. Reporting gets only the aggregate read
-`admin_service_requests_v1`.
+Migration `0013-service-statistics.sql` adds the route counters, migrations
+`0015`–`0018` add the initial Palamedes tables, and migration
+`0019-tool-service-statistics.sql` generalizes extended breakdowns and 30-day
+repository–device pairs to all catalog tools (`tool_version_requests_v1`,
+`tool_platform_requests_v1`, `tool_context_requests_v1`, and
+`tool_repository_devices_v1`) while migrating historical Palamedes rows and
+preserving legacy `count_palamedes_*` functions during rollout/rollback. Runtime
+gets constrained writes via `count_version_request_v1` and
+`count_tool_service_request_v1` (plus legacy `count_palamedes_*` wrappers).
+Reporting gets only the aggregate read `admin_service_requests_v1`.
 Neither gets table access or the other role's capability. The migration also
 prevents opt-out event definitions from selecting device/project collectors.
 
@@ -183,14 +193,12 @@ current switch to support collection. Editing these files performs no deployment
 `GET /v1/admin/service-requests?from=2026-10-01&until=2026-10-29&tool=all`
 uses existing WorkOS session and same-origin checks. `from` is inclusive,
 `until` exclusive, with at most 90 days per query; query 24-month history in
-bounded windows. Tools are `all`, `ardo`, `dalo`, or `palamedes`. Other
-parameters, including client/CI/project filters, are rejected. Results contain
-`schema_version`, `period`, `scope`, `coverage`, and aggregate `rows` with
-decimal-string counts. For `all` and `palamedes`, `palamedes_versions` and
-`palamedes_platforms` show separate totals per running version and operating
-system across the selected period. `palamedes_context` contains separately
-counted `ci/yes`, `ci/no`, and `nodejs/<major>` labels.
-`palamedes_repository_devices` is the decimal-string count of distinct pairs
-within the requested period and the last 30 UTC days. Expired windows
-return `outside_retention`. The
-authenticated dashboard's **Version requests** report uses this API.
+bounded windows. Tools are `all` or any tool registered in `src/catalog.ts`
+(`ardo`, `dalo`, `palamedes`). Other parameters, including client/CI/project
+filters, are rejected. Results contain `schema_version`, `period`, `scope`,
+`coverage`, and aggregate `rows` with decimal-string counts, plus generalized
+`versions` (`{ tool_id, version, count }`), `platforms` (`{ platform, count }`),
+`context` (`{ context, count }`), and `repository_devices` (`{ tool_id, count }`,
+distinct pairs per tool within the requested period and the last 30 UTC days).
+Expired windows return `outside_retention`. The authenticated dashboard's
+**Version requests** report uses this API.

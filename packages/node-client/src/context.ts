@@ -1,12 +1,20 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { open } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open } from "node:fs/promises";
 import * as os from "node:os";
+import { dirname, join } from "node:path";
 import type { ProjectContext } from "./types.ts";
 
-/** Read one raw local Git origin inside the consent-gated project callback. */
-export function gitOrigin(directory: string): Promise<ProjectContext["origin"]> {
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+const MAX_PACKAGE_BYTES = 1_048_576;
+const GIT_ORIGIN_BUDGET_MS = 200;
+
+function scrubbedGitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
   for (const key of [
     "GIT_DIR",
     "GIT_COMMON_DIR",
@@ -14,43 +22,197 @@ export function gitOrigin(directory: string): Promise<ProjectContext["origin"]> 
     "GIT_CONFIG",
     "GIT_CONFIG_COUNT",
     "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
   ] as const)
-    delete (env as NodeJS.ProcessEnv)[key];
+    delete env[key];
+  return env;
+}
+
+function runGitConfig(
+  directory: string,
+  args: string[],
+  deadlineMs: number,
+): Promise<
+  { ok: boolean; code: number | string | null; stdout: Buffer; stderr: Buffer } | undefined
+> {
+  const remaining = deadlineMs - Date.now();
+  if (remaining <= 0) return Promise.resolve(undefined);
   return new Promise((resolve) => {
     execFile(
       "git",
-      ["config", "--local", "--includes", "--null", "--get-all", "remote.origin.url"],
+      args,
       {
         cwd: directory,
-        env,
-        timeout: 200,
+        env: scrubbedGitEnv(),
+        timeout: remaining,
         maxBuffer: 8193,
         killSignal: "SIGKILL",
         encoding: "buffer",
+        windowsHide: true,
       },
       (error, stdout, stderr) => {
         if (error) {
-          resolve(
-            error.code === 1 && stdout.length === 0 && stderr.length === 0 ? null : undefined,
-          );
+          resolve({
+            ok: false,
+            code: (error as NodeJS.ErrnoException & { code?: number | string }).code ?? null,
+            stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.alloc(0),
+            stderr: Buffer.isBuffer(stderr) ? stderr : Buffer.alloc(0),
+          });
           return;
         }
-        if (stdout.length <= 1 || stdout.indexOf(0) !== stdout.length - 1) {
-          resolve(undefined);
-          return;
-        }
-        try {
-          resolve(
-            new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-              stdout.subarray(0, -1),
-            ),
-          );
-        } catch {
-          resolve(undefined);
-        }
+        resolve({ ok: true, code: 0, stdout, stderr });
       },
     );
   });
+}
+
+async function readOriginScope(
+  directory: string,
+  scopeFlag: "--local" | "--worktree",
+  deadlineMs: number,
+): Promise<ProjectContext["origin"]> {
+  const result = await runGitConfig(
+    directory,
+    ["config", scopeFlag, "--no-includes", "--null", "--get-all", "remote.origin.url"],
+    deadlineMs,
+  );
+  if (!result) return undefined;
+  if (!result.ok) {
+    return result.code === 1 && result.stdout.length === 0 && result.stderr.length === 0
+      ? null
+      : undefined;
+  }
+  if (result.stdout.length <= 1 || result.stdout.indexOf(0) !== result.stdout.length - 1) {
+    return undefined;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+      result.stdout.subarray(0, -1),
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+async function worktreeConfigEnabled(
+  directory: string,
+  deadlineMs: number,
+): Promise<boolean | undefined> {
+  const result = await runGitConfig(
+    directory,
+    ["config", "--local", "--no-includes", "--bool", "--get", "extensions.worktreeConfig"],
+    deadlineMs,
+  );
+  if (!result) return undefined;
+  if (!result.ok) {
+    return result.code === 1 && result.stdout.length === 0 && result.stderr.length === 0
+      ? false
+      : undefined;
+  }
+  const value = result.stdout.toString("utf8").trim();
+  if (value === "true") return true;
+  if (value === "false") return false;
+  return undefined;
+}
+
+/** Read one raw local Git origin inside the consent-gated project callback.
+ *  Respects `extensions.worktreeConfig` without applying config includes or URL rewrites. */
+export async function gitOrigin(directory: string): Promise<ProjectContext["origin"]> {
+  const deadlineMs = Date.now() + GIT_ORIGIN_BUDGET_MS;
+  const worktreeEnabled = await worktreeConfigEnabled(directory, deadlineMs);
+  if (worktreeEnabled === undefined) return undefined;
+  const local = await readOriginScope(directory, "--local", deadlineMs);
+  if (local === undefined) return undefined;
+  if (!worktreeEnabled) return local;
+  const worktree = await readOriginScope(directory, "--worktree", deadlineMs);
+  if (worktree === undefined) return undefined;
+  if (local === null && worktree === null) return null;
+  if (local === null) return worktree;
+  if (worktree === null) return local;
+  return local === worktree ? worktree : undefined;
+}
+
+async function findGitRoot(directory: string): Promise<string | null | undefined> {
+  let current = directory;
+  for (;;) {
+    try {
+      await lstat(join(current, ".git"));
+      return current;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+    }
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
+async function readBoundedPackageJson(path: string): Promise<string | undefined> {
+  let file;
+  try {
+    const meta = await lstat(path);
+    if (meta.isSymbolicLink() || !meta.isFile() || meta.size > MAX_PACKAGE_BYTES) return undefined;
+    const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+    file = await open(path, flags);
+    const actual = await file.stat();
+    if (!actual.isFile() || actual.size > MAX_PACKAGE_BYTES) return undefined;
+    const buffer = Buffer.alloc(MAX_PACKAGE_BYTES + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const part = await file.read(buffer, offset, buffer.length - offset, offset);
+      if (!part.bytesRead) break;
+      offset += part.bytesRead;
+    }
+    if (offset > MAX_PACKAGE_BYTES) return undefined;
+    return new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, offset));
+  } catch {
+    return undefined;
+  } finally {
+    await file?.close();
+  }
+}
+
+async function findPackageJson(
+  directory: string,
+  stopAt: string | null,
+): Promise<string | undefined> {
+  let current = directory;
+  for (;;) {
+    const candidate = join(current, "package.json");
+    try {
+      const meta = await lstat(candidate);
+      return !meta.isSymbolicLink() && meta.isFile()
+        ? await readBoundedPackageJson(candidate)
+        : undefined;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+    }
+    if (stopAt !== null && current === stopAt) return undefined;
+    const parent = dirname(current);
+    if (parent === current) return undefined;
+    current = parent;
+  }
+}
+
+/** Walk ancestors for `.git` and read one worktree-safe raw origin.
+ *  Returns `null` when no `.git` ancestor exists or origin is absent,
+ *  and `undefined` on lookup failure or ambiguity. */
+export async function discoverGitOrigin(directory: string): Promise<ProjectContext["origin"]> {
+  const root = await findGitRoot(directory);
+  if (root === undefined) return undefined;
+  if (root === null) return null;
+  return gitOrigin(root);
+}
+
+/** Discover Git origin and bounded, non-symlink `package.json` fallback for `directory`. */
+export async function discoverRepositoryContext(directory: string): Promise<ProjectContext> {
+  const root = await findGitRoot(directory);
+  if (root === undefined) return { origin: undefined };
+  const origin = root === null ? null : await gitOrigin(root);
+  if (origin !== null) return { origin };
+  const packageJson = await findPackageJson(directory, root);
+  return { origin: null, ...(packageJson === undefined ? {} : { packageJson }) };
 }
 
 export const hash = (value: string | Uint8Array) =>

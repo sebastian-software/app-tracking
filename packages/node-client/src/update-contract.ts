@@ -247,15 +247,16 @@ export function notice(
   };
 }
 
-const CI_FLAGS = [
+export const CI_FLAGS = [
   "CI",
+  "CONTINUOUS_INTEGRATION",
   "GITHUB_ACTIONS",
   "GITLAB_CI",
   "BUILDKITE",
   "CIRCLECI",
   "JENKINS_URL",
   "TF_BUILD",
-];
+] as const;
 
 export function detectUpdateCI(env: Readonly<Record<string, string | undefined>>): boolean {
   return CI_FLAGS.some((name) => {

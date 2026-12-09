@@ -22,9 +22,18 @@ let hostedReportingClient, hostedCiReportingClient, HOSTED_REPORTING_ORIGIN;
 for (const name of [
   "CI",
   "CONTINUOUS_INTEGRATION",
+  "GITHUB_ACTIONS",
+  "GITLAB_CI",
+  "BUILDKITE",
+  "CIRCLECI",
+  "JENKINS_URL",
+  "TF_BUILD",
   "DO_NOT_TRACK",
   "APP_TRACKING_TELEMETRY",
+  "APP_TRACKING_SERVICE_STATISTICS",
   "APP_TRACKING_CI",
+  "APP_TRACKING_CI_STATE_DIR",
+  "APP_TRACKING_STATE_DIR",
 ])
   delete process.env[name];
 
@@ -73,7 +82,7 @@ const installedFixture = (async () => {
   const typeConsumer = join(fixture, "consumer.mts");
   await fs.writeFile(
     typeConsumer,
-    `import { Client, TrackingError, UpdateClient, CliClient, gitOrigin, policyFromEnvironment, HOSTED_REPORTING_NOTICE, downloadSigned, type SignedResource, type Update, type CliStatus, type Status, type VerifiedDownload, hostedReportingClient, hostedCiReportingClient, type OnceRecorded } from '@sebastian-software/app-tracking';\nconst c = new Client({origin:'https://example.com',stateRoot:'/synthetic/private',tool:'ferriki',version:'1.2.3'});\nconst hosted = hostedReportingClient({tool:'ferriki',version:'1.2.3',offline:true});\nconst ci: Promise<Client> = hostedCiReportingClient({tool:'ferriki',version:'1.2.3',stateRoot:'/synthetic/job'});\nconst record: Promise<OnceRecorded> = hosted.recordOnce('resource.download', {kind:'grammar'});\nconst s: Promise<Status> = c.status();\nconst d: Promise<VerifiedDownload> = c.download({id:'grammar',url:'https://example.com/grammar',bytes:0,sha256:'0'.repeat(64)});\nconst signed: SignedResource = {id:'theme',issuerUrl:'https://example.com/v1/downloads',cdnOrigin:'https://cdn.example.com',path:'/asset',sha256:'0'.repeat(64)};\nconst signedArtifact: Promise<VerifiedDownload> = downloadSigned(signed, '7'.repeat(64));\nconst code: string = new TrackingError('Busy').code;\nconst updates = new UpdateClient({origin:'https://example.com',cacheRoot:'/synthetic/cache',tool:'ardo',version:'1.0.0',distribution:'github'});\nconst update: Promise<Update | undefined> = updates.check('enabled');\nconst cli = new CliClient({origin:'https://example.com',stateRoot:'/synthetic/private',tool:'ardo',version:'1.0.0',invocation:{metric:'cli.invocation',categories:{build:{command:'build'}}}});\nconst status: Promise<CliStatus> = cli.status();\nconst raw: Promise<string | null | undefined> = gitOrigin('.');\nconst policy = policyFromEnvironment({offline: true});\nconst notice: string = HOSTED_REPORTING_NOTICE;\nconst choice: Promise<'granted' | 'declined' | 'unavailable'> = cli.requestReportingOptInInSettings(notice);\n`,
+    `import { Client, TrackingError, UpdateClient, CliClient, gitOrigin, discoverGitOrigin, discoverRepositoryContext, policyFromEnvironment, isCiEnvironment, defaultReportingStateRoot, defaultSharedProfileRoot, defaultCacheRoot, serviceStatisticsPolicy, runTelemetryCommand, offerHostedOptInReminder, HOSTED_REPORTING_NOTICE, HOSTED_REPORTING_REMINDER_TEMPLATE, hostedReportingReminderMessage, downloadSigned, type SignedResource, type Update, type CliStatus, type Status, type VerifiedDownload, hostedReportingClient, hostedCiReportingClient, type OnceRecorded, type HostedCliConfig, type TelemetryCommandResult, type ServiceStatisticsEvaluation } from '@sebastian-software/app-tracking';\nconst c = new Client({origin:'https://example.com',stateRoot:'/synthetic/private',tool:'ferriki',version:'1.2.3'});\nconst hosted = hostedReportingClient({tool:'ferriki',version:'1.2.3',offline:true});\nconst ci: Promise<Client> = hostedCiReportingClient({tool:'ferriki',version:'1.2.3',stateRoot:'/synthetic/job'});\nconst record: Promise<OnceRecorded> = hosted.recordOnce('resource.download', {kind:'grammar'});\nconst s: Promise<Status> = c.status();\nconst d: Promise<VerifiedDownload> = c.download({id:'grammar',url:'https://example.com/grammar',bytes:0,sha256:'0'.repeat(64)});\nconst signed: SignedResource = {id:'theme',issuerUrl:'https://example.com/v1/downloads',cdnOrigin:'https://cdn.example.com',path:'/asset',sha256:'0'.repeat(64)};\nconst signedArtifact: Promise<VerifiedDownload> = downloadSigned(signed, '7'.repeat(64));\nconst code: string = new TrackingError('Busy').code;\nconst updates = new UpdateClient({origin:'https://example.com',cacheRoot:'/synthetic/cache',tool:'ardo',version:'1.0.0',distribution:'github'});\nconst update: Promise<Update | undefined> = updates.check('enabled');\nconst cli = new CliClient({origin:'https://example.com',stateRoot:'/synthetic/private',tool:'ardo',version:'1.0.0',invocation:{metric:'cli.invocation',categories:{build:{command:'build'}}}});\nconst status: Promise<CliStatus> = cli.status();\nconst raw: Promise<string | null | undefined> = gitOrigin('.');\nconst discovered: Promise<string | null | undefined> = discoverGitOrigin('.');\nconst ctx = discoverRepositoryContext('.');\nconst isCi: boolean = isCiEnvironment();\nconst stateRoot: string | undefined = defaultReportingStateRoot('dalo');\nconst profileRoot: string | undefined = defaultSharedProfileRoot();\nconst cacheRoot: string | undefined = defaultCacheRoot('dalo');\nconst statsPolicy: ServiceStatisticsEvaluation = serviceStatisticsPolicy();\nconst policy = policyFromEnvironment({offline: true});\nconst notice: string = HOSTED_REPORTING_NOTICE;\nconst tpl: string = HOSTED_REPORTING_REMINDER_TEMPLATE;\nconst msg: string = hostedReportingReminderMessage('Help', 'dalo telemetry');\nconst cfg: HostedCliConfig = {tool:'dalo',version:'1.4.2',commandName:'dalo telemetry',purpose:'Help',offline:true,interactive:false};\nconst cmdRes: Promise<TelemetryCommandResult> = runTelemetryCommand(cfg, ['status', '--json']);\nconst remRes: Promise<'granted' | 'declined' | 'unavailable'> = offerHostedOptInReminder(cfg);\nconst choice: Promise<'granted' | 'declined' | 'unavailable'> = cli.requestReportingOptInInSettings(notice);\nvoid [ctx, discovered, isCi, stateRoot, profileRoot, cacheRoot, statsPolicy, policy, tpl, msg, cmdRes, remRes, choice, record, s, d, signedArtifact, code, update, status, raw, ci];\n`,
   );
   const root = resolve(__dirname, "../../..");
   execFileSync(
@@ -2222,7 +2231,9 @@ test("installed update client applies local precedence and hourly successful-che
     });
     try {
       const root = await fs.mkdtemp(join(fixture, "semver-"));
-      const updates = new UpdateClient(updateOptions(s.origin, root, { version: c.installed }));
+      const updates = new UpdateClient(
+        updateOptions(s.origin, root, { version: c.installed, serviceMetrics: false }),
+      );
       assert.equal(!!(await updates.check("enabled")), c.greater);
       assert.equal(await updates.check("enabled"), undefined);
       assert.equal(calls, 1);
@@ -2238,20 +2249,21 @@ test("installed update client applies local precedence and hourly successful-che
   }
 });
 
-test("installed Palamedes client sends its version only for eligible service statistics", async () => {
+test("installed catalog clients send their version only for eligible service statistics", async () => {
   const { detectUpdateCI } = await import(
     pathToFileURL(resolve(__dirname, "../../../dist/node-client-test/update-contract.mjs")).href
   );
   for (const c of updateContract.update_ci) assert.equal(detectUpdateCI(c.env), c.expected);
   for (const {
+    tool,
     installed: version,
     service_metrics: serviceMetrics,
     user_agent: expected,
-  } of updateContract.palamedes_user_agents) {
+  } of updateContract.tool_user_agents) {
     const s = await server((req, res) => {
-      assert.equal(req.url, "/v1/versions/palamedes/github/stable");
+      assert.equal(req.url, `/v1/versions/${tool}/github/stable`);
       const agent = req.headers["user-agent"];
-      if (expected.startsWith("Palamedes/")) {
+      if (expected !== "app-tracking-update-client") {
         assert.equal(agent.slice(0, agent.indexOf(" (")), expected);
         const platform =
           { darwin: "macos", win32: "windows", linux: "linux" }[process.platform] ?? "other";
@@ -2271,17 +2283,16 @@ test("installed Palamedes client sends its version only for eligible service sta
       res.end(
         JSON.stringify({
           ...freshRelease(),
-          tool_id: "palamedes",
+          tool_id: tool,
           latest_version: "3.0.0",
-          release_url:
-            "https://github.com/sebastian-software/palamedes/releases/tag/palamedes-v3.0.0",
+          release_url: `https://github.com/sebastian-software/${tool}/releases/tag/${tool}-v3.0.0`,
         }),
       );
     });
     try {
-      const root = await fs.mkdtemp(join(fixture, "palamedes-version-"));
+      const root = await fs.mkdtemp(join(fixture, `${tool}-version-`));
       const updates = new UpdateClient(
-        updateOptions(s.origin, root, { tool: "palamedes", version, serviceMetrics }),
+        updateOptions(s.origin, root, { tool, version, serviceMetrics }),
       );
       let reads = 0;
       const options = {
@@ -2294,7 +2305,7 @@ test("installed Palamedes client sends its version only for eligible service sta
       await updates.check("offline", options);
       assert.equal(reads, 0);
       await updates.check("enabled", options);
-      const expectedReads = Number(expected.startsWith("Palamedes/"));
+      const expectedReads = Number(expected !== "app-tracking-update-client");
       assert.equal(reads, expectedReads);
       await updates.check("enabled", options);
       assert.equal(reads, expectedReads);
@@ -3006,4 +3017,224 @@ test("session counts stay eligible after suppression and only consume one succes
   const { open } = await session.preview();
   assert.equal(open.length, 2);
   assert.equal(open.find(({ dimensions }) => dimensions.source === "explicit").count, 2);
+});
+
+test("Node discoverGitOrigin and discoverRepositoryContext handle worktreeConfig and safe package.json fallback", async () => {
+  const { discoverGitOrigin, discoverRepositoryContext } = require(installed);
+  const base = await fs.mkdtemp(join(fixture, "discover-repo-"));
+  const plain = join(base, "plain");
+  const plainNested = join(plain, "nested");
+  await fs.mkdir(plainNested, { recursive: true });
+  assert.equal(await discoverGitOrigin(plainNested), null);
+  await fs.writeFile(
+    join(plain, "package.json"),
+    JSON.stringify({ name: "example", repository: "github:example-org/fallback-repo" }),
+  );
+  const fallback = await discoverRepositoryContext(plainNested);
+  assert.equal(fallback.origin, null);
+  assert.ok(fallback.packageJson && fallback.packageJson.includes("fallback-repo"));
+
+  if (process.platform !== "win32") {
+    const symDir = join(base, "sym-pkg");
+    await fs.mkdir(symDir);
+    await fs.symlink(join(plain, "package.json"), join(symDir, "package.json"));
+    const symCtx = await discoverRepositoryContext(symDir);
+    assert.equal(symCtx.origin, null);
+    assert.equal(symCtx.packageJson, undefined);
+  }
+
+  const repo = join(base, "primary");
+  await fs.mkdir(repo);
+  const git = (cwd, ...args) =>
+    execFileSync("git", args, {
+      cwd,
+      stdio: "pipe",
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" },
+    });
+  git(repo, "init", "-b", "main");
+  git(
+    repo,
+    "-c",
+    "user.name=Synthetic",
+    "-c",
+    "user.email=synthetic@example.invalid",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "init",
+  );
+  git(repo, "config", "--local", "extensions.worktreeConfig", "true");
+  const wt = join(base, "linked");
+  git(repo, "worktree", "add", "-b", "feat", wt);
+  const wtNested = join(wt, "sub");
+  await fs.mkdir(wtNested);
+  assert.equal(await discoverGitOrigin(wtNested), null);
+  git(
+    wt,
+    "config",
+    "--worktree",
+    "remote.origin.url",
+    "https://github.com/example-org/wt-only.git",
+  );
+  assert.equal(await discoverGitOrigin(wtNested), "https://github.com/example-org/wt-only.git");
+  git(repo, "config", "--local", "remote.origin.url", "https://github.com/example-org/wt-only.git");
+  assert.equal(await discoverGitOrigin(wtNested), "https://github.com/example-org/wt-only.git");
+  git(
+    wt,
+    "config",
+    "--worktree",
+    "remote.origin.url",
+    "https://github.com/example-org/conflict.git",
+  );
+  await fs.writeFile(
+    join(wt, "package.json"),
+    JSON.stringify({ repository: "github:example-org/must-not-use" }),
+  );
+  const ambiguous = await discoverRepositoryContext(wtNested);
+  assert.equal(ambiguous.origin, undefined);
+  assert.equal(ambiguous.packageJson, undefined);
+});
+
+test("Node OS-idiomatic paths, unified CI detection, service statistics policy, and runTelemetryCommand match Rust", async () => {
+  const {
+    defaultReportingStateRoot,
+    defaultSharedProfileRoot,
+    defaultCacheRoot,
+    isCiEnvironment,
+    serviceStatisticsPolicy,
+    runTelemetryCommand,
+    hostedReportingReminderMessage,
+  } = require(installed);
+
+  assert.equal(
+    defaultReportingStateRoot("dalo", { HOME: "/Users/alice" }, "darwin"),
+    join("/Users/alice", "Library", "Application Support", "dalo", "app-tracking"),
+  );
+  assert.equal(
+    defaultSharedProfileRoot({ HOME: "/Users/alice" }, "darwin"),
+    join("/Users/alice", "Library", "Application Support", "sebastian-software", "app-tracking"),
+  );
+  assert.equal(
+    defaultCacheRoot("dalo", { HOME: "/Users/alice" }, "darwin"),
+    join("/Users/alice", "Library", "Caches", "dalo"),
+  );
+  assert.equal(
+    defaultReportingStateRoot(
+      "dalo",
+      { HOME: "/Users/alice", XDG_STATE_HOME: "/xdg/state" },
+      "darwin",
+    ),
+    join("/xdg/state", "dalo", "app-tracking"),
+  );
+  assert.equal(
+    defaultReportingStateRoot(
+      "dalo",
+      { HOME: "/Users/alice", APP_TRACKING_STATE_DIR: "/custom/dalo" },
+      "darwin",
+    ),
+    "/custom/dalo",
+  );
+  assert.equal(
+    defaultReportingStateRoot("dalo", { HOME: "/home/alice" }, "linux"),
+    join("/home/alice", ".local", "state", "dalo", "app-tracking"),
+  );
+  assert.equal(
+    defaultCacheRoot("dalo", { HOME: "/home/alice" }, "linux"),
+    join("/home/alice", ".cache", "dalo"),
+  );
+
+  assert.equal(isCiEnvironment({}), false);
+  assert.equal(isCiEnvironment({ CONTINUOUS_INTEGRATION: "true" }), true);
+  assert.equal(isCiEnvironment({ GITHUB_ACTIONS: "true" }), true);
+  assert.equal(isCiEnvironment({ CI: "0", BUILDKITE: "false" }), false);
+
+  const personalDisabled = {
+    decision: "undecided",
+    disabled: true,
+    collectOptIn: false,
+    deletionPending: false,
+  };
+  const activeUndecided = {
+    decision: "undecided",
+    disabled: false,
+    collectOptIn: false,
+    deletionPending: false,
+  };
+  assert.deepEqual(
+    serviceStatisticsPolicy({
+      env: {},
+      personalStatus: personalDisabled,
+      activeStatus: activeUndecided,
+    }),
+    { serviceStatisticsAllowed: false, repositoryDeviceStatisticsAllowed: false },
+  );
+  assert.deepEqual(serviceStatisticsPolicy({ env: {}, personalStatus: activeUndecided }), {
+    serviceStatisticsAllowed: true,
+    repositoryDeviceStatisticsAllowed: true,
+  });
+  assert.deepEqual(
+    serviceStatisticsPolicy({
+      env: {},
+      personalStatus: {
+        decision: "declined",
+        disabled: false,
+        collectOptIn: false,
+        deletionPending: false,
+      },
+    }),
+    { serviceStatisticsAllowed: true, repositoryDeviceStatisticsAllowed: false },
+  );
+
+  const root = await fs.mkdtemp(join(fixture, "telemetry-cmd-"));
+  const cfg = {
+    tool: "dalo",
+    version: "1.4.2",
+    commandName: "dalo telemetry",
+    purpose: "Help prioritize Dalo commands and platform support.",
+    origin: "http://127.0.0.1:1",
+    stateRoot: join(root, "state"),
+    sharedProfileRoot: join(root, "profile"),
+    offline: true,
+    interactive: false,
+  };
+
+  const initial = await runTelemetryCommand(cfg, ["status", "--json"]);
+  assert.equal(initial.json.tool, "dalo");
+  assert.equal(initial.json.usage.decision, "undecided");
+  await assert.rejects(fs.stat(cfg.stateRoot), { code: "ENOENT" });
+
+  const dry = await runTelemetryCommand(cfg, ["enable", "--accept", "--dry-run", "--json"]);
+  assert.equal(dry.json.dryRun, true);
+  await assert.rejects(fs.stat(cfg.stateRoot), { code: "ENOENT" });
+
+  await assert.rejects(runTelemetryCommand(cfg, ["enable"]), /dalo telemetry enable --accept/);
+
+  const enabled = await runTelemetryCommand(cfg, ["enable", "--accept", "--json"]);
+  assert.equal(enabled.json.usage.decision, "granted");
+  assert.equal(enabled.json.repositoryDeviceStatisticsAllowed, false);
+
+  const hist = await runTelemetryCommand(cfg, ["history", "enable", "--accept", "--json"]);
+  assert.equal(hist.json.decision, "granted");
+  const pub = await runTelemetryCommand(cfg, ["publication", "enable", "--accept", "--json"]);
+  assert.equal(pub.json.decision, "granted");
+  const prof = await runTelemetryCommand(cfg, ["profile", "enable", "--accept", "--json"]);
+  assert.equal(prof.json.decision, "granted");
+
+  await assert.rejects(runTelemetryCommand(cfg, ["profile", "reset"]), /--all-tools/);
+  const reset = await runTelemetryCommand(cfg, ["profile", "reset", "--all-tools", "--json"]);
+  assert.equal(reset.json.profileResetPending, true);
+
+  const disabled = await runTelemetryCommand(cfg, ["disable", "--json"]);
+  assert.equal(disabled.json.usage.disabled, true);
+  assert.equal(disabled.json.serviceStatisticsAllowed, false);
+  assert.equal(disabled.json.repositoryDeviceStatisticsAllowed, false);
+
+  const del = await runTelemetryCommand(cfg, ["delete", "--json"]);
+  assert.equal(del.json.deletionPending, true);
+
+  const reminder = hostedReportingReminderMessage(cfg.purpose, cfg.commandName);
+  assert.ok(reminder.includes("dalo telemetry status"));
+  assert.ok(reminder.includes("https://sebastian-software.com/privacy"));
 });

@@ -8,13 +8,17 @@ export { UpdateClient, UpdateError, UPDATE_NETWORK_BUDGET_MS } from "./update.ts
 export type { Update, UpdateClientOptions, UpdateMode, UpdateErrorCode } from "./update.ts";
 export {
   CliClient,
+  defaultCacheRoot,
   defaultReportingStateRoot,
+  defaultSharedProfileRoot,
   hostedCiReportingClient,
   hostedReportingClient,
+  serviceStatisticsPolicy,
   validateCiStateRoot,
 } from "./cli.ts";
-export { gitOrigin } from "./context.ts";
-export { resolvePolicy as policyFromEnvironment } from "./policy.ts";
+export { discoverGitOrigin, discoverRepositoryContext, gitOrigin } from "./context.ts";
+export { isCiEnvironment, resolvePolicy as policyFromEnvironment } from "./policy.ts";
+export { offerHostedOptInReminder, runTelemetryCommand } from "./telemetry-command.ts";
 export type {
   CliClientOptions,
   CliStatus,
@@ -22,6 +26,14 @@ export type {
   CliCompletion,
   AdvisoryResult,
   InvocationRecorded,
+  ServiceStatisticsPolicyOptions,
+  ServiceStatisticsEvaluation,
 } from "./cli.ts";
+export type {
+  HostedCliConfig,
+  TelemetryCommandOptions,
+  TelemetryCommandResult,
+  TelemetryStatusSnapshot,
+} from "./telemetry-command.ts";
 
 export { PROFILE_CONSENT_REVISION, PROFILE_NOTICE } from "./permissions.ts";

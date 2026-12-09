@@ -146,3 +146,482 @@ fn worker_factory_is_only_called_for_the_reserved_entry() {
         Some(Err(Error::Configuration)),
     ));
 }
+
+#[test]
+fn internal_workers_dispatch_reporting_and_update_without_touching_normal_commands() {
+    assert!(
+        handle_internal_workers(
+            [OsString::from("status")],
+            || panic!("unexpected reporting"),
+            || panic!("unexpected update"),
+        )
+        .is_none()
+    );
+    let mut update_ran = false;
+    assert_eq!(
+        handle_internal_workers(
+            [OsString::from(UPDATE_WORKER_ARGUMENT)],
+            || panic!("unexpected reporting"),
+            || {
+                update_ran = true;
+                Ok(())
+            },
+        )
+        .unwrap()
+        .unwrap(),
+        WorkerDispatch::Update
+    );
+    assert!(update_ran);
+    assert!(matches!(
+        handle_internal_workers(
+            [
+                OsString::from(UPDATE_WORKER_ARGUMENT),
+                OsString::from("extra")
+            ],
+            || panic!("unexpected reporting"),
+            || panic!("extra arg should fail"),
+        ),
+        Some(Err(Error::Background))
+    ));
+}
+
+#[test]
+fn os_idiomatic_default_paths_honor_platform_and_explicit_overrides() {
+    #[cfg(unix)]
+    {
+        let mac_env = |key: &str| match key {
+            "HOME" => Some(OsString::from("/Users/alice")),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_state_root("dalo", PathPlatform::MacOs, mac_env),
+            Some(PathBuf::from(
+                "/Users/alice/Library/Application Support/dalo/app-tracking"
+            ))
+        );
+        assert_eq!(
+            resolve_shared_profile_root(PathPlatform::MacOs, mac_env),
+            Some(PathBuf::from(
+                "/Users/alice/Library/Application Support/sebastian-software/app-tracking"
+            ))
+        );
+        assert_eq!(
+            resolve_cache_root("dalo", PathPlatform::MacOs, mac_env),
+            Some(PathBuf::from("/Users/alice/Library/Caches/dalo"))
+        );
+
+        let xdg_mac_env = |key: &str| match key {
+            "HOME" => Some(OsString::from("/Users/alice")),
+            "XDG_STATE_HOME" => Some(OsString::from("/Users/alice/.xdg/state")),
+            "XDG_CACHE_HOME" => Some(OsString::from("/Users/alice/.xdg/cache")),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_state_root("dalo", PathPlatform::MacOs, xdg_mac_env),
+            Some(PathBuf::from("/Users/alice/.xdg/state/dalo/app-tracking"))
+        );
+        assert_eq!(
+            resolve_shared_profile_root(PathPlatform::MacOs, xdg_mac_env),
+            Some(PathBuf::from(
+                "/Users/alice/.xdg/state/sebastian-software/app-tracking"
+            ))
+        );
+        assert_eq!(
+            resolve_cache_root("dalo", PathPlatform::MacOs, xdg_mac_env),
+            Some(PathBuf::from("/Users/alice/.xdg/cache/dalo"))
+        );
+
+        let explicit_state = |key: &str| match key {
+            "APP_TRACKING_STATE_DIR" => Some(OsString::from("/custom/state/dalo")),
+            "HOME" => Some(OsString::from("/Users/alice")),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_state_root("dalo", PathPlatform::MacOs, explicit_state),
+            Some(PathBuf::from("/custom/state/dalo"))
+        );
+
+        let linux_env = |key: &str| match key {
+            "HOME" => Some(OsString::from("/home/alice")),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_state_root("dalo", PathPlatform::Unix, linux_env),
+            Some(PathBuf::from("/home/alice/.local/state/dalo/app-tracking"))
+        );
+        assert_eq!(
+            resolve_shared_profile_root(PathPlatform::Unix, linux_env),
+            Some(PathBuf::from(
+                "/home/alice/.local/state/sebastian-software/app-tracking"
+            ))
+        );
+        assert_eq!(
+            resolve_cache_root("dalo", PathPlatform::Unix, linux_env),
+            Some(PathBuf::from("/home/alice/.cache/dalo"))
+        );
+
+        assert_eq!(
+            resolve_state_root("../bad", PathPlatform::Unix, linux_env),
+            None
+        );
+        assert_eq!(
+            resolve_cache_root("../bad", PathPlatform::Unix, linux_env),
+            None
+        );
+    }
+
+    #[cfg(windows)]
+    {
+        let win_env = |key: &str| match key {
+            "LOCALAPPDATA" => Some(OsString::from(r"C:\Users\Alice\AppData\Local")),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_state_root("dalo", PathPlatform::Windows, win_env),
+            Some(PathBuf::from(
+                r"C:\Users\Alice\AppData\Local\dalo\app-tracking"
+            ))
+        );
+        assert_eq!(
+            resolve_shared_profile_root(PathPlatform::Windows, win_env),
+            Some(PathBuf::from(
+                r"C:\Users\Alice\AppData\Local\sebastian-software\app-tracking"
+            ))
+        );
+        assert_eq!(
+            resolve_cache_root("dalo", PathPlatform::Windows, win_env),
+            Some(PathBuf::from(r"C:\Users\Alice\AppData\Local\dalo"))
+        );
+        let explicit_state = |key: &str| match key {
+            "APP_TRACKING_STATE_DIR" => Some(OsString::from(r"C:\Custom\State\dalo")),
+            "LOCALAPPDATA" => Some(OsString::from(r"C:\Users\Alice\AppData\Local")),
+            _ => None,
+        };
+        assert_eq!(
+            resolve_state_root("dalo", PathPlatform::Windows, explicit_state),
+            Some(PathBuf::from(r"C:\Custom\State\dalo"))
+        );
+        assert_eq!(
+            resolve_state_root("../bad", PathPlatform::Windows, win_env),
+            None
+        );
+        assert_eq!(
+            resolve_cache_root("../bad", PathPlatform::Windows, win_env),
+            None
+        );
+    }
+}
+
+#[test]
+fn service_statistics_policy_enforces_vetoes_and_personal_disabled_override() {
+    let base = ServiceStatisticsPolicy::from_env_reader(false, false, |_| None);
+    assert!(base.service_statistics_allowed());
+    assert!(base.repository_device_statistics_allowed());
+
+    // DNT vetoes both.
+    let dnt = ServiceStatisticsPolicy::from_env_reader(false, false, |key| {
+        (key == "DO_NOT_TRACK").then(|| "1".into())
+    });
+    assert!(!dnt.service_statistics_allowed());
+    assert!(!dnt.repository_device_statistics_allowed());
+
+    // APP_TRACKING_TELEMETRY=off vetoes both.
+    let off = ServiceStatisticsPolicy::from_env_reader(false, false, |key| {
+        (key == "APP_TRACKING_TELEMETRY").then(|| "off".into())
+    });
+    assert!(!off.service_statistics_allowed());
+    assert!(!off.repository_device_statistics_allowed());
+
+    // Personal disabled veto suppresses service statistics even if active CI status is undecided.
+    let personal_disabled = Status {
+        opt_in: false,
+        decision: OptInDecision::Undecided,
+        collect_opt_in: false,
+        disabled: true,
+        deletion_pending: false,
+        open_dimensions: 0,
+        queued_batches: 0,
+        dropped: 0,
+    };
+    let active_ci_undecided = Status {
+        opt_in: false,
+        decision: OptInDecision::Undecided,
+        collect_opt_in: false,
+        disabled: false,
+        deletion_pending: false,
+        open_dimensions: 0,
+        queued_batches: 0,
+        dropped: 0,
+    };
+    let ci_under_personal_veto = base
+        .clone()
+        .with_personal_status(&personal_disabled)
+        .with_status(&active_ci_undecided);
+    assert!(!ci_under_personal_veto.service_statistics_allowed());
+    assert!(!ci_under_personal_veto.repository_device_statistics_allowed());
+
+    // Opted-in or declined allows service statistics but blocks repository-device pairs.
+    let declined = Status {
+        opt_in: false,
+        decision: OptInDecision::Declined,
+        collect_opt_in: false,
+        disabled: false,
+        deletion_pending: false,
+        open_dimensions: 0,
+        queued_batches: 0,
+        dropped: 0,
+    };
+    let declined_policy = base.clone().with_status(&declined);
+    assert!(declined_policy.service_statistics_allowed());
+    assert!(!declined_policy.repository_device_statistics_allowed());
+
+    let granted = Status {
+        opt_in: true,
+        decision: OptInDecision::Granted,
+        collect_opt_in: true,
+        disabled: false,
+        deletion_pending: false,
+        open_dimensions: 0,
+        queued_batches: 0,
+        dropped: 0,
+    };
+    let granted_policy = base.clone().with_status(&granted);
+    assert!(granted_policy.service_statistics_allowed());
+    assert!(!granted_policy.repository_device_statistics_allowed());
+
+    // Legacy hook can block repository-device without blocking base service statistics.
+    let legacy = base.clone().with_legacy_status(false, true);
+    assert!(legacy.service_statistics_allowed());
+    assert!(!legacy.repository_device_statistics_allowed());
+
+    // State unavailable fails closed.
+    let unavailable = base.with_state_unavailable();
+    assert!(!unavailable.service_statistics_allowed());
+    assert!(!unavailable.repository_device_statistics_allowed());
+}
+
+fn run_in_clean_local_env(guard_env: &str, test_name: &str) -> bool {
+    if std::env::var_os(guard_env).is_some() {
+        return true;
+    }
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", test_name]).env(guard_env, "1");
+    for key in [
+        "CI",
+        "CONTINUOUS_INTEGRATION",
+        "GITHUB_ACTIONS",
+        "GITLAB_CI",
+        "BUILDKITE",
+        "CIRCLECI",
+        "JENKINS_URL",
+        "TF_BUILD",
+        "DO_NOT_TRACK",
+        "APP_TRACKING_TELEMETRY",
+        "APP_TRACKING_SERVICE_STATISTICS",
+        "APP_TRACKING_CI",
+        "APP_TRACKING_CI_STATE_DIR",
+        "APP_TRACKING_STATE_DIR",
+    ] {
+        cmd.env_remove(key);
+    }
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
+#[test]
+fn execute_telemetry_manages_full_lifecycle_and_scopes() {
+    if !run_in_clean_local_env(
+        "APP_TRACKING_TELEMETRY_CMD_TEST",
+        "client::cli::tests::execute_telemetry_manages_full_lifecycle_and_scopes",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let config = HostedCliConfig::new(
+        "dalo",
+        "1.4.2",
+        "dalo telemetry",
+        "Help prioritize Dalo commands and platform support.",
+    )
+    .with_origin("http://127.0.0.1:1")
+    .with_state_root(dir.path().join("state"))
+    .with_shared_profile_root(dir.path().join("profile"))
+    .with_cache_root(dir.path().join("cache"))
+    .with_offline(true)
+    .with_interactive(false);
+
+    // Initial status is undecided and creates no state directory.
+    let status_json: serde_json::Value = serde_json::from_str(
+        &execute_telemetry(&config, TelemetryAction::Status, OutputMode::Json).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(status_json["tool"], "dalo");
+    assert_eq!(status_json["usage"]["decision"], "undecided");
+    assert_eq!(status_json["profile_reset_pending"], false);
+    assert!(!dir.path().join("state").exists());
+
+    // Non-interactive enable without --accept refuses and prints the disclosure.
+    let err = execute_telemetry(
+        &config,
+        TelemetryAction::Enable { accept: false },
+        OutputMode::Human,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("dalo telemetry enable --accept"));
+    assert!(
+        err.to_string()
+            .contains("https://sebastian-software.com/privacy")
+    );
+
+    // Enable with --accept grants usage reporting.
+    let enabled_json: serde_json::Value = serde_json::from_str(
+        &execute_telemetry(
+            &config,
+            TelemetryAction::Enable { accept: true },
+            OutputMode::Json,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(enabled_json["usage"]["decision"], "granted");
+    assert_eq!(enabled_json["repository_device_statistics_allowed"], false);
+
+    // History -> Publication -> Profile lifecycle.
+    let history_json: serde_json::Value = serde_json::from_str(
+        &execute_telemetry(
+            &config,
+            TelemetryAction::History(ScopeAction::Enable { accept: true }),
+            OutputMode::Json,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(history_json["decision"], "granted");
+
+    let pub_json: serde_json::Value = serde_json::from_str(
+        &execute_telemetry(
+            &config,
+            TelemetryAction::Publication(ScopeAction::Enable { accept: true }),
+            OutputMode::Json,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(pub_json["decision"], "granted");
+
+    let profile_json: serde_json::Value = serde_json::from_str(
+        &execute_telemetry(
+            &config,
+            TelemetryAction::Profile(ProfileAction::Enable { accept: true }),
+            OutputMode::Json,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(profile_json["decision"], "granted");
+
+    // Profile reset requires --all-tools.
+    assert!(
+        execute_telemetry(
+            &config,
+            TelemetryAction::Profile(ProfileAction::Reset { all_tools: false }),
+            OutputMode::Human,
+        )
+        .is_err()
+    );
+    let reset_json: serde_json::Value = serde_json::from_str(
+        &execute_telemetry(
+            &config,
+            TelemetryAction::Profile(ProfileAction::Reset { all_tools: true }),
+            OutputMode::Json,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(reset_json["profile_reset_pending"], true);
+
+    // Preview succeeds cleanly.
+    let preview = execute_telemetry(&config, TelemetryAction::Preview, OutputMode::Human).unwrap();
+    assert!(preview.contains("No unsent usage data"));
+
+    // Sync rejects offline mode.
+    assert!(matches!(
+        execute_telemetry(&config, TelemetryAction::Sync, OutputMode::Human),
+        Err(TelemetryCommandError::Offline)
+    ));
+
+    // Disable stops usage reporting, all optional scopes, and service statistics.
+    let disabled_json: serde_json::Value = serde_json::from_str(
+        &execute_telemetry(&config, TelemetryAction::Disable, OutputMode::Json).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(disabled_json["usage"]["disabled"], true);
+    assert_eq!(disabled_json["history"]["decision"], "declined");
+    assert_eq!(disabled_json["publication"]["decision"], "declined");
+    assert_eq!(disabled_json["profile"]["decision"], "declined");
+    assert_eq!(disabled_json["service_statistics_allowed"], false);
+    assert_eq!(disabled_json["repository_device_statistics_allowed"], false);
+
+    // Delete marks pending deletion for the existing identity.
+    let deleted_json: serde_json::Value = serde_json::from_str(
+        &execute_telemetry(&config, TelemetryAction::Delete, OutputMode::Json).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(deleted_json["deletion_pending"], true);
+    assert_eq!(deleted_json["handed_off"], false);
+
+    // Reminder message embeds command_name and privacy disclosure.
+    let reminder = hosted_reporting_reminder_message(&config.purpose, &config.command_name);
+    assert!(reminder.contains("dalo telemetry status"));
+    assert!(reminder.contains("https://sebastian-software.com/privacy"));
+}
+
+#[cfg(feature = "clap")]
+#[test]
+fn clap_telemetry_command_parses_and_supports_dry_run() {
+    if !run_in_clean_local_env(
+        "APP_TRACKING_CLAP_CMD_TEST",
+        "client::cli::tests::clap_telemetry_command_parses_and_supports_dry_run",
+    ) {
+        return;
+    }
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct TestCli {
+        #[command(flatten)]
+        telemetry: TelemetryCommand,
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = HostedCliConfig::new(
+        "dalo",
+        "1.4.2",
+        "dalo telemetry",
+        "Help prioritize Dalo commands.",
+    )
+    .with_origin("http://127.0.0.1:1")
+    .with_state_root(dir.path().join("state"))
+    .with_shared_profile_root(dir.path().join("profile"))
+    .with_offline(true)
+    .with_interactive(false);
+
+    let parsed = TestCli::parse_from(["dalo", "enable", "--accept"]);
+    let dry = run_telemetry(&config, &parsed.telemetry, true, true).unwrap();
+    let dry_json: serde_json::Value = serde_json::from_str(&dry).unwrap();
+    assert_eq!(dry_json["dry_run"], true);
+    assert_eq!(dry_json["action"], "enable");
+    assert!(!dir.path().join("state").exists());
+
+    let parsed_reset = TestCli::parse_from(["dalo", "profile", "reset", "--all-tools"]);
+    assert_eq!(
+        parsed_reset.telemetry.to_action(),
+        TelemetryAction::Profile(ProfileAction::Reset { all_tools: true })
+    );
+}

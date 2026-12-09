@@ -195,30 +195,31 @@ Rust completes synchronously. Node must be awaited, or cancelled and then
 awaited before exit. Do not install or execute anything from update metadata;
 installation-specific guidance belongs to the host.
 
-### Include a Palamedes repository–device statistic
+### Include a tool-scoped repository–device statistic
 
 Use an update client with service statistics enabled. Only supply an origin
-callback after the host has resolved that standard-mode collection is allowed.
+callback after the host has resolved that standard-mode collection is allowed
+(via `ServiceStatisticsPolicy` in Rust or `serviceStatisticsPolicy` in Node).
 Both SDKs read the Git origin and machine ID only when an eligible request is
-due. The request supplies a combined pseudonymous hash. See the
-[service statistics contract](service-statistics.md#palamedes-repositorydevice-pairs)
+due. The request supplies a combined pseudonymous hash scoped per tool (`<tool>-repository-device-v1\0`) so hashes stay unlinkable across tools. See the
+[service statistics contract](service-statistics.md#repositorydevice-pairs)
 for normalization, retention, and supported systems.
 
 **Rust**
 
 ```rust
-use app_tracking::{Mode, project::git_origin};
+use app_tracking::{Mode, project::git_origin_from_dir};
 
-let update = updates.check_with_repository_origin(Mode::Enabled, || git_origin(checkout))?;
+let update = updates.check_with_repository_origin(Mode::Enabled, || git_origin_from_dir(checkout))?;
 ```
 
 **Node.js**
 
 ```ts
-import { gitOrigin } from "@sebastian-software/app-tracking";
+import { discoverGitOrigin } from "@sebastian-software/app-tracking";
 
 const update = await updates.check("enabled", {
-  repositoryOrigin: () => gitOrigin(checkout),
+  repositoryOrigin: () => discoverGitOrigin(checkout),
 });
 ```
 
@@ -579,19 +580,65 @@ arguments to handle.
 The [Node guide](../packages/node-client/README.md#optional-cli-composition) and
 [packed example](../packages/node-client/examples/cli.mjs) show the full surface.
 
+### Delegate the `telemetry` subcommand
+
+Instead of reimplementing disclosure text, interactive confirmation, `--accept`,
+JSON/human status snapshots, additional permissions, and service-statistics
+policy checks, CLIs can delegate the entire `telemetry` subcommand directly to
+the SDK.
+
+**Rust** (with optional Cargo feature `clap`, or zero-dependency `execute_telemetry`)
+
+```rust
+use app_tracking::cli::{HostedCliConfig, TelemetryCommand, run_telemetry};
+
+let config = HostedCliConfig::new(
+    "dalo",
+    "1.4.2",
+    "dalo telemetry",
+    "Help prioritize Dalo commands and platform support.",
+);
+// At the top of main(), handle both reporting and silent CI update workers:
+if config.handle_internal_workers(std::env::args_os().skip(1)) {
+    return Ok(());
+}
+// Inside the host's `telemetry` subcommand handler:
+let output = run_telemetry(&config, &telemetry_cmd, json, dry_run)?;
+println!("{output}");
+```
+
+**Node.js**
+
+```ts
+import { runTelemetryCommand, type HostedCliConfig } from "@sebastian-software/app-tracking";
+
+const config: HostedCliConfig = {
+  tool: "dalo",
+  version: "1.4.2",
+  commandName: "dalo telemetry",
+  purpose: "Help prioritize Dalo commands and platform support.",
+};
+const result = await runTelemetryCommand(config, process.argv.slice(3), { json, dryRun });
+console.log(result.output);
+```
+
 ### Reporting settings and project context
 
-| Task                                                       | Rust                                                          | Node.js                                                        |
-| ---------------------------------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------- |
-| Inspect state and redacted data                            | `status`, `preview`                                           | `status`, `preview`                                            |
-| Reconsider a saved refusal from explicit settings          | `request_reporting_opt_in_in_settings(reason)`                | `requestReportingOptInInSettings(reason)`                      |
-| Apply an informed operator choice on CI                    | `enable_ci_reporting()`                                       | `enableCiReporting({ consent: "informed" })`                   |
-| Withdraw, disable, or request deletion                     | `withdraw_reporting`, `disable_reporting`, `delete_reporting` | `withdrawReporting`, `disableReporting`, `deleteReporting`     |
-| Resolve the standard reporting root                        | `cli::default_state_root(tool)`                               | `defaultReportingStateRoot(tool)`                              |
-| Check an isolated job directory                            | `cli::validate_ci_state_root(root, personal)`                 | `validateCiStateRoot(root, personal)`                          |
-| Apply environment vetoes                                   | `cli::policy_from_environment(policy)`                        | `policyFromEnvironment(policy)` (automatic in the Node client) |
-| Read one raw Git origin                                    | `project::git_origin(directory)`                              | `gitOrigin(directory)`                                         |
-| Append the hosted service disclosure to the tool's purpose | `cli::hosted_reporting_notice()`                              | `HOSTED_REPORTING_NOTICE`                                      |
+| Task                                                        | Rust                                                                           | Node.js                                                                     |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| Inspect state and redacted data                             | `status`, `preview`                                                            | `status`, `preview`                                                         |
+| Reconsider a saved refusal from explicit settings           | `request_reporting_opt_in_in_settings(reason)`                                 | `requestReportingOptInInSettings(reason)`                                   |
+| Apply an informed operator choice on CI                     | `enable_ci_reporting()`                                                        | `enableCiReporting({ consent: "informed" })`                                |
+| Withdraw, disable, or request deletion                      | `withdraw_reporting`, `disable_reporting`, `delete_reporting`                  | `withdrawReporting`, `disableReporting`, `deleteReporting`                  |
+| Delegate the full `telemetry` subcommand tree               | `cli::execute_telemetry`, optional `clap` feature `cli::TelemetryCommand`      | `runTelemetryCommand(config, argv, options)`                                |
+| Resolve OS-idiomatic state, shared profile, and cache roots | `cli::default_state_root`, `default_shared_profile_root`, `default_cache_root` | `defaultReportingStateRoot`, `defaultSharedProfileRoot`, `defaultCacheRoot` |
+| Unified CI environment detection                            | `cli::is_ci_environment()`                                                     | `isCiEnvironment(env)`                                                      |
+| Service-statistics & repository–device eligibility          | `cli::ServiceStatisticsPolicy`                                                 | `serviceStatisticsPolicy(options)`                                          |
+| Check an isolated job directory                             | `cli::validate_ci_state_root(root, personal)`                                  | `validateCiStateRoot(root, personal)`                                       |
+| Apply environment vetoes                                    | `cli::policy_from_environment(policy)`                                         | `policyFromEnvironment(policy)` (automatic in the Node client)              |
+| Worktree-safe Git origin & bounded `package.json` fallback  | `project::git_origin_from_dir`, `project::discover_repository_context`         | `discoverGitOrigin`, `discoverRepositoryContext`                            |
+| Format hosted disclosure & reminder message                 | `cli::hosted_reporting_notice()`, `cli::offer_hosted_opt_in_reminder()`        | `HOSTED_REPORTING_NOTICE`, `offerHostedOptInReminder()`                     |
+| Dispatch reporting & silent CI update workers               | `cli::handle_internal_workers` / `HostedCliConfig::handle_internal_workers`    | Package-owned reporting worker; async `UpdateClient.check`                  |
 
 Keep an existing reporting root to preserve decisions and credentials.
 Supply the personal root to the CI validator when available and pass the
