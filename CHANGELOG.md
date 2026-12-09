@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.1](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.11.0...app-tracking-v0.11.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **cli:** honor personal disabled veto for service statistics in CI ([#153](https://github.com/sebastian-software/app-tracking/issues/153)) ([aebaf7d](https://github.com/sebastian-software/app-tracking/commit/aebaf7dab4e79b02c5df78cef13be7feea955eac))
+
 ## [0.11.0](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.10.0...app-tracking-v0.11.0) (2026-12-09)
 
 
