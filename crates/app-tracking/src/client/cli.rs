@@ -257,7 +257,9 @@ impl ServiceStatisticsPolicy {
     /// Apply the active reporting client's status.
     pub fn with_status(mut self, status: &Status) -> Self {
         self.active_disabled |= status.disabled;
-        self.decision = status.decision;
+        if status.decision != OptInDecision::Undecided {
+            self.decision = status.decision;
+        }
         self.collect_opt_in |= status.collect_opt_in;
         self.deletion_pending |= status.deletion_pending;
         self

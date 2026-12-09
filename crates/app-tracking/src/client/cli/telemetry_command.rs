@@ -295,6 +295,23 @@ impl HostedCliConfig {
         Ok(client)
     }
 
+    fn personal_status_client(&self) -> Result<Client, Error> {
+        let root = self.resolved_state_root().ok_or(Error::Configuration)?;
+        let mut policy = policy_from_environment(Policy {
+            host_disabled: self.host_telemetry_vetoed(),
+            offline: true,
+            ..Policy::default()
+        });
+        policy.ci = false;
+        policy.isolated_ci_state = false;
+        policy.ci_revision = None;
+        Client::registered(self.resolved_origin(), root, &self.tool, &self.version).map(|client| {
+            client
+                .with_policy(policy)
+                .with_interaction(Interaction::Never)
+        })
+    }
+
     fn ci_client(&self) -> Result<Client, Error> {
         let mut policy = policy_from_environment(Policy {
             host_disabled: self.host_telemetry_vetoed(),
@@ -336,7 +353,10 @@ impl HostedCliConfig {
             self.host_telemetry_vetoed(),
             self.host_service_metrics_vetoed(),
         );
-        match self.personal_client().and_then(|client| client.status()) {
+        match self
+            .personal_status_client()
+            .and_then(|client| client.status())
+        {
             Ok(personal_status) => {
                 policy = policy.with_personal_status(&personal_status);
             }
