@@ -3238,3 +3238,105 @@ test("Node OS-idiomatic paths, unified CI detection, service statistics policy, 
   assert.ok(reminder.includes("dalo telemetry status"));
   assert.ok(reminder.includes("https://sebastian-software.com/privacy"));
 });
+
+test("Node runTelemetryCommand respects personal disabled veto in CI with and without isolated CI state", async () => {
+  await installedFixture;
+  const { runTelemetryCommand } = await import(pathToFileURL(join(installed, "dist/index.mjs")));
+  const root = await fs.mkdtemp(join(fixture, "ci-personal-veto-"));
+  const disabledRoot = join(root, "personal-disabled");
+  const declinedRoot = join(root, "personal-declined");
+  const optedInRoot = join(root, "personal-opted-in");
+  const ciRoot = join(root, "ci-state");
+  await fs.mkdir(ciRoot, { mode: 0o700 });
+  if (process.platform !== "win32") await fs.chmod(ciRoot, 0o700);
+
+  const baseCfg = (stateRoot) => ({
+    tool: "dalo",
+    version: "1.4.2",
+    commandName: "dalo telemetry",
+    purpose: "Help prioritize Dalo.",
+    origin: "http://127.0.0.1:1",
+    stateRoot,
+    ciStateDirEnvVar: "DALO_TELEMETRY_CI_STATE",
+    offline: true,
+    interactive: false,
+  });
+
+  // Persist personal choices locally (outside CI).
+  await runTelemetryCommand(baseCfg(disabledRoot), ["disable", "--json"]);
+  await new Client({
+    origin: "http://127.0.0.1:1",
+    stateRoot: declinedRoot,
+    tool: "dalo",
+    version: "1.4.2",
+    interaction: "never",
+    policy: { offline: true },
+  }).setOptIn(false);
+  await runTelemetryCommand(baseCfg(optedInRoot), ["enable", "--accept", "--json"]);
+
+  const pkgUrl = pathToFileURL(join(installed, "dist/index.mjs")).href;
+  const probe = `
+    import assert from "node:assert/strict";
+    const { runTelemetryCommand } = await import(${JSON.stringify(pkgUrl)});
+    const mode = process.env.PROBE_MODE;
+    const mk = (stateRoot) => ({
+      tool: "dalo",
+      version: "1.4.2",
+      commandName: "dalo telemetry",
+      purpose: "Help prioritize Dalo.",
+      origin: "http://127.0.0.1:1",
+      stateRoot,
+      ciStateDirEnvVar: "DALO_TELEMETRY_CI_STATE",
+      offline: true,
+      interactive: false,
+    });
+    const disabledStatus = await runTelemetryCommand(mk(process.env.DISABLED_ROOT), ["status", "--json"]);
+    assert.equal(disabledStatus.json.ci, true);
+    assert.equal(disabledStatus.json.serviceStatisticsAllowed, false);
+    assert.equal(disabledStatus.json.repositoryDeviceStatisticsAllowed, false);
+
+    if (mode === "no-ci-root") {
+      // Ordinary CI run without an isolated CI root must never reuse personal usage consent.
+      const optedInStatus = await runTelemetryCommand(mk(process.env.OPTED_IN_ROOT), ["status", "--json"]);
+      assert.equal(optedInStatus.json.usage.optIn, false);
+      assert.equal(optedInStatus.json.usage.collectOptIn, false);
+      assert.equal(optedInStatus.json.serviceStatisticsAllowed, true);
+      assert.equal(optedInStatus.json.repositoryDeviceStatisticsAllowed, false);
+    } else if (mode === "with-ci-root") {
+      const declinedStatus = await runTelemetryCommand(mk(process.env.DECLINED_ROOT), ["status", "--json"]);
+      assert.equal(declinedStatus.json.serviceStatisticsAllowed, true);
+      assert.equal(declinedStatus.json.repositoryDeviceStatisticsAllowed, false);
+
+      await runTelemetryCommand(mk(process.env.DISABLED_ROOT), ["enable-ci", "--json"]);
+      const afterEnableCi = await runTelemetryCommand(mk(process.env.DISABLED_ROOT), ["status", "--json"]);
+      assert.equal(afterEnableCi.json.serviceStatisticsAllowed, false);
+      assert.equal(afterEnableCi.json.repositoryDeviceStatisticsAllowed, false);
+    } else {
+      throw new Error("unexpected mode: " + mode);
+    }
+  `;
+
+  for (const [mode, extra] of [
+    ["no-ci-root", {}],
+    [
+      "with-ci-root",
+      {
+        APP_TRACKING_CI: "telemetry-v1",
+        DALO_TELEMETRY_CI_STATE: ciRoot,
+      },
+    ],
+  ]) {
+    execFileSync(process.execPath, ["--input-type=module", "-e", probe], {
+      env: {
+        ...process.env,
+        CI: "1",
+        PROBE_MODE: mode,
+        DISABLED_ROOT: disabledRoot,
+        DECLINED_ROOT: declinedRoot,
+        OPTED_IN_ROOT: optedInRoot,
+        ...extra,
+      },
+      stdio: "pipe",
+    });
+  }
+});

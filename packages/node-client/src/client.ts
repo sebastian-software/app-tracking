@@ -1385,3 +1385,66 @@ ${HOSTED_REPORTING_NOTICE}`);
     });
   }
 }
+
+/**
+ * Internal read-only inspection of the personal (non-CI) reporting state
+ * directory, even when CI environment variables are set. Never exported
+ * publicly or used for CI reporting collection.
+ */
+export async function inspectPersonalStatus(options: ClientOptions): Promise<Status> {
+  if (
+    !options ||
+    typeof options.stateRoot !== "string" ||
+    !isAbsolute(options.stateRoot) ||
+    !Object.hasOwn(definitions, options.tool) ||
+    typeof options.version !== "string" ||
+    options.version.length > 128 ||
+    !new RegExp(schema.$defs.row.properties.tool_version.pattern).test(options.version)
+  )
+    fail("Configuration");
+  const origin = endpoint(options.origin, true).origin;
+  const resolved = resolvePolicy(options.policy);
+  const policy = {
+    ...resolved,
+    offline: true,
+    ci: false,
+    isolatedCiState: false,
+    ciRevision: undefined,
+  };
+  const scope = `${origin}\n${options.tool}\nlocal`;
+  const metricScope = hash(canonical(definitions[options.tool]));
+  const dir = join(options.stateRoot, hash(origin), options.tool, "node-events-v1");
+  const toStatus = (state: State): Status => {
+    const id = state.identity;
+    const at = now();
+    const collectOptIn =
+      !reportingVeto(policy) &&
+      !state.disabled &&
+      !state.deleting &&
+      state.optIn === true &&
+      state.optInScope === metricScope &&
+      id !== null &&
+      at >= Math.max(id.consentedAt, id.lastAcceptedAt) &&
+      at - Math.max(id.consentedAt, id.lastAcceptedAt) < 90 * DAY;
+    return {
+      decision: state.optIn === null ? "undecided" : state.optIn ? "granted" : "declined",
+      optIn: state.optIn === true,
+      collectOptIn,
+      disabled: state.disabled,
+      deletionPending: state.deleting,
+      openDimensions: Object.keys(state.open).length,
+      queuedBatches: state.batches.length,
+      dropped: state.dropped,
+    };
+  };
+  if (!(await directory(dir, false))) return toStatus(empty(scope));
+  const release = await lock(statePath(dir));
+  try {
+    const stored = await load(statePath(dir), scope, options.tool, metricScope);
+    const state = stored ?? empty(scope);
+    prune(state, now());
+    return toStatus(state);
+  } finally {
+    await release();
+  }
+}

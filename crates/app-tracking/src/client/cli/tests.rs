@@ -625,3 +625,152 @@ fn clap_telemetry_command_parses_and_supports_dry_run() {
         TelemetryAction::Profile(ProfileAction::Reset { all_tools: true })
     );
 }
+
+#[test]
+fn service_statistics_policy_respects_personal_disabled_veto_in_ci() {
+    const MODE_ENV: &str = "APP_TRACKING_CI_PERSONAL_VETO_MODE";
+    const DISABLED_ROOT_ENV: &str = "APP_TRACKING_TEST_DISABLED_ROOT";
+    const DECLINED_ROOT_ENV: &str = "APP_TRACKING_TEST_DECLINED_ROOT";
+    const OPTED_IN_ROOT_ENV: &str = "APP_TRACKING_TEST_OPTED_IN_ROOT";
+
+    if let Ok(mode) = std::env::var(MODE_ENV) {
+        let disabled_root = PathBuf::from(std::env::var_os(DISABLED_ROOT_ENV).unwrap());
+        let declined_root = PathBuf::from(std::env::var_os(DECLINED_ROOT_ENV).unwrap());
+        let opted_in_root = PathBuf::from(std::env::var_os(OPTED_IN_ROOT_ENV).unwrap());
+        let make_config = |root: PathBuf| {
+            HostedCliConfig::new("dalo", "1.4.2", "dalo telemetry", "Help prioritize Dalo.")
+                .with_origin("http://127.0.0.1:1")
+                .with_state_root(root)
+                .with_ci_state_dir_env_var("DALO_TELEMETRY_CI_STATE")
+                .with_offline(true)
+                .with_interactive(false)
+        };
+
+        assert!(is_ci_environment());
+        let disabled_cfg = make_config(disabled_root);
+        let disabled_policy = disabled_cfg.service_statistics_policy();
+        assert!(!disabled_policy.service_statistics_allowed());
+        assert!(!disabled_policy.repository_device_statistics_allowed());
+
+        let status_json: serde_json::Value = serde_json::from_str(
+            &execute_telemetry(&disabled_cfg, TelemetryAction::Status, OutputMode::Json).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(status_json["ci"], true);
+        assert_eq!(status_json["service_statistics_allowed"], false);
+        assert_eq!(status_json["repository_device_statistics_allowed"], false);
+
+        if mode == "no-ci-root" {
+            // Ordinary CI run without an isolated CI root must never reuse personal usage consent.
+            let opted_in_cfg = make_config(opted_in_root);
+            let reporting_status = opted_in_cfg.reporting_client().unwrap().status().unwrap();
+            assert!(!reporting_status.opt_in);
+            assert!(!reporting_status.collect_opt_in);
+            let opted_in_policy = opted_in_cfg.service_statistics_policy();
+            assert!(opted_in_policy.service_statistics_allowed());
+            assert!(!opted_in_policy.repository_device_statistics_allowed());
+        } else if mode == "with-ci-root" {
+            // Personal declined choice (not disabled) still blocks repository-device pairs
+            // even when an isolated CI state root is configured and undecided.
+            let declined_cfg = make_config(declined_root);
+            let declined_policy = declined_cfg.service_statistics_policy();
+            assert!(declined_policy.service_statistics_allowed());
+            assert!(!declined_policy.repository_device_statistics_allowed());
+
+            // Even if CI reporting is explicitly enabled in the isolated CI state root,
+            // a personal disabled veto still suppresses CI service statistics.
+            execute_telemetry(&disabled_cfg, TelemetryAction::EnableCi, OutputMode::Json).unwrap();
+            let after_enable_ci = disabled_cfg.service_statistics_policy();
+            assert!(!after_enable_ci.service_statistics_allowed());
+            assert!(!after_enable_ci.repository_device_statistics_allowed());
+        } else {
+            panic!("unexpected test mode: {mode}");
+        }
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let disabled_root = dir.path().join("personal-disabled");
+    let declined_root = dir.path().join("personal-declined");
+    let opted_in_root = dir.path().join("personal-opted-in");
+    let ci_root = dir.path().join("ci-state");
+    std::fs::create_dir(&ci_root).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&ci_root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    let offline_personal = Policy {
+        offline: true,
+        ..Policy::default()
+    };
+    Client::registered("http://127.0.0.1:1", &disabled_root, "dalo", "1.4.2")
+        .unwrap()
+        .with_policy(offline_personal.clone())
+        .set_disabled(true)
+        .unwrap();
+    Client::registered("http://127.0.0.1:1", &declined_root, "dalo", "1.4.2")
+        .unwrap()
+        .with_policy(offline_personal.clone())
+        .set_opt_in(false)
+        .unwrap();
+    Client::registered("http://127.0.0.1:1", &opted_in_root, "dalo", "1.4.2")
+        .unwrap()
+        .with_policy(offline_personal)
+        .set_opt_in(true)
+        .unwrap();
+
+    for (mode, extra_env) in [
+        ("no-ci-root", vec![]),
+        (
+            "with-ci-root",
+            vec![
+                ("APP_TRACKING_CI", CONS_REV_STR),
+                ("DALO_TELEMETRY_CI_STATE", ci_root.to_str().unwrap()),
+            ],
+        ),
+    ] {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "client::cli::tests::service_statistics_policy_respects_personal_disabled_veto_in_ci",
+        ]);
+        for key in [
+            "CI",
+            "CONTINUOUS_INTEGRATION",
+            "GITHUB_ACTIONS",
+            "GITLAB_CI",
+            "BUILDKITE",
+            "CIRCLECI",
+            "JENKINS_URL",
+            "TF_BUILD",
+            "DO_NOT_TRACK",
+            "APP_TRACKING_TELEMETRY",
+            "APP_TRACKING_SERVICE_STATISTICS",
+            "APP_TRACKING_CI",
+            "APP_TRACKING_CI_STATE_DIR",
+            "APP_TRACKING_STATE_DIR",
+            "DALO_TELEMETRY_CI_STATE",
+        ] {
+            cmd.env_remove(key);
+        }
+        cmd.env(MODE_ENV, mode)
+            .env("CI", "1")
+            .env(DISABLED_ROOT_ENV, &disabled_root)
+            .env(DECLINED_ROOT_ENV, &declined_root)
+            .env(OPTED_IN_ROOT_ENV, &opted_in_root);
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "mode={mode}\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+const CONS_REV_STR: &str = crate::telemetry::CONSENT_REVISION;

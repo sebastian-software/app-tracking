@@ -1,4 +1,4 @@
-import { Client } from "./client.ts";
+import { Client, inspectPersonalStatus } from "./client.ts";
 import {
   defaultReportingStateRoot,
   defaultSharedProfileRoot,
@@ -151,7 +151,19 @@ async function activeClient(config: HostedCliConfig): Promise<Client> {
 async function evaluateServiceStatistics(config: HostedCliConfig) {
   let personalStatus: Status;
   try {
-    personalStatus = await personalClient(config).status();
+    const stateRoot = config.stateRoot ?? defaultReportingStateRoot(config.tool);
+    if (!stateRoot) fail("Configuration");
+    personalStatus = await inspectPersonalStatus({
+      origin: config.origin ?? HOSTED_REPORTING_ORIGIN,
+      stateRoot,
+      tool: config.tool,
+      version: config.version,
+      interaction: "never",
+      policy: {
+        offline: true,
+        hostDisabled: hostTelemetryVetoed(config),
+      },
+    });
   } catch {
     return serviceStatisticsPolicy({
       hostTelemetryDisabled: hostTelemetryVetoed(config),
@@ -161,11 +173,22 @@ async function evaluateServiceStatistics(config: HostedCliConfig) {
   }
   let activeStatus: Status | undefined;
   if (isCiEnvironment()) {
+    let ci: Client | undefined;
     try {
-      const ci = await ciClient(config);
-      activeStatus = await ci.status();
+      ci = await ciClient(config);
     } catch {
       // No active CI reporting state; personal status still governs service statistics.
+    }
+    if (ci) {
+      try {
+        activeStatus = await ci.status();
+      } catch {
+        return serviceStatisticsPolicy({
+          hostTelemetryDisabled: hostTelemetryVetoed(config),
+          hostServiceMetricsDisabled: hostServiceMetricsVetoed(config),
+          stateUnavailable: true,
+        });
+      }
     }
   }
   return serviceStatisticsPolicy({
