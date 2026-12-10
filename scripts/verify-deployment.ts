@@ -2,6 +2,24 @@ import assert from "node:assert/strict";
 import { catalog, versionPath } from "../src/catalog.ts";
 import { record } from "../src/contract.ts";
 import { FRESH_SECONDS, MAX_AGE_SECONDS } from "../src/resolver.ts";
+
+/**
+ * Backoff before each retry of a version probe that hit a transient upstream failure.
+ * A cold isolate answers `503 release_unavailable` when its first upstream fetch fails,
+ * even though the new bundle is already serving. About 30 seconds in total keeps the
+ * probe bounded while riding out a short upstream hiccup.
+ */
+export const VERSION_RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 15_000];
+
+function isNetworkError(error: unknown) {
+  // fetch() rejects with a TypeError on connection failures; AbortSignal.timeout() rejects
+  // with a TimeoutError. Assertion failures (for example a wrong revision) stay fatal.
+  return (
+    error instanceof TypeError ||
+    (error instanceof DOMException && ["TimeoutError", "AbortError"].includes(error.name))
+  );
+}
+
 export async function verifyDeployment(
   base: string,
   revision: string,
@@ -10,6 +28,7 @@ export async function verifyDeployment(
   reportingEnabled = false,
   eventsSupported = true,
   preCache = false,
+  retryDelaysMs: readonly number[] = VERSION_RETRY_DELAYS_MS,
 ) {
   const url = new URL(base);
   assert.equal(url.protocol, "https:");
@@ -30,6 +49,44 @@ export async function verifyDeployment(
       "Unexpected deployed revision (or stale CDN cache)",
     );
     return response;
+  };
+  // Version routes depend on upstream release sources. Retry only a transient
+  // `503 release_unavailable` or a network error; every other result is checked strictly.
+  const getVersion = async (path: string, headers?: HeadersInit) => {
+    const attempts = retryDelaysMs.length + 1;
+    for (let attempt = 1; ; attempt++) {
+      let reason: string;
+      try {
+        const response = await get(path, headers);
+        if (response.status !== 503) return response;
+        const code = record(
+          record(
+            await response
+              .clone()
+              .json()
+              .catch(() => undefined),
+          )?.error,
+        )?.code;
+        if (code !== "release_unavailable") return response;
+        await response.body?.cancel();
+        reason = "503 release_unavailable";
+      } catch (error) {
+        if (!isNetworkError(error)) throw error;
+        reason = `network error (${error instanceof Error ? error.message : String(error)})`;
+      }
+      if (attempt >= attempts) {
+        throw new Error(
+          `Upstream release data stayed unavailable for ${path} after ${attempts} attempts ` +
+            `(last: ${reason}). The deployed revision answered, so this points to an upstream ` +
+            "outage rather than a broken deployment.",
+        );
+      }
+      const delay = retryDelaysMs[attempt - 1]!;
+      console.warn(
+        `Transient ${reason} for ${path} (attempt ${attempt}/${attempts}); retrying in ${delay} ms`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
   };
   for (const path of ["/admin", "/v1/admin/usage"]) {
     for (let n = 0; n < 2; n++) {
@@ -82,7 +139,7 @@ export async function verifyDeployment(
     let hit = false;
     let stale = false;
     for (let n = 0; n < 8; n++) {
-      const response = await get(path);
+      const response = await getVersion(path);
       assert.equal(response.status, 200);
       const data = record(await response.json());
       assert.ok(data);
@@ -110,7 +167,7 @@ export async function verifyDeployment(
         response.headers.get(preCache ? "x-app-version-cache" : "cdn-cache")?.toUpperCase() ===
         "HIT";
       if (hit) {
-        const conditional = await get(path, { "If-None-Match": tag });
+        const conditional = await getVersion(path, { "If-None-Match": tag });
         if (preCache) assert.notEqual(conditional.headers.get("cdn-cache")?.toUpperCase(), "HIT");
         if (conditional.status === 200) {
           assert.notEqual(

@@ -241,3 +241,99 @@ test("deployment probe rejects a stale revision and uncached private-route viola
   };
   await assert.rejects(verifyDeployment("https://example.com", revision, cachedStale));
 });
+
+test("deployment probe retries only transient upstream failures on version routes", async () => {
+  const { verifyDeployment } = await import("../scripts/verify-deployment.ts");
+  const revision = "a".repeat(40);
+  const healthy: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const headers = new Headers({ "X-App-Revision": revision, "Cache-Control": "no-store" });
+    if (url.pathname === "/health") return Response.json({ status: "ok" }, { headers });
+    if (url.pathname.startsWith("/v1/versions/")) {
+      if (url.search) return Response.json({}, { status: 400, headers });
+      headers.set("ETag", '"synthetic"');
+      headers.set("CDN-Cache", "HIT");
+      if (new Headers(init?.headers).has("if-none-match"))
+        return new Response(null, { status: 304, headers });
+      const parts = url.pathname.split("/");
+      return Response.json(
+        {
+          tool_id: parts[3],
+          distribution: parts[4],
+          stale: false,
+          checked_at: new Date().toISOString(),
+        },
+        { headers },
+      );
+    }
+    return new Response(null, { status: 404, headers });
+  };
+  const unavailable = (code: string) =>
+    Response.json(
+      { schema_version: 1, error: { code } },
+      {
+        status: 503,
+        headers: { "X-App-Revision": revision, "Cache-Control": "no-store", "Retry-After": "60" },
+      },
+    );
+  // Fail the first versions requests of every catalog path a given number of times.
+  const flaky = (failures: number, failure: () => Response) => {
+    const seen = new Map<string, number>();
+    let failed = 0;
+    const fetcher: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.startsWith("/v1/versions/") && !url.search) {
+        const count = seen.get(url.pathname) ?? 0;
+        seen.set(url.pathname, count + 1);
+        if (count < failures) {
+          failed++;
+          return failure();
+        }
+      }
+      return healthy(input, init);
+    };
+    return { fetcher, failed: () => failed };
+  };
+  const verify = (fetcher: typeof fetch) =>
+    verifyDeployment(
+      "https://example.com",
+      revision,
+      fetcher,
+      false,
+      false,
+      true,
+      false,
+      [0, 0, 0],
+    );
+
+  const coldIsolate = flaky(2, () => unavailable("release_unavailable"));
+  await verify(coldIsolate.fetcher);
+  assert.ok(coldIsolate.failed() > 0);
+
+  const networkBlip = flaky(1, () => {
+    throw new TypeError("fetch failed");
+  });
+  await verify(networkBlip.fetcher);
+  assert.ok(networkBlip.failed() > 0);
+
+  const outage = flaky(Infinity, () => unavailable("release_unavailable"));
+  await assert.rejects(
+    verify(outage.fetcher),
+    /Upstream release data stayed unavailable .* after 4 attempts/,
+  );
+  assert.equal(outage.failed(), 4);
+
+  // Anything else indicates a broken deployment and must fail on the first response.
+  for (const failure of [
+    () => unavailable("service_unavailable"),
+    () => Response.json({}, { status: 500, headers: { "X-App-Revision": revision } }),
+    () => Response.json({}, { status: 503, headers: { "X-App-Revision": "b".repeat(40) } }),
+  ]) {
+    const broken = flaky(1, failure);
+    await assert.rejects(
+      verify(broken.fetcher),
+      (error: Error) => !/Upstream release data/.test(error.message),
+    );
+    assert.equal(broken.failed(), 1);
+  }
+});
