@@ -58,7 +58,7 @@ published package versions are never overwritten.
   Publish the one-time `@sebastian-software/app-tracking@0.5.0-bootstrap.0`
   placeholder manually with `--access public --tag bootstrap`. It contains no
   client implementation and is separate from the functional product releases.
-  The first functional npm release shares the next Rust version, `0.6.0`.
+  The first functional npm release was `0.6.0`, shared with the Rust crate.
 - In npm, open **@sebastian-software/app-tracking → Settings → Trusted Publisher**.
   Select GitHub Actions, organization `sebastian-software`, repository
   `app-tracking`, workflow filename `publish.yml`, and no environment. Enable

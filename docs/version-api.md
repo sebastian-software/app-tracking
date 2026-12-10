@@ -3,8 +3,11 @@
 This is the version-only contract. The Bunny deployment and rollback procedure
 are described in the [runbook](deployment.md). Update delivery creates no client reporting identity and does not require
 consent to additional usage reporting. Optional aggregate
-[service statistics](service-statistics.md) count eligible functional requests
-without a client probe; DNT/GPC exclude a request from those statistics.
+[service statistics](service-statistics.md) count eligible functional requests.
+The route counts need no client probe, but eligible clients also send their
+running version, OS and OS version, CI flag, and Node.js major by default, and
+standard-mode tools can add a repository–device hash derived from the machine
+ID. DNT/GPC exclude a request from those statistics.
 
 ## Requests and catalog
 
@@ -55,15 +58,18 @@ not require a separate mapping for every package manager.
 Paths are exact and case-sensitive. Encoded names, extra path segments, and
 trailing slashes are rejected. Nonempty query strings, request
 bodies, and transfer-encoded GETs are rejected. An empty `?` is equivalent to no query because Bunny normalizes it before cache lookup. Only GET is supported; there is
-no legacy `/check` route or telemetry endpoint in this slice. For optional
-[service statistics](service-statistics.md), eligible Palamedes requests may
-carry `User-Agent: Palamedes/<version> (<platform>/<os-version>; ci=0; nodejs/24)`.
-The Node.js suffix is optional. The server also accepts requests with only the
-Palamedes version or containing just the Palamedes version and OS. Eligible
-standard-mode requests can also carry `App-Tracking-Repository-Device` with
-a 64-character lowercase hex SHA-256 value. The server requires the full
-Palamedes agent format with the CI flag for the pair and ignores a malformed
-value. The response and cache policy stay the same for all User-Agents and
+no legacy `/check` route on the version API. Opt-in telemetry uses its own
+routes; see the [telemetry API](telemetry-api.md) and
+[event batches](event-batches.md). For optional
+[service statistics](service-statistics.md), eligible requests for any catalog
+tool may carry `User-Agent: <Product>/<version> (<platform>/<os-version>; ci=0; nodejs/24)`,
+for example `Dalo/1.4.2 (macos/15.5; ci=0)`. `<Product>` is the tool's
+canonical product token and must match the requested route's tool. The Node.js
+suffix is optional. The server also accepts requests with only the product
+version or containing just the product version and OS. Eligible standard-mode
+requests can also carry `App-Tracking-Repository-Device` with a 64-character
+lowercase hex SHA-256 value. The server requires the full agent format with
+the CI flag for the pair and ignores a malformed value. The response and cache policy stay the same for all User-Agents and
 pairs. Raw repository URLs or machine IDs, standalone project hashes,
 installation IDs, and invocation counts are excluded from update requests.
 

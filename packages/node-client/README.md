@@ -100,8 +100,10 @@ data. `status()` exposes the saved decision and effective restrictions;
 `deletionPending: false` after delivery indicates acknowledgement. Deletion does
 not automatically enable another reporting identity.
 
-The constructor combines `DO_NOT_TRACK`, `APP_TRACKING_TELEMETRY`, `CI`,
-`CONTINUOUS_INTEGRATION`, and `APP_TRACKING_CI` with explicit host policy.
+The constructor combines `DO_NOT_TRACK`, `APP_TRACKING_TELEMETRY`, the shared
+CI flags, and `APP_TRACKING_CI` with explicit host policy. The
+[environment variable reference](https://github.com/sebastian-software/app-tracking/blob/main/docs/environment-variables.md)
+lists every variable the package reads.
 Environment or host vetoes remain effective over saved consent. CI uses separate
 state and requires both `ciRevision: "telemetry-v1"` and
 `isolatedCiState: true` in addition to its own explicit usage grant. An ordinary
@@ -281,10 +283,15 @@ try {
 ```
 
 `check` accepts `enabled`, `disabled`, or `offline`. The last two perform no
-filesystem or network work. `DO_NOT_TRACK` and `serviceMetrics: false` suppress
-service statistics and use the generic User-Agent while preserving functional
-checks. When service statistics are allowed, Palamedes includes its stable
-version, bounded OS version, CI flag, and Node.js major in the User-Agent. Reporting refusal has no effect on updates. Results contain `latestVersion`, `releaseUrl`, and `stale`; no remote
+filesystem or network work. Service statistics are on by default.
+`DO_NOT_TRACK` and `serviceMetrics: false` suppress them and use the generic
+User-Agent while preserving functional checks. When service statistics are
+allowed, every catalog tool includes its stable version, bounded OS and OS
+version (read from the system), CI flag, and Node.js major in the User-Agent.
+A `repositoryOrigin` callback adds a tool-scoped hash derived from the OS
+machine ID and that origin; supply it only in standard mode, as decided by
+`serviceStatisticsPolicy`. See the
+[service-statistics contract](https://github.com/sebastian-software/app-tracking/blob/main/docs/service-statistics.md). Reporting refusal has no effect on updates. Results contain `latestVersion`, `releaseUrl`, and `stale`; no remote
 shell command is accepted, installed, or executed.
 
 There is one HTTP attempt per due call with the same **200 ms total network

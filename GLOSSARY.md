@@ -3,9 +3,12 @@
 ## Functional service statistics
 
 Shared counts of existing functional requests, reduced directly to reviewed
-route/day/response categories without client identifiers or additional device
-queries. These measure service demand and remain separate from opt-in local
-usage observations. See the [service-statistics contract](docs/service-statistics.md).
+route/day/response categories. The route counts need no extra device access.
+By default, eligible clients also send their running version, OS and OS
+version, a CI flag, and a Node.js major, and standard-mode tools can add a
+tool-scoped repository–device hash derived from the machine ID. These measure
+service demand and remain separate from opt-in local usage observations. See
+the [service-statistics contract](docs/service-statistics.md).
 
 App tracking covers release discovery and voluntary usage measurement for
 developer tools. A tool, an installation, a project, and a person are different

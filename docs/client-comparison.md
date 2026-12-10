@@ -134,9 +134,12 @@ let client = new Client(clientOptions);
 // The package supplies its worker; no reserved CLI argument is needed.
 ```
 
-Rust receives a host-resolved `Policy`; it does not read policy environment
-variables implicitly. Node also combines host options with its documented
-`DO_NOT_TRACK`, `APP_TRACKING_TELEMETRY`, and CI environment vetoes. Neither
+Rust `Client::registered` receives a host-resolved `Policy`; it reads policy
+environment variables only through `cli::policy_from_environment` or
+`Client::hosted`. Node also combines host options with its documented
+`DO_NOT_TRACK`, `APP_TRACKING_TELEMETRY`, and CI environment vetoes. The
+[environment variable reference](environment-variables.md) lists every variable
+each client reads. Neither
 runtime treats configuration or CI detection as ordinary reporting consent.
 CI has separate state and needs an explicit grant, the current revision, and an
 isolated CI root. See [Rust policy](unified-client.md#explicit-ci-authorization)
@@ -146,10 +149,10 @@ and [Node policy](../packages/node-client/README.md#integrate-a-tool).
 
 A basic check needs only the update client.
 Both examples opt out of service statistics while keeping functional checks.
-For Palamedes, enabling service statistics allows both clients to include the
-running stable version, OS, CI flag, and Node.js major when available in the
-User-Agent. Both examples use the generic
-User-Agent even if integrated into Palamedes. The host decides whether a check
+For every catalog tool (`ardo`, `dalo`, `palamedes`, and future catalog tools),
+service statistics are on by default and let both clients include the running
+stable version, OS and OS version, CI flag, and Node.js major when available in
+the User-Agent. Both examples turn them off and use the generic User-Agent. The host decides whether a check
 and a notice fit the current command/output.
 
 **Rust**

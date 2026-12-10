@@ -1,4 +1,4 @@
-# Rust telemetry client: 0.3
+# Rust telemetry client
 
 `app_tracking::telemetry::Client` implements explicit opt-in collection,
 registration, durable batches, and deletion. Import and construction do nothing

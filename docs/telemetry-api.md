@@ -1,7 +1,7 @@
 # Opt-in telemetry contract: v1
 
 Status: implementation contract for issues #6–#12; telemetry is not enabled or
-implemented by this document. Production activation follows the [operations runbook](operations.md); the [0.2 Rust telemetry client](rust-telemetry-client.md)
+implemented by this document. Production activation follows the [operations runbook](operations.md); the [Rust telemetry client](rust-telemetry-client.md)
 is an explicit host API without automatic consumer opt-in. This contract does not certify a production deployment or consent
 flow. [ADR 0004](adr/0004-independent-updates-and-opt-in-telemetry.md) owns the
 decision; [client consent](telemetry-consent.md) and

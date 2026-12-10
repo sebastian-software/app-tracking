@@ -61,7 +61,10 @@ the host maps its analytics disable setting, saved personal `disabled` veto, and
 and in CI, and a saved personal `disabled` veto also suppresses CI service
 statistics. Declining additional local reporting does not disable these
 aggregate functional-request statistics; use `<tool> telemetry disable` or the
-independent service-statistics opt-out.
+independent service-statistics opt-out. `APP_TRACKING_SERVICE_STATISTICS=0`
+(or `false`, `off`, `no`, `disabled`) is the shared opt-out for every tool
+whose host evaluates this policy; see the
+[environment variable reference](environment-variables.md).
 
 ## Repository–device pairs
 
@@ -134,7 +137,7 @@ measurement decision explain the narrower candidates and contrary evidence.
 ## Coverage and delivery
 
 The unit is **version requests handled by the Edge Script**. The private API
-keeps the existing `origin_version_requests` unit identifier. The Palamedes breakdown shows the
+keeps the existing `origin_version_requests` unit identifier. Each per-tool version breakdown shows the
 mix of stable versions among requests that carry a valid version. One install
 can contribute multiple checks, and older clients contribute no version
 breakdown. The server does not attest the reported version. Distribution

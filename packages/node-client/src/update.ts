@@ -96,7 +96,8 @@ export class UpdateClient {
     options: {
       signal?: AbortSignal;
       /** Supply a Git origin only when the host allows standard-mode collection.
-       * The callback runs only for an eligible Palamedes network request. */
+       * The callback runs only for a due network request from a stable version
+       * while service statistics are allowed, for any catalog tool. */
       repositoryOrigin?: () => string | null | undefined | Promise<string | null | undefined>;
     } = {},
   ): Promise<Update | undefined> {

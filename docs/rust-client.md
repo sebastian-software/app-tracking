@@ -1,4 +1,4 @@
-# Rust update client: 0.1
+# Rust update client
 
 The `app-tracking` crate implements the [version API](version-api.md) without
 telemetry. The host configures one service origin, tool, installed SemVer,
@@ -6,11 +6,11 @@ distribution, channel, and local cache directory. Nothing runs on import or
 construction. This is the shared client from issue #3; consumer migration and
 release evidence belong to the adoption issues.
 
-The 0.2 crate additionally implements the explicit
+Since 0.2 the crate also implements the explicit
 [`app_tracking::project` module](project-identity.md) and
 [telemetry lifecycle](rust-telemetry-client.md). Update checks never invoke
-those operations. Existing 0.1 update consumers can upgrade without enabling
-telemetry or changing the update API.
+the telemetry lifecycle. Existing 0.1 update consumers can upgrade without
+enabling telemetry or changing the update API.
 
 ## Host integration
 
@@ -21,10 +21,12 @@ does not create or authorize local usage reporting. Older clients omit the
 header; the independent [service-statistics contract](service-statistics.md)
 owns server behavior.
 
-```toml
-[dependencies]
-app-tracking = "0.1"
+```sh
+cargo add app-tracking
 ```
+
+This adds the current release. Don't pin `0.1`: it predates
+`with_service_metrics` and other APIs on this page.
 
 Use `Tool::new(id, installed, distribution, channel)`, then
 `UpdateClient::new(origin, cache_dir, tool)` and `check(mode)`. The crate README
@@ -135,6 +137,7 @@ cargo test --locked --workspace
 cargo build --locked --examples
 node scripts/check-rust-consumer.ts
 node scripts/check-rust-telemetry.ts
+node scripts/check-rust-background.ts
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 cargo package --locked -p app-tracking
 ```

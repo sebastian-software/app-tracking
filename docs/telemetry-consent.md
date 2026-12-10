@@ -1,6 +1,6 @@
 # Telemetry consent and client behavior: v1
 
-The [0.2 Rust client](rust-telemetry-client.md) implements this contract through
+The [Rust telemetry client](rust-telemetry-client.md) implements this contract through
 explicit host calls. Production telemetry and consumer controls are not enabled
 by this library implementation. The
 [wire contract](telemetry-api.md) owns requests and exact time boundaries;
