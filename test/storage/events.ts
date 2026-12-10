@@ -236,6 +236,12 @@ export async function eventIntegration(admin: string, runtime: string) {
       method: "DELETE",
       headers: { Authorization: `Bearer ${token}`, "App-Tracking-Tool": "ferriki" },
     });
+    assert.notEqual(
+      await sql(
+        `SELECT count(*) FROM app_tracking.event_quotas_v1 WHERE tool_id='ferriki' AND principal=${q(id)}`,
+      ),
+      "0",
+    );
     assert.equal((await handle(deletion)).status, 204);
     assert.equal(
       await sql(
@@ -243,8 +249,67 @@ export async function eventIntegration(admin: string, runtime: string) {
       ),
       "0",
     );
+    // Deletion keeps no per-day quota and only a minimal tombstone.
+    assert.equal(
+      await sql(
+        `SELECT count(*) FROM app_tracking.event_quotas_v1 WHERE tool_id='ferriki' AND principal=${q(id)}`,
+      ),
+      "0",
+    );
+    assert.equal(
+      await sql(
+        `SELECT NOT active AND consented_at IS NULL AND mode IS NULL FROM app_tracking.event_installations_v1 WHERE tool_id='ferriki' AND installation_id=${q(id)}`,
+      ),
+      "t",
+    );
     assert.equal((await handle(request(value))).status, 410);
-    checks += 3;
+    assert.equal((await handle(deletion)).status, 204);
+    checks += 6;
+    phase = "pending_deletion";
+    // A purge the client abandons after 202 still finishes in scheduled maintenance.
+    const pendingId = hex();
+    const pending = { ...value, installation_id: pendingId, batch_id: hex() };
+    assert.equal((await handle(request(pending))).status, 200);
+    await sql(`INSERT INTO app_tracking.event_batches_v1(tool_id,batch_id,content_hash,collection,installation_id,mode)
+      SELECT 'ferriki',encode(sha256(convert_to(${q(pendingId)}||g,'UTF8')),'hex'),${q("0".repeat(64))},'opt_in',${q(pendingId)},'local'
+      FROM generate_series(1,150) g`);
+    const pendingDeletion = () =>
+      handle(
+        new Request(`https://fixture.example/v1/event-installations/${pendingId}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}`, "App-Tracking-Tool": "ferriki" },
+        }),
+      );
+    assert.equal((await pendingDeletion()).status, 202);
+    const remaining = () =>
+      sql(
+        `SELECT count(*) FROM app_tracking.event_batches_v1 WHERE tool_id='ferriki' AND installation_id=${q(pendingId)}`,
+      );
+    assert.equal(await remaining(), "51");
+    for (let page = 0; page < 10 && (await remaining()) !== "0"; page++)
+      await sql("SELECT app_tracking.maintain_events_v1(100)");
+    assert.equal(await remaining(), "0");
+    assert.equal(
+      await sql(
+        `SELECT count(*) FROM app_tracking.event_installations_v1 WHERE tool_id='ferriki' AND installation_id=${q(pendingId)}`,
+      ),
+      "1",
+    );
+    assert.equal((await pendingDeletion()).status, 204);
+    checks += 5;
+    phase = "quota_retention";
+    // Ingestion reads only the last seven days; maintenance keeps one spare day.
+    const today = Math.floor(Date.now() / 86400000);
+    await sql(`INSERT INTO app_tracking.event_quotas_v1 VALUES
+      ('test-events','baseline:ci',${today - 8},1),('test-events','baseline:ci',${today - 7},1)`);
+    await sql("SELECT app_tracking.maintain_events_v1(100)");
+    assert.equal(
+      await sql(
+        "SELECT string_agg(day::text,',' ORDER BY day) FROM app_tracking.event_quotas_v1 WHERE tool_id='test-events' AND principal='baseline:ci'",
+      ),
+      String(today - 7),
+    );
+    checks++;
     phase = "rust_consumer";
     // A real Rust executable downloads over HTTP and its short-lived worker
     // sends a batch through this handler into the unprivileged SQL boundary.
