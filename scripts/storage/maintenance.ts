@@ -1,10 +1,17 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { psql } from "./psql.ts";
 import { record, policy } from "../../src/telemetry/contract.ts";
+
+// Deletions and permission changes briefly share the history lock with legacy
+// maintenance. A busy page is retried with bounded backoff so short-lived
+// contention cannot abort the whole retention run.
+const BUSY_RETRY_DELAYS_MS = [250, 500, 1000, 2000, 4000, 8000];
 
 export async function runMaintenance(
   url: string,
   maxPages = policy.maintenance_max_pages,
   batchSize = policy.maintenance_page_rows,
+  busyRetryDelays: readonly number[] = BUSY_RETRY_DELAYS_MS,
 ) {
   if (
     !Number.isInteger(maxPages) ||
@@ -64,6 +71,7 @@ export async function runMaintenance(
     tombstones_deleted: 0,
     complete: false,
   };
+  let busyRetries = 0;
   for (let page = 0; page < maxPages; page++) {
     const value: unknown = JSON.parse(
       await psql(
@@ -71,13 +79,16 @@ export async function runMaintenance(
         `BEGIN; SET LOCAL statement_timeout='2500ms'; SELECT app_tracking.maintain_v1(${batchSize}); COMMIT;`,
       ),
     );
-    if (
-      !record(value) ||
-      typeof value.more !== "boolean" ||
-      typeof value.busy !== "boolean" ||
-      value.busy
-    )
+    if (!record(value) || typeof value.more !== "boolean" || typeof value.busy !== "boolean")
       throw new Error("Maintenance could not make progress");
+    if (value.busy) {
+      const wait = busyRetryDelays[busyRetries++];
+      if (wait === undefined) throw new Error("Maintenance could not make progress");
+      await delay(wait);
+      page--; // A busy page did no work and does not consume the page budget.
+      continue;
+    }
+    busyRetries = 0;
     for (const key of [
       "usage_deleted",
       "receipts_deleted",

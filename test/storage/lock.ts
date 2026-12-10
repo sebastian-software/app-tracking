@@ -17,6 +17,10 @@ export function withUsageLock(url: string, id: string, work: () => Promise<void>
     work,
   );
 }
+export function withAdvisoryLock(url: string, key: number, work: () => Promise<void>) {
+  if (!Number.isSafeInteger(key)) throw new Error("Invalid advisory lock key");
+  return withLockedSQL(url, `SELECT pg_advisory_xact_lock(${key});`, work);
+}
 async function withLockedSQL(url: string, statement: string, work: () => Promise<void>) {
   let readyResolve!: () => void, readyReject!: (e: Error) => void;
   const ready = new Promise<void>((resolve, reject) => {
