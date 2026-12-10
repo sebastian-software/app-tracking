@@ -48,7 +48,10 @@ a newer choice. Expired affirmative requests require a fresh explicit choice;
 an old offline withdrawal remains valid. Turning ordinary reporting off also
 saves a pending history withdrawal. The host must synchronize it through its
 settings command or request ordinary authenticated deletion. Deletion and
-identity expiry remove server permission metadata and invalidate summaries.
+identity expiry remove server permission metadata. They invalidate summaries
+only for an identity with an enabled history permission, and only for months
+from its `eligible_from` date through its last activity. Removing an identity
+that never held history permission leaves finalized months unchanged.
 
 The optional history state is omitted until used. Older SDKs can read ordinary
 unchanged state; a downgrade after using history fails closed on the additional
