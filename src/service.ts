@@ -1,6 +1,6 @@
 import { createHandler } from "./handler.ts";
 import { failure } from "./telemetry/contract.ts";
-import type { UpstreamOptions } from "./upstream.ts";
+import type { ResolverOptions } from "./resolver.ts";
 import type { VersionObserver } from "./service-metrics.ts";
 import type { VersionCache } from "./version-cache.ts";
 
@@ -10,7 +10,7 @@ type Handler = (request: Request) => Promise<Response>;
 // depends on the telemetry credential or database being available.
 export function createService(
   telemetry: () => Handler | undefined,
-  options: Partial<UpstreamOptions> = {},
+  options: Partial<ResolverOptions> = {},
   reporting: () => Handler | undefined = () => undefined,
   observer?: VersionObserver,
   cache?: () => VersionCache | undefined,

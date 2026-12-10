@@ -1,12 +1,16 @@
 import { catalog } from "./catalog.ts";
 import { errorResponse, type VersionResponse } from "./contract.ts";
-import { createResolver, FRESH_SECONDS, MAX_AGE_SECONDS } from "./resolver.ts";
-import type { UpstreamOptions } from "./upstream.ts";
+import {
+  createResolver,
+  FRESH_SECONDS,
+  MAX_AGE_SECONDS,
+  type ResolverOptions,
+} from "./resolver.ts";
 import { observeVersion, type VersionObserver } from "./service-metrics.ts";
 import type { VersionCache } from "./version-cache.ts";
 
 export function createHandler(
-  options: Partial<UpstreamOptions> = {},
+  options: Partial<ResolverOptions> = {},
   observer?: VersionObserver,
   cache?: () => VersionCache | undefined,
 ) {
