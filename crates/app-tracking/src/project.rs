@@ -152,10 +152,16 @@ fn run_git_config(
 ) -> Option<(std::process::ExitStatus, Vec<u8>, u64)> {
     let mut output = tempfile::tempfile().ok()?;
     let stderr = tempfile::tempfile().ok()?;
+    // Git never starts inside the inspected repository: a program planted there
+    // must not shadow Git through a relative PATH entry. `-C` selects the
+    // repository instead. Windows already excludes the working directory from
+    // Rust's program search, so the host's directory is kept there.
+    let directory = std::path::absolute(directory).ok()?;
     let mut command = Command::new("git");
+    command.arg("-C").arg(&directory).args(args);
+    #[cfg(unix)]
+    command.current_dir("/");
     command
-        .args(args)
-        .current_dir(directory)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .stdin(Stdio::null())

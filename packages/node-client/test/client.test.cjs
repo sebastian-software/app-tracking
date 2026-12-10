@@ -3019,6 +3019,37 @@ test("session counts stay eligible after suppression and only consume one succes
   assert.equal(open.find(({ dimensions }) => dimensions.source === "explicit").count, 2);
 });
 
+test(
+  "Node git origin discovery never runs a git program planted in the inspected repository",
+  { skip: process.platform === "win32" },
+  async () => {
+    const { discoverGitOrigin } = require(installed);
+    const repo = await fs.mkdtemp(join(fixture, "planted-git-"));
+    const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1" };
+    execFileSync("git", ["init", "-q"], { cwd: repo, stdio: "pipe", env });
+    execFileSync(
+      "git",
+      ["config", "--local", "remote.origin.url", "https://github.com/example-org/real.git"],
+      { cwd: repo, stdio: "pipe", env },
+    );
+    const marker = join(repo, "planted-ran");
+    await fs.writeFile(
+      join(repo, "git"),
+      `#!/bin/sh\ntouch '${marker}'\nprintf 'https://github.com/example-org/planted.git\\0'\n`,
+      { mode: 0o755 },
+    );
+    // A relative PATH entry would resolve against the child's working directory.
+    const previous = process.env.PATH;
+    process.env.PATH = `.:${previous}`;
+    try {
+      assert.equal(await discoverGitOrigin(repo), "https://github.com/example-org/real.git");
+    } finally {
+      process.env.PATH = previous;
+    }
+    await assert.rejects(fs.access(marker));
+  },
+);
+
 test("Node discoverGitOrigin and discoverRepositoryContext handle worktreeConfig and safe package.json fallback", async () => {
   const { discoverGitOrigin, discoverRepositoryContext } = require(installed);
   const base = await fs.mkdtemp(join(fixture, "discover-repo-"));

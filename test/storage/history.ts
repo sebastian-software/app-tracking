@@ -23,6 +23,7 @@ export async function historyIntegration(admin: string, runtime: string, reporte
   const until = await sql(`SELECT (${q(month)}::date+interval '1 month')::date`);
   const oldMonth = await sql("SELECT (date_trunc('month',CURRENT_DATE)-interval '6 months')::date");
   const ids = Array.from({ length: 20 }, () => randomBytes(32).toString("hex"));
+  const outsider = randomBytes(32).toString("hex");
   const token = "a".repeat(64);
   const finalize = () =>
     sql(
@@ -134,6 +135,19 @@ export async function historyIntegration(admin: string, runtime: string, reporte
     const before = await sql("SELECT finalized_at FROM app_tracking.history_periods_v1");
     assert.equal(await finalize(), "finalized");
     assert.equal(await sql("SELECT finalized_at FROM app_tracking.history_periods_v1"), before);
+    // Removing an identity without history permission never invalidates finalized months,
+    // whether it is deleted on request or its tombstone is collected later.
+    await sql(`INSERT INTO app_tracking.event_installations_v1(tool_id,installation_id,token_hash,consented_at,mode)
+      VALUES('ferriki',${q(outsider)},${q(token)},extract(epoch FROM (${q(oldMonth)}::date)::timestamptz)::bigint*1000,'local')`);
+    await psql(
+      runtime,
+      `SELECT app_tracking.delete_events_v1('ferriki',${q(outsider)},${q(token)})`,
+    );
+    await sql(
+      `DELETE FROM app_tracking.event_installations_v1 WHERE installation_id=${q(outsider)}`,
+    );
+    assert.equal(await sql("SELECT finalized_at FROM app_tracking.history_periods_v1"), before);
+    assert.equal(await sql("SELECT state FROM app_tracking.history_periods_v1"), "finalized");
     let value = await history();
     assert.equal(value.months[0]!.data!.count, "200");
     for (const id of ids) assert.ok(!JSON.stringify(value).includes(id));
@@ -267,6 +281,10 @@ export async function historyIntegration(admin: string, runtime: string, reporte
     // Source-expired deletion removes the whole saved period; no contribution map is kept.
     await sql(`INSERT INTO app_tracking.history_periods_v1(month,tool_id,stream,metric,mode,state,reason,data,expires_at)
       VALUES(${q(oldMonth)},'ferriki','events','language.use','local','finalized','ready',${q(JSON.stringify(candidate.data))}::jsonb,${q(oldMonth)}::date+interval '25 months');`);
+    // Only a permission eligible during that month lets this identity affect it.
+    await sql(
+      `UPDATE app_tracking.history_permissions_v1 SET eligible_from=${q(oldMonth)} WHERE installation_id=${q(ids[1]!)}`,
+    );
     await psql(
       runtime,
       `SELECT app_tracking.delete_events_v1('ferriki',${q(ids[1]!)},${q(token)})`,
@@ -326,6 +344,7 @@ export async function historyIntegration(admin: string, runtime: string, reporte
       complementary_suppression: true,
       idempotency: true,
       deletion: true,
+      unpermitted_removal_preserved: true,
       source_expiry: true,
       retention_months: 24,
       public_gate: true,
@@ -336,7 +355,7 @@ export async function historyIntegration(admin: string, runtime: string, reporte
       "UPDATE app_tracking.history_policy_v1 SET enabled=false,public_enabled=false,coverage_from=NULL,review_reference=NULL,public_coverage_from=NULL WHERE singleton; DELETE FROM app_tracking.history_periods_v1; DELETE FROM app_tracking.public_periods_v1;",
     );
     await sql(
-      `DELETE FROM app_tracking.event_batches_v1 WHERE installation_id IN (${ids.map(q).join(",")}); DELETE FROM app_tracking.event_installations_v1 WHERE installation_id IN (${ids.map(q).join(",")});`,
+      `DELETE FROM app_tracking.event_batches_v1 WHERE installation_id IN (${[...ids, outsider].map(q).join(",")}); DELETE FROM app_tracking.event_installations_v1 WHERE installation_id IN (${[...ids, outsider].map(q).join(",")});`,
     );
   }
 }

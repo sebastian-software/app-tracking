@@ -5,7 +5,8 @@ import { runMaintenance } from "../../scripts/storage/maintenance.ts";
 import { createTelemetryHandler } from "../../src/telemetry/handler.ts";
 import { canonicalBatch, batch as validateBatch, sha256 } from "../../src/telemetry/contract.ts";
 import { uuid7, maxRows } from "./fixture.ts";
-import { withUsageLock } from "./lock.ts";
+import { setTimeout as delay } from "node:timers/promises";
+import { withAdvisoryLock, withUsageLock } from "./lock.ts";
 import { integrationStorage } from "./adapter.ts";
 
 export async function deletionIntegration(admin: string, runtime: string) {
@@ -185,6 +186,20 @@ export async function deletionIntegration(admin: string, runtime: string) {
     assert.equal((await runMaintenance(admin, 100, 1000)).complete, true);
     await expect(await del(large), 204);
     checks++;
+    phase = "busy_retry";
+    // Sustained contention on the shared history lock fails only after bounded retries.
+    await withAdvisoryLock(admin, 741391606, async () => {
+      await assert.rejects(runMaintenance(admin, 100, 1000, [1, 1]));
+    });
+    // Brief contention is retried instead of aborting the retention run.
+    let maintenance!: ReturnType<typeof runMaintenance>;
+    await withAdvisoryLock(admin, 741391606, async () => {
+      maintenance = runMaintenance(admin, 100, 1000, Array<number>(40).fill(250));
+      maintenance.catch(() => {});
+      await delay(500);
+    });
+    assert.equal((await maintenance).complete, true);
+    checks += 2;
     phase = "volume_seed";
     const volume = await fresh();
     await seed(volume, 32768, 1);

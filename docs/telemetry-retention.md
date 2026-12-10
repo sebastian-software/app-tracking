@@ -183,9 +183,10 @@ The additive monthly-history implementation remains disabled pending its
 released disclosure and risk assessment. When activated, only separately
 permitted future observations can produce screened summaries retained for 24
 months after month end. Additional permission metadata follows the active
-reporting identity lifecycle. Withdrawal, deletion and expiry invalidate entire
-potentially affected months; no contribution map survives the 90-day source
-window. See the [full contract](monthly-history.md) for unavailable periods,
+reporting identity lifecycle. Withdrawal, deletion and expiry of a permitted
+identity invalidate entire potentially affected months, starting at its
+eligibility date; no contribution map survives the 90-day source window.
+Identities without history permission never invalidate summaries. See the [full contract](monthly-history.md) for unavailable periods,
 physical cleanup and recovery. This does not extend ordinary usage consent.
 
 ## Separately permitted shared profiles
