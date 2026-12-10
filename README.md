@@ -28,9 +28,16 @@ current shipped event catalog requires opt-in:
   usage-reporting identity, project hash, counters, or queue. CI reporting
   requires a separate explicit opt-in.
 - **Updates work without reporting.** The update client checks public release
-  metadata without a reporting identity. Catalog tools can attach a tool-scoped
-  repository–device statistic in standard mode. The check never installs or
-  executes an update.
+  metadata without a reporting identity. The check never installs or executes
+  an update.
+- **Update checks carry service statistics by default.** Unless turned off,
+  eligible checks read the OS version and send the running version, OS and OS
+  version, a CI flag, and a Node.js major when available. In standard mode, before any
+  personal reporting decision, catalog tools can also attach a tool-scoped
+  hash derived from the OS machine ID and the Git origin. The raw machine ID
+  and origin stay local. `DO_NOT_TRACK`, `<tool> telemetry disable`, or the
+  service-statistics opt-out turn this off while keeping updates. See
+  [service statistics](docs/service-statistics.md).
 - **You can inspect and change your choice.** Integrating tools must expose
   status, an unsent-payload preview, disable, and deletion controls. Disabling
   stops collection and upload and discards unsent usage. Deletion is a separate
@@ -288,6 +295,8 @@ describes service-first rollout and verification.
 
 Questions, corrections, and integration ideas are welcome in
 [GitHub issues](https://github.com/sebastian-software/app-tracking/issues).
+Report vulnerabilities privately as described in the [security policy](SECURITY.md),
+and see the [contributing guide](CONTRIBUTING.md) for setup and checks.
 The [delivery tracker](https://github.com/sebastian-software/app-tracking/issues/17)
 connects implementation work and its acceptance evidence. Repository work uses
 [US English](docs/adr/0001-english-project-language.md); examples use synthetic
@@ -300,6 +309,8 @@ identifiers rather than real telemetry or private infrastructure details.
 | The same task in Rust and Node.js  | [Paired client examples](docs/client-comparison.md), [parity rules and exceptions](docs/client-parity.md)                                                                                                   |
 | Unified metrics and downloads      | [Unified client](docs/unified-client.md), [event batches](docs/event-batches.md), [current catalog](contracts/event-catalog.json)                                                                           |
 | Terms and design decisions         | [Glossary](GLOSSARY.md), [ADRs](docs/adr/README.md), [RFCs](docs/rfcs/README.md)                                                                                                                            |
+| Client environment variables       | [Environment variable reference](docs/environment-variables.md)                                                                                                                                             |
+| Contributing and security reports  | [Contributing guide](CONTRIBUTING.md), [security policy](SECURITY.md)                                                                                                                                       |
 | Consent, fields, and data lifetime | [Consent](docs/telemetry-consent.md), [API](docs/telemetry-api.md), [retention](docs/telemetry-retention.md), [project identity](docs/project-identity.md)                                                  |
 | Service architecture and adoption  | [Service and data model](docs/rfcs/0001-service-api-and-data-model.md), [client and measurement](docs/rfcs/0002-client-consent-and-measurement.md), [migration](docs/rfcs/0003-deployment-and-migration.md) |
 | Deployments and releases           | [Deployment](docs/deployment.md), [product releases](docs/releasing.md), [operations](docs/operations.md)                                                                                                   |

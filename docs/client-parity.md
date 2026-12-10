@@ -110,6 +110,30 @@ choice; Rust hosts retain legacy controls for existing v1 state. The shared v2
 format and its cross-runtime tests provide the common path without changing
 released v1 behavior.
 
+## Known gaps
+
+### Implicit environment reads
+
+The [environment variable reference](environment-variables.md) lists what each
+client reads. Two differences are not yet resolved and are tracked in
+[#174](https://github.com/sebastian-software/app-tracking/issues/174):
+
+- Node's `UpdateClient` reads `DO_NOT_TRACK` itself and treats any nonempty
+  value except exactly `0` or `false` as set (case-sensitive). Rust's
+  `UpdateClient` doesn't read it; the host maps it to
+  `with_service_metrics(false)`.
+- Node's `Client` and `CliClient` apply `DO_NOT_TRACK`, `APP_TRACKING_TELEMETRY`,
+  the CI flags, and `APP_TRACKING_CI` on every construction. Rust's
+  `Client::registered` uses only the host's `Policy`; the host has to call
+  `cli::policy_from_environment` or use `Client::hosted` to get the same vetoes.
+
+Reason: each client grew its policy entry points separately, and both behaviors
+are released. Affected behavior: the same host integration can send service
+statistics or record usage from Rust where Node would apply an environment veto.
+Acceptance criteria: pick one behavior for each entry point, add a shared
+fixture case under `contracts/`, and implement it in both clients, or record
+it here as an intentional difference.
+
 ## Maintaining the baseline
 
 Update these notes when a gap is closed or a deliberate exception is introduced.

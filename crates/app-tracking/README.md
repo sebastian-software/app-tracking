@@ -106,20 +106,32 @@ for state permissions, copied/missing files, reset, and the 90-day lifecycle.
 
 ## Aggregate service statistics
 
-The version service can count existing functional requests by reviewed route
-and response category, without client identifiers or device probes. This is
-independent of detailed usage consent. Call
-`UpdateClient::with_service_metrics(false)` to send `DNT: 1` while preserving
-updates. Map the host's analytics opt-out and `DO_NOT_TRACK` to this setting.
-The library never reads policy environment variables implicitly.
+The version service counts existing functional requests by reviewed route and
+response category. These route counts need no extra device access. Service
+statistics are on by default and independent of detailed usage consent. With
+them allowed, a check from a stable release of a catalog tool (`ardo`, `dalo`,
+`palamedes`, and future catalog tools) also reads the OS version and sends the
+running version, OS and OS version, a CI flag, and, when an npm launcher
+supplies it, the Node.js major in the User-Agent. When the host passes a Git origin to
+`check_with_repository_origin`, the check also sends a tool-scoped SHA-256
+hash derived from the OS machine ID and that origin. Hosts pass one only in
+standard mode, with no personal reporting decision
+(`ServiceStatisticsPolicy::repository_device_statistics_allowed`); the
+`HostedCliConfig` CI update worker applies that rule itself. Plain `check`
+never sends the hash.
+
+Call `UpdateClient::with_service_metrics(false)` to send `DNT: 1` and the
+generic User-Agent while preserving updates. Map the host's analytics opt-out
+and `DO_NOT_TRACK` to this setting; `ServiceStatisticsPolicy` combines them
+with `APP_TRACKING_SERVICE_STATISTICS` and saved reporting state.
 See the [service-statistics contract](https://github.com/sebastian-software/app-tracking/blob/main/docs/service-statistics.md)
 for fields, origin-only coverage, retention, and deployment controls.
 
 ## Update checks
 
 The synchronous update client uses a public version API with a separate cache.
-It creates no installation identity, project hash, usage counter, or telemetry
-request. The update API from 0.1 remains compatible.
+It creates no installation identity, reporting project hash, usage counter, or
+telemetry request; the optional repository–device statistic is described above. The update API from 0.1 remains compatible.
 
 ```rust,no_run
 use app_tracking::{Mode, Tool, UpdateClient};
@@ -141,9 +153,10 @@ if let Ok(Some(update)) = client.check(Mode::Enabled) {
 The example origin is a placeholder. The host selects its service endpoint,
 cache directory, eligibility, and installation-specific instructions. Only tool,
 distribution, and channel are sent in the GET path, with an optional opaque
-ETag. When service statistics are allowed, Palamedes sends its stable version
-and bounded OS, CI, and npm launcher Node.js major values in the User-Agent.
-Other requests use the generic client User-Agent.
+ETag. When service statistics are allowed, every catalog tool sends its stable
+version and bounded OS, CI, and npm launcher Node.js major values in the
+User-Agent. Prereleases and requests with service statistics turned off use
+the generic client User-Agent.
 Version comparison runs locally using SemVer precedence. Build metadata
 cannot trigger an update.
 
@@ -162,7 +175,11 @@ validation. A stale result does not reset successful freshness.
 
 `Mode::Disabled` and `Mode::Offline` perform no network or filesystem access and
 offer no notice. Map the host's environment/configuration, CI, JSON, and terminal
-policies to these modes; the library imposes no environment-variable names.
+policies to these modes. `UpdateClient` reads only the CI flags and
+`APP_TRACKING_NPM_NODE_MAJOR` (plus `PALAMEDES_NPM_NODE_MAJOR` for Palamedes)
+for its User-Agent; the opt-in helpers in `client` read the shared policy
+variables. See the
+[environment variable reference](https://github.com/sebastian-software/app-tracking/blob/main/docs/environment-variables.md).
 Treat errors as advisory and preserve the command's stdout and exit status.
 
 An OS file lock prevents concurrent checks and duplicate notices without
@@ -183,10 +200,10 @@ the disclosure, resolves policy, and designates one native invocation owner.
 There is no implicit reporting or consent from an update check. CI requires a
 separate explicit isolated scope; offline can count locally after consent.
 
-Use the [telemetry integration guide](https://github.com/sebastian-software/app-tracking/blob/app-tracking-v0.3.0/docs/rust-telemetry-client.md)
+Use the [telemetry integration guide](https://github.com/sebastian-software/app-tracking/blob/main/docs/rust-telemetry-client.md)
 for the API, state ownership, privacy boundaries, and known delivery losses.
 `app_tracking::project` normalizes repository context lazily after consent; see
-[normalization v1](https://github.com/sebastian-software/app-tracking/blob/app-tracking-v0.3.0/docs/project-identity.md)
+[normalization v1](https://github.com/sebastian-software/app-tracking/blob/main/docs/project-identity.md)
 and the packaged golden fixtures. `run_in_background` durably records counts
 and launches at most one due request in a short-lived copy of the same binary.
 The host must handle `BACKGROUND_WORKER_ARGUMENT` before normal command parsing
@@ -197,7 +214,7 @@ legacy `run` API remains synchronous with its original 200 ms deadline.
 Production telemetry enablement and consumer adoption are separate steps.
 
 The update integration guide and release procedure live in the
-[repository documentation](https://github.com/sebastian-software/app-tracking/blob/app-tracking-v0.3.0/docs/rust-client.md).
+[repository documentation](https://github.com/sebastian-software/app-tracking/blob/main/docs/rust-client.md).
 Licensed under MIT OR Apache-2.0.
 
 Public monthly totals require a third independent choice, after ordinary and
