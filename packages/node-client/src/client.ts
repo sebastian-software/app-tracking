@@ -80,6 +80,16 @@ const bool = (value: unknown) => {
 const REMINDER_DELAYS = [1, 3, 7, 14, 30, 90] as const;
 const LEGACY_REMINDER_STEP = 3;
 
+// Option objects for clients that must act on personal state even in CI.
+const personalStateOptions = new WeakSet<ClientOptions>();
+
+/** @internal Build a client bound to personal (non-CI) state regardless of CI
+ * environment detection. Only for withdrawals, disabling, and deletion. */
+export function personalStateClient(options: ClientOptions): Client {
+  personalStateOptions.add(options);
+  return new Client(options);
+}
+
 export class Client {
   #options: ClientOptions;
   #directory: string;
@@ -113,6 +123,11 @@ export class Client {
     if (options.projectContext !== undefined && typeof options.projectContext !== "function")
       fail("Configuration");
     const policy = resolvePolicy(options.policy);
+    if (personalStateOptions.has(options)) {
+      policy.ci = false;
+      policy.isolatedCiState = false;
+      policy.ciRevision = undefined;
+    }
     this.#options = { ...options, origin, policy, interaction: options.interaction ?? "terminal" };
     this.#scope = `${origin}\n${options.tool}\n${policy.ci ? "ci" : "local"}`;
     this.#metricScope = hash(canonical(definitions[options.tool]));

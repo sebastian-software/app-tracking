@@ -57,7 +57,9 @@ publication.
 `UpdateClient::with_service_metrics(false)` sends DNT while preserving updates;
 the host maps its analytics disable setting, saved personal `disabled` veto, and
 `DO_NOT_TRACK` to this builder (centralized in `ServiceStatisticsPolicy` /
-`serviceStatisticsPolicy`). The service statistics control works both locally
+`serviceStatisticsPolicy`). Rust's `HostedCliConfig::update_client()` and
+Node's `CliClient` apply this policy before each update request and fail closed
+when saved state cannot be read. The service statistics control works both locally
 and in CI, and a saved personal `disabled` veto also suppresses CI service
 statistics. Declining additional local reporting does not disable these
 aggregate functional-request statistics; use `<tool> telemetry disable` or the

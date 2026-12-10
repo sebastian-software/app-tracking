@@ -56,7 +56,13 @@ independent CI grants. Both also test interactive reconsideration of a saved
 refusal, a fresh affirmative answer after disabling, and generation-safe
 refusals. An explicit CI action requires the current disclosure revision,
 isolated state, and a real operator grant. Repeating deletion preserves the
-pending retry schedule. The same hosted-service notice and reminder template are packaged in both SDKs.
+pending retry schedule. When a CI variable is set but CI reporting is not
+configured, the delegated `telemetry` command's `disable`, `delete`, and
+history/publication withdrawals act on the personal state instead of an unused
+`ci` namespace (`personalControlsInUnconfiguredCi`). Rust's
+`HostedCliConfig::update_client()` and Node's `CliClient` apply the saved
+personal `disabled` veto and `APP_TRACKING_SERVICE_STATISTICS` before an update
+request (`updateServiceStatistics`). The same hosted-service notice and reminder template are packaged in both SDKs.
 Both SDKs now share:
 
 - Generalized extended update-request service statistics for all catalog tools (`<Product>/<version> (<platform>; ci=<0|1>[; nodejs/<major>])`) and tool-scoped repository–device hashes (`<tool>-repository-device-v1\0`), verified against `contracts/update-client.json` and `contracts/repository-device.fixture.json`.
