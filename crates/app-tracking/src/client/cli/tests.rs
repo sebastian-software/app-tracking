@@ -773,4 +773,239 @@ fn service_statistics_policy_respects_personal_disabled_veto_in_ci() {
     }
 }
 
+fn fixture_action(args: &[serde_json::Value]) -> TelemetryAction {
+    let args: Vec<&str> = args.iter().map(|arg| arg.as_str().unwrap()).collect();
+    match args.as_slice() {
+        ["enable", "--accept"] => TelemetryAction::Enable { accept: true },
+        ["disable"] => TelemetryAction::Disable,
+        ["delete"] => TelemetryAction::Delete,
+        ["history", "enable", "--accept"] => {
+            TelemetryAction::History(ScopeAction::Enable { accept: true })
+        }
+        ["history", "disable"] => TelemetryAction::History(ScopeAction::Disable),
+        ["publication", "enable", "--accept"] => {
+            TelemetryAction::Publication(ScopeAction::Enable { accept: true })
+        }
+        ["publication", "disable"] => TelemetryAction::Publication(ScopeAction::Disable),
+        other => panic!("unknown fixture action: {other:?}"),
+    }
+}
+
+#[test]
+fn personal_controls_act_on_personal_state_in_unconfigured_ci() {
+    const PHASE_ENV: &str = "APP_TRACKING_TEST_CI_FALLBACK_PHASE";
+    const ROOT_ENV: &str = "APP_TRACKING_TEST_CI_FALLBACK_ROOT";
+    const TEST_NAME: &str =
+        "client::cli::tests::personal_controls_act_on_personal_state_in_unconfigured_ci";
+    let contract: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/cli-settings.json")).unwrap();
+    let scenarios = contract["personalControlsInUnconfiguredCi"]
+        .as_array()
+        .unwrap();
+    let config = |root: PathBuf| {
+        HostedCliConfig::new("dalo", "1.4.2", "dalo telemetry", "Help prioritize Dalo.")
+            .with_origin("http://127.0.0.1:1")
+            .with_state_root(root)
+            .with_ci_state_dir_env_var("DALO_TELEMETRY_CI_STATE")
+            .with_offline(true)
+            .with_interactive(false)
+    };
+
+    if let Ok(phase) = std::env::var(PHASE_ENV) {
+        let base = PathBuf::from(std::env::var_os(ROOT_ENV).unwrap());
+        assert_eq!(is_ci_environment(), phase == "ci");
+        for (index, case) in scenarios.iter().enumerate() {
+            let config = config(base.join(index.to_string()));
+            for step in case[phase.as_str()].as_array().unwrap() {
+                execute_telemetry(
+                    &config,
+                    fixture_action(step.as_array().unwrap()),
+                    OutputMode::Json,
+                )
+                .unwrap_or_else(|error| panic!("{case}: {error:?}"));
+            }
+        }
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    for (phase, ci) in [("local", None), ("ci", Some("1"))] {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", TEST_NAME]);
+        for key in [
+            "CI",
+            "CONTINUOUS_INTEGRATION",
+            "GITHUB_ACTIONS",
+            "GITLAB_CI",
+            "BUILDKITE",
+            "CIRCLECI",
+            "JENKINS_URL",
+            "TF_BUILD",
+            "DO_NOT_TRACK",
+            "APP_TRACKING_TELEMETRY",
+            "APP_TRACKING_SERVICE_STATISTICS",
+            "APP_TRACKING_CI",
+            "APP_TRACKING_CI_STATE_DIR",
+            "APP_TRACKING_STATE_DIR",
+            "DALO_TELEMETRY_CI_STATE",
+        ] {
+            cmd.env_remove(key);
+        }
+        cmd.env(PHASE_ENV, phase).env(ROOT_ENV, dir.path());
+        if let Some(value) = ci {
+            cmd.env("CI", value);
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "phase={phase}\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    for (index, case) in scenarios.iter().enumerate() {
+        let root = dir.path().join(index.to_string());
+        let personal = Client::registered("http://127.0.0.1:1", &root, "dalo", "1.4.2")
+            .unwrap()
+            .with_policy(Policy {
+                offline: true,
+                ..Policy::default()
+            });
+        let status = serde_json::to_value(personal.status().unwrap()).unwrap();
+        assert_eq!(status["decision"], case["decision"], "{case}");
+        assert_eq!(status["collect_opt_in"], case["collect"], "{case}");
+        assert_eq!(status["disabled"], case["disabled"], "{case}");
+        assert_eq!(status["deletion_pending"], case["pending"], "{case}");
+        let history = serde_json::to_value(personal.history_status().unwrap()).unwrap();
+        assert_eq!(history["decision"], case["history"], "{case}");
+        let publication = serde_json::to_value(personal.public_usage_status().unwrap()).unwrap();
+        assert_eq!(publication["decision"], case["publication"], "{case}");
+        // No command may create an unused CI namespace beside the personal state.
+        let mut pending = vec![root];
+        while let Some(path) = pending.pop() {
+            for entry in std::fs::read_dir(&path).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    assert_ne!(
+                        entry.file_name(),
+                        "ci",
+                        "{case}: {}",
+                        entry.path().display()
+                    );
+                    pending.push(entry.path());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hosted_update_client_applies_saved_and_shared_service_statistics_vetoes() {
+    const CASE_ENV: &str = "APP_TRACKING_TEST_UPDATE_STATS_CASE";
+    const ROOT_ENV: &str = "APP_TRACKING_TEST_UPDATE_STATS_ROOT";
+    const ORIGIN_ENV: &str = "APP_TRACKING_TEST_UPDATE_STATS_ORIGIN";
+    const TEST_NAME: &str = "client::cli::tests::hosted_update_client_applies_saved_and_shared_service_statistics_vetoes";
+    let contract: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/cli-settings.json")).unwrap();
+    let scenarios = contract["updateServiceStatistics"].as_array().unwrap();
+
+    if let Ok(index) = std::env::var(CASE_ENV) {
+        let case = &scenarios[index.parse::<usize>().unwrap()];
+        let root = PathBuf::from(std::env::var_os(ROOT_ENV).unwrap());
+        let config =
+            HostedCliConfig::new("dalo", "1.4.2", "dalo telemetry", "Help prioritize Dalo.")
+                .with_origin(std::env::var(ORIGIN_ENV).unwrap())
+                .with_state_root(root.join("state"))
+                .with_cache_root(root.join("cache"))
+                .with_interactive(false);
+        for action in case["actions"].as_array().unwrap() {
+            let action = match action.as_str().unwrap() {
+                "disable" => TelemetryAction::Disable,
+                other => panic!("unknown fixture action: {other}"),
+            };
+            execute_telemetry(&config, action, OutputMode::Json).unwrap();
+        }
+        // Only the request headers matter; the stub answers without a release.
+        let _ = config.update_client().unwrap().check(crate::Mode::Enabled);
+        return;
+    }
+
+    for (index, case) in scenarios.iter().enumerate() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let _ = stream.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            String::from_utf8_lossy(&request).to_ascii_lowercase()
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", TEST_NAME]);
+        for key in [
+            "CI",
+            "CONTINUOUS_INTEGRATION",
+            "GITHUB_ACTIONS",
+            "GITLAB_CI",
+            "BUILDKITE",
+            "CIRCLECI",
+            "JENKINS_URL",
+            "TF_BUILD",
+            "DO_NOT_TRACK",
+            "APP_TRACKING_TELEMETRY",
+            "APP_TRACKING_SERVICE_STATISTICS",
+            "APP_TRACKING_CI",
+            "APP_TRACKING_CI_STATE_DIR",
+            "APP_TRACKING_STATE_DIR",
+        ] {
+            cmd.env_remove(key);
+        }
+        cmd.env(CASE_ENV, index.to_string())
+            .env(ROOT_ENV, dir.path())
+            .env(ORIGIN_ENV, &origin);
+        for (key, value) in case["env"].as_object().unwrap() {
+            cmd.env(key, value.as_str().unwrap());
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{case}\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let request = server.join().unwrap();
+        let user_agent = request
+            .lines()
+            .find_map(|line| line.strip_prefix("user-agent: "))
+            .unwrap_or_default()
+            .to_owned();
+        let expected = case["userAgent"].as_str().unwrap().to_ascii_lowercase();
+        if expected == "app-tracking-update-client" {
+            assert_eq!(user_agent, expected, "{case}");
+        } else {
+            assert!(
+                user_agent.starts_with(&format!("{expected} (")),
+                "{case}: {user_agent}"
+            );
+        }
+        assert_eq!(
+            request.contains("\r\ndnt: 1\r\n"),
+            case["dnt"].as_bool().unwrap(),
+            "{case}"
+        );
+    }
+}
+
 const CONS_REV_STR: &str = crate::telemetry::CONSENT_REVISION;

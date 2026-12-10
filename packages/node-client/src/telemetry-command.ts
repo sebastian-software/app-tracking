@@ -1,4 +1,4 @@
-import { Client, inspectPersonalStatus } from "./client.ts";
+import { Client, inspectPersonalStatus, personalStateClient } from "./client.ts";
 import {
   defaultReportingStateRoot,
   defaultSharedProfileRoot,
@@ -18,6 +18,7 @@ import { CI_CONSENT_REVISION, isCiEnvironment, resolvePolicy } from "./policy.ts
 import {
   fail,
   type AdditionalPermissionStatus,
+  type ClientOptions,
   type PermissionOutcome,
   type ProfilePermissionStatus,
   type Status,
@@ -91,10 +92,10 @@ function hostServiceMetricsVetoed(config: HostedCliConfig): boolean {
   );
 }
 
-function personalClient(config: HostedCliConfig): Client {
+function personalClient(config: HostedCliConfig, personalStateOnly = false): Client {
   const stateRoot = config.stateRoot ?? defaultReportingStateRoot(config.tool);
   if (!stateRoot) fail("Configuration");
-  return new Client({
+  const options: ClientOptions = {
     origin: config.origin ?? HOSTED_REPORTING_ORIGIN,
     stateRoot,
     sharedProfileRoot: config.sharedProfileRoot ?? defaultSharedProfileRoot(),
@@ -105,7 +106,8 @@ function personalClient(config: HostedCliConfig): Client {
       offline: config.offline === true,
       hostDisabled: hostTelemetryVetoed(config),
     },
-  });
+  };
+  return personalStateOnly ? personalStateClient(options) : new Client(options);
 }
 
 async function ciClient(config: HostedCliConfig): Promise<Client> {
@@ -146,6 +148,23 @@ async function activeClient(config: HostedCliConfig): Promise<Client> {
     }
   }
   return personalClient(config);
+}
+
+/**
+ * Client for withdrawals, disabling, and deletion. Uses the isolated CI client
+ * when CI reporting is configured. Otherwise it acts on the personal state even
+ * when a CI variable is set, so a withdrawal never lands in an unused `ci`
+ * namespace. These actions only reduce what is reported.
+ */
+async function withdrawalClient(config: HostedCliConfig): Promise<Client> {
+  if (isCiEnvironment()) {
+    try {
+      return await ciClient(config);
+    } catch {
+      // CI reporting is not configured; personal controls still apply.
+    }
+  }
+  return personalClient(config, true);
 }
 
 async function evaluateServiceStatistics(config: HostedCliConfig) {
@@ -393,7 +412,7 @@ export async function runTelemetryCommand(
   }
 
   if (command === "disable") {
-    const client = await activeClient(config);
+    const client = await withdrawalClient(config);
     await client.setDisabled(true);
     await bestEffortSyncWithdrawals(config, client);
     const snapshot = await buildSnapshot(config, client);
@@ -405,7 +424,7 @@ export async function runTelemetryCommand(
   }
 
   if (command === "delete") {
-    const client = await activeClient(config);
+    const client = await withdrawalClient(config);
     await client.delete();
     const snapshot = await buildSnapshot(config, client);
     let handedOff = false;
@@ -468,7 +487,8 @@ export async function runTelemetryCommand(
 
   if (command === "history") {
     const action = subcommand ?? "status";
-    const client = await activeClient(config);
+    const client =
+      action === "disable" ? await withdrawalClient(config) : await activeClient(config);
     if (action === "status") {
       const status = await client.historyStatus();
       return render(
@@ -533,7 +553,8 @@ export async function runTelemetryCommand(
 
   if (command === "publication") {
     const action = subcommand ?? "status";
-    const client = await activeClient(config);
+    const client =
+      action === "disable" ? await withdrawalClient(config) : await activeClient(config);
     if (action === "status") {
       const status = await client.publicUsageStatus();
       return render(

@@ -130,5 +130,59 @@
       "pending": false,
       "disabled": false
     }
+  ],
+  "personalControlsInUnconfiguredCi": [
+    {
+      "name": "disable and delete act on personal state",
+      "local": [["enable", "--accept"]],
+      "ci": [["disable"], ["delete"]],
+      "decision": "declined",
+      "collect": false,
+      "disabled": true,
+      "pending": true,
+      "history": "undecided",
+      "publication": "undecided"
+    },
+    {
+      "name": "scope withdrawals act on personal state",
+      "local": [
+        ["enable", "--accept"],
+        ["history", "enable", "--accept"],
+        ["publication", "enable", "--accept"]
+      ],
+      "ci": [
+        ["publication", "disable"],
+        ["history", "disable"]
+      ],
+      "decision": "granted",
+      "collect": true,
+      "disabled": false,
+      "pending": false,
+      "history": "declined",
+      "publication": "declined"
+    }
+  ],
+  "updateServiceStatistics": [
+    {
+      "name": "no veto sends service statistics",
+      "actions": [],
+      "env": {},
+      "userAgent": "Dalo/1.4.2",
+      "dnt": false
+    },
+    {
+      "name": "saved disabled veto sends the generic request",
+      "actions": ["disable"],
+      "env": {},
+      "userAgent": "app-tracking-update-client",
+      "dnt": true
+    },
+    {
+      "name": "shared environment flag sends the generic request",
+      "actions": [],
+      "env": { "APP_TRACKING_SERVICE_STATISTICS": "0" },
+      "userAgent": "app-tracking-update-client",
+      "dnt": true
+    }
   ]
 }

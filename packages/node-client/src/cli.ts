@@ -2,7 +2,7 @@ import catalog from "../../../contracts/event-catalog.json" with { type: "json" 
 import type { EventCatalog } from "../../../src/telemetry/events.ts";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
-import { Client } from "./client.ts";
+import { Client, inspectPersonalStatus } from "./client.ts";
 import { CI_CONSENT_REVISION, reportingVeto, resolvePolicy } from "./policy.ts";
 import { HOSTED_REPORTING_ORIGIN } from "./permissions.ts";
 import {
@@ -302,6 +302,9 @@ export class CliClient {
   #categories: Readonly<Record<string, Dimensions>>;
   #mode: UpdateMode;
   #reportingVeto: boolean;
+  #options: CliClientOptions;
+  #policy: ReturnType<typeof resolvePolicy>;
+  #genericUpdates?: UpdateClient;
   #controller = new AbortController();
   #record?: Promise<AdvisoryResult<InvocationRecorded>>;
   #check?: Promise<AdvisoryResult<Update | undefined>>;
@@ -344,6 +347,8 @@ export class CliClient {
     this.#metric = invocation.metric;
     this.#categories = Object.freeze(categories);
     const policy = resolvePolicy(options.policy);
+    this.#options = options;
+    this.#policy = policy;
     this.#reportingVeto = reportingVeto(policy);
     if (options.updates && !["enabled", "disabled", "offline"].includes(options.updates.mode))
       fail("Configuration");
@@ -353,20 +358,55 @@ export class CliClient {
     )
       fail("Configuration");
     this.#mode = policy.offline ? "offline" : (options.updates?.mode ?? "disabled");
-    if (options.updates)
-      this.updates = new UpdateClient({
+    if (options.updates) {
+      const updateOptions = {
         origin: options.origin,
         tool: options.tool,
         version: options.version,
         cacheRoot: options.updates.cacheRoot,
         distribution: options.updates.distribution,
         channel: options.updates.channel,
-        serviceMetrics:
-          options.updates.serviceMetrics !== false &&
-          !policy.doNotTrack &&
-          !policy.hostDisabled &&
-          (policy.telemetry === undefined || policy.telemetry === "on"),
+      };
+      this.updates = new UpdateClient({
+        ...updateOptions,
+        serviceMetrics: options.updates.serviceMetrics !== false && !this.#policyVetoesStatistics(),
       });
+      // Same cache and cadence; used when saved state vetoes service statistics.
+      this.#genericUpdates = new UpdateClient({ ...updateOptions, serviceMetrics: false });
+    }
+  }
+  #policyVetoesStatistics(): boolean {
+    const policy = this.#policy;
+    return !!(
+      policy.doNotTrack ||
+      policy.hostDisabled ||
+      (policy.telemetry !== undefined && policy.telemetry !== "on")
+    );
+  }
+  /** Apply the shared service-statistics policy, including the saved personal
+   * `disabled` veto, before each update request. Fails closed on unreadable state. */
+  async #serviceStatisticsAllowed(): Promise<boolean> {
+    const policy = this.#policy;
+    const options = this.#options;
+    const vetoes = {
+      hostTelemetryDisabled: this.#policyVetoesStatistics(),
+      hostServiceMetricsDisabled: options.updates?.serviceMetrics === false,
+    };
+    try {
+      const isolated = policy.ci === true && policy.isolatedCiState === true;
+      // An isolated CI client's root holds CI state; personal state then lives
+      // at the SDK default location, as with the hosted telemetry command.
+      const personalRoot = isolated ? defaultReportingStateRoot(options.tool) : options.stateRoot;
+      const personalStatus = personalRoot
+        ? await inspectPersonalStatus({ ...options, stateRoot: personalRoot })
+        : undefined;
+      const activeStatus = isolated ? await this.reporting.status() : undefined;
+      return serviceStatisticsPolicy({ ...vetoes, personalStatus, activeStatus })
+        .serviceStatisticsAllowed;
+    } catch {
+      return serviceStatisticsPolicy({ ...vetoes, stateUnavailable: true })
+        .serviceStatisticsAllowed;
+    }
   }
   /** Call once where real work starts. Repeated wrapper/watch calls cannot count twice. */
   recordInvocation(category: string): Promise<AdvisoryResult<InvocationRecorded>> {
@@ -391,9 +431,14 @@ export class CliClient {
     const signal = options.signal
       ? AbortSignal.any([options.signal, this.#controller.signal])
       : this.#controller.signal;
-    this.#check = this.#advisory(
-      () => this.updates?.check(this.#mode, { signal }) ?? Promise.resolve(undefined),
-    );
+    this.#check = this.#advisory(async () => {
+      if (!this.updates) return undefined;
+      const updates =
+        this.#mode !== "enabled" || (await this.#serviceStatisticsAllowed())
+          ? this.updates
+          : this.#genericUpdates!;
+      return updates.check(this.#mode, { signal });
+    });
     return this.#check;
   }
   /** Call in finally for success, failure, or interruption. Cancels updates and joins local work. */

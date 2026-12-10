@@ -3371,3 +3371,130 @@ test("Node runTelemetryCommand respects personal disabled veto in CI with and wi
     });
   }
 });
+
+test("Node personal controls act on personal state when CI is detected but not configured", async () => {
+  await installedFixture;
+  const pkgUrl = pathToFileURL(join(installed, "dist/index.mjs")).href;
+  const { runTelemetryCommand } = await import(pkgUrl);
+  const base = await fs.mkdtemp(join(fixture, "ci-personal-controls-"));
+  const config = (stateRoot) => ({
+    tool: "dalo",
+    version: "1.4.2",
+    commandName: "dalo telemetry",
+    purpose: "Help prioritize Dalo.",
+    origin: "http://127.0.0.1:1",
+    stateRoot,
+    ciStateDirEnvVar: "DALO_TELEMETRY_CI_STATE",
+    offline: true,
+    interactive: false,
+  });
+  const scenarios = settingsContract.personalControlsInUnconfiguredCi;
+  for (const [index, scenario] of scenarios.entries())
+    for (const args of scenario.local)
+      await runTelemetryCommand(config(join(base, String(index))), args);
+
+  const probe = `
+    const { runTelemetryCommand } = await import(${JSON.stringify(pkgUrl)});
+    const scenarios = JSON.parse(process.env.SCENARIOS);
+    for (const [index, scenario] of scenarios.entries())
+      for (const args of scenario.ci)
+        await runTelemetryCommand(
+          {
+            tool: "dalo",
+            version: "1.4.2",
+            commandName: "dalo telemetry",
+            purpose: "Help prioritize Dalo.",
+            origin: "http://127.0.0.1:1",
+            stateRoot: process.env.BASE + "/" + index,
+            ciStateDirEnvVar: "DALO_TELEMETRY_CI_STATE",
+            offline: true,
+            interactive: false,
+          },
+          args,
+        );
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "-e", probe], {
+    env: { ...process.env, CI: "1", BASE: base, SCENARIOS: JSON.stringify(scenarios) },
+    stdio: "pipe",
+  });
+
+  for (const [index, scenario] of scenarios.entries()) {
+    const root = join(base, String(index));
+    const personal = new Client({
+      origin: "http://127.0.0.1:1",
+      stateRoot: root,
+      tool: "dalo",
+      version: "1.4.2",
+      interaction: "never",
+      policy: { offline: true },
+    });
+    const status = await personal.status();
+    assert.equal(status.decision, scenario.decision, scenario.name);
+    assert.equal(status.collectOptIn, scenario.collect, scenario.name);
+    assert.equal(status.disabled, scenario.disabled, scenario.name);
+    assert.equal(status.deletionPending, scenario.pending, scenario.name);
+    assert.equal((await personal.historyStatus()).decision, scenario.history, scenario.name);
+    assert.equal(
+      (await personal.publicUsageStatus()).decision,
+      scenario.publication,
+      scenario.name,
+    );
+    // No command may create an unused CI namespace beside the personal state.
+    const entries = await fs.readdir(root, { recursive: true, withFileTypes: true });
+    assert.ok(
+      entries.every((entry) => !(entry.isDirectory() && entry.name === "ci")),
+      scenario.name,
+    );
+  }
+});
+
+test("Node CliClient applies saved and shared service-statistics vetoes to update checks", async () => {
+  const requests = [];
+  const s = await server((req, res) => {
+    requests.push({ userAgent: req.headers["user-agent"], dnt: req.headers.dnt });
+    res.statusCode = 404;
+    res.end();
+  });
+  try {
+    for (const scenario of settingsContract.updateServiceStatistics) {
+      const root = await fs.mkdtemp(join(fixture, "cli-update-statistics-"));
+      const previous = {};
+      for (const [key, value] of Object.entries(scenario.env)) {
+        previous[key] = process.env[key];
+        process.env[key] = value;
+      }
+      try {
+        const options = cliOptions(s.origin, join(root, "reporting"), {
+          tool: "dalo",
+          version: "1.4.2",
+          invocation: { metric: "cli.invocation", categories: { status: { command: "status" } } },
+          updates: { cacheRoot: join(root, "cache"), distribution: "github", mode: "enabled" },
+        });
+        for (const action of scenario.actions) {
+          assert.equal(action, "disable");
+          await new CliClient(options).disableReporting();
+        }
+        const cli = new CliClient(options);
+        requests.length = 0;
+        await cli.checkForUpdates();
+        await cli.complete();
+      } finally {
+        for (const [key, value] of Object.entries(previous))
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+      }
+      assert.equal(requests.length, 1, scenario.name);
+      const [{ userAgent, dnt }] = requests;
+      if (scenario.userAgent === "app-tracking-update-client")
+        assert.equal(userAgent, scenario.userAgent, scenario.name);
+      else
+        assert.ok(
+          userAgent.startsWith(`${scenario.userAgent} (`),
+          `${scenario.name}: ${userAgent}`,
+        );
+      assert.equal(dnt, scenario.dnt ? "1" : undefined, scenario.name);
+    }
+  } finally {
+    await s.close();
+  }
+});

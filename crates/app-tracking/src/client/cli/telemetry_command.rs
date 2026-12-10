@@ -346,6 +346,25 @@ impl HostedCliConfig {
         self.personal_client()
     }
 
+    /// Build the client for withdrawals, disabling, deletion, and delivery of
+    /// already persisted requests. Uses the isolated CI client when CI
+    /// reporting is configured. Otherwise it acts on the personal state even
+    /// when a CI variable is set, so a user's withdrawal never lands in an
+    /// unused `ci` namespace. These actions only reduce what is reported.
+    fn withdrawal_client(&self) -> Result<Client, Error> {
+        if is_ci_environment()
+            && let Ok(client) = self.ci_client()
+        {
+            return Ok(client);
+        }
+        let client = self.personal_client()?;
+        let mut policy = client.policy.clone();
+        policy.ci = false;
+        policy.isolated_ci_state = false;
+        policy.ci_revision = None;
+        Ok(client.with_policy(policy))
+    }
+
     /// Resolve effective service-statistics and repository–device eligibility,
     /// always checking personal saved `disabled` state even during CI runs.
     pub fn service_statistics_policy(&self) -> ServiceStatisticsPolicy {
@@ -420,7 +439,7 @@ impl HostedCliConfig {
         };
         handle_internal_workers(
             args,
-            || self.reporting_client(),
+            || self.withdrawal_client(),
             || {
                 let policy = self.service_statistics_policy();
                 let allow_pair = policy.repository_device_statistics_allowed();
@@ -664,7 +683,7 @@ pub fn execute_telemetry(
             }
         }
         TelemetryAction::Disable => {
-            let client = config.reporting_client()?;
+            let client = config.withdrawal_client()?;
             client.set_disabled(true)?;
             best_effort_sync_withdrawals(config, &client);
             let snapshot = build_snapshot(config, &client)?;
@@ -677,7 +696,7 @@ pub fn execute_telemetry(
             }
         }
         TelemetryAction::Delete => {
-            let client = config.reporting_client()?;
+            let client = config.withdrawal_client()?;
             client.delete()?;
             let snapshot = build_snapshot(config, &client)?;
             let handed_off = if config.offline {
@@ -766,7 +785,11 @@ fn execute_history(
     action: ScopeAction,
     output_mode: OutputMode,
 ) -> Result<String, TelemetryCommandError> {
-    let client = config.reporting_client()?;
+    let client = if action == ScopeAction::Disable {
+        config.withdrawal_client()?
+    } else {
+        config.reporting_client()?
+    };
     match action {
         ScopeAction::Status => {
             let status = client.history_status()?;
@@ -849,7 +872,11 @@ fn execute_publication(
     action: ScopeAction,
     output_mode: OutputMode,
 ) -> Result<String, TelemetryCommandError> {
-    let client = config.reporting_client()?;
+    let client = if action == ScopeAction::Disable {
+        config.withdrawal_client()?
+    } else {
+        config.reporting_client()?
+    };
     match action {
         ScopeAction::Status => {
             let status = client.public_usage_status()?;
