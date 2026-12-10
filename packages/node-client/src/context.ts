@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import * as os from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import type { ProjectContext } from "./types.ts";
 
 const MAX_PACKAGE_BYTES = 1_048_576;
@@ -29,6 +29,15 @@ function scrubbedGitEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+// On Windows, libuv searches the child's working directory before PATH, so a
+// `git.exe` planted in an inspected repository would run instead of Git. Git
+// therefore starts from a system directory and addresses the repository with -C.
+function neutralGitDirectory(): string {
+  if (process.platform !== "win32") return "/";
+  const systemRoot = process.env.SystemRoot ?? process.env.windir;
+  return systemRoot && /^[A-Za-z]:\\/.test(systemRoot) ? systemRoot : dirname(process.execPath);
+}
+
 function runGitConfig(
   directory: string,
   args: string[],
@@ -41,9 +50,9 @@ function runGitConfig(
   return new Promise((resolve) => {
     execFile(
       "git",
-      args,
+      ["-C", resolvePath(directory), ...args],
       {
-        cwd: directory,
+        cwd: neutralGitDirectory(),
         env: scrubbedGitEnv(),
         timeout: remaining,
         maxBuffer: 8193,
