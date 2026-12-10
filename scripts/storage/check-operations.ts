@@ -8,6 +8,9 @@ try {
     COALESCE(last_completed_at > clock_timestamp()-interval '3 hours',false)
     AND NOT EXISTS(SELECT FROM app_tracking.reporting_installations
       WHERE purge_pending AND transitioned_at < clock_timestamp()-interval '1 hour')
+    AND NOT EXISTS(SELECT FROM app_tracking.event_installations_v1 i
+      JOIN app_tracking.event_batches_v1 b USING(tool_id,installation_id)
+      WHERE NOT i.active AND i.last_activity_at < clock_timestamp()-interval '1 hour')
     FROM app_tracking.maintenance_state WHERE singleton`,
   );
   if (healthy !== "t") throw new Error("Maintenance or deletion is overdue");

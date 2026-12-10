@@ -93,15 +93,20 @@ It has no public or ordinary runtime SELECT grant.
 ## Deletion and retention
 
 `DELETE /v1/event-installations/{installation_id}` requires its bearer
-credential and `App-Tracking-Tool` header. It immediately revokes visibility
-and deletes up to 100 batches per call. HTTP 202 means another page is needed;
-HTTP 204 confirms completion. An authenticated unknown-identity response is
+credential and `App-Tracking-Tool` header. It immediately revokes visibility,
+removes the identity's day quotas, keeps only a minimal tombstone (tool, ID,
+token hash, and deactivation time), and deletes up to 100 batches per call.
+HTTP 202 means another page is needed; HTTP 204 confirms completion. Scheduled
+maintenance also purges the remaining batches of revoked identities, so a
+pending deletion finishes even if the client never calls again. The operations
+check fails when a revoked identity still has batches an hour after deletion. An authenticated unknown-identity response is
 `installation_not_found`. A generic routing 404 is not deletion confirmation.
 Old identity credentials remain local until confirmation; deletion does not
 enable another identity automatically.
 
 Counter detail is retained for at most 90 UTC days plus scheduled cleanup lag;
-receipts and inactive identity state expire after 90 days. The existing
+receipts and inactive identity state expire after 90 days. Day quotas are
+kept for eight UTC days, one more than the seven-day submission window. The existing
 maintenance workflow drains bounded event cleanup pages before completing its
 legacy pass. An older deployment without migration 0008 still performs legacy
 retention. No indefinite aggregate history or public export is added here.
