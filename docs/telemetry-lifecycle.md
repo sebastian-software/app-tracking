@@ -78,8 +78,12 @@ tombstones. Logical authority/visibility checks do not wait for this worker.
 `purge_pending` and the remaining eligible rows are durable progress markers.
 A stopped runner resumes from committed work without an external cursor, queue,
 or process memory. The default runner budget is at most 1,000 transactions of
-1,000 rows per table. Invalid limits, contention, SQL failure, or an exhausted
-budget fail the workflow; they never print successful completion.
+1,000 rows per table. History, generic-event, service-statistics, legacy, and
+shared-profile maintenance run independently: a failure or exhausted budget in
+one subsystem never skips the others. Invalid limits, contention, SQL failure,
+or an exhausted budget in any subsystem still fail the workflow after all
+subsystems ran; the failure log names only the static subsystems that failed
+and never prints successful completion.
 
 `maintenance_state` holds only the latest committed attempt/progress/completion
 timestamps, with no identifiers or event history. Public Actions logs contain

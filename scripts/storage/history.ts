@@ -20,18 +20,18 @@ export async function configureHistory(
   );
 }
 
-export async function runHistoryMaintenance(url: string, maxPages = 300) {
+export async function runHistoryMaintenance(url: string, maxPages = 300, query = psql) {
   if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 300)
     throw new Error("Invalid history budget");
   if (
-    (await psql(
+    (await query(
       url,
       "SELECT to_regprocedure('app_tracking.maintain_history_v1()') IS NOT NULL",
     )) !== "t"
   )
     return;
   for (let page = 0; page < maxPages; page++) {
-    const result = await psql(
+    const result = await query(
       url,
       "BEGIN; SET LOCAL statement_timeout='2500ms'; SELECT app_tracking.maintain_history_v1(); COMMIT;",
     );

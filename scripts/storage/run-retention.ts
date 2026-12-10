@@ -1,36 +1,16 @@
-import { psql } from "./psql.ts";
-import { runHistoryMaintenance } from "./history.ts";
-import { runMaintenance } from "./maintenance.ts";
+import { RetentionError, runRetention } from "./maintenance.ts";
 try {
   const url = process.env.MIGRATION_DATABASE_URL;
   if (!url) throw new Error("Maintenance database credential missing");
-  let historyFailed = false;
-  try {
-    await runHistoryMaintenance(url);
-  } catch {
-    historyFailed = true;
-  }
-  // History failure never extends the detail-data retention deadline.
-  await runMaintenance(url);
-  if (
-    (await psql(
-      url,
-      "SELECT to_regprocedure('app_tracking.maintain_profiles_v1()') IS NOT NULL",
-    )) === "t"
-  ) {
-    let complete = false;
-    for (let page = 0; page < 100; page++) {
-      if ((await psql(url, "SELECT app_tracking.maintain_profiles_v1()")) === "f") {
-        complete = true;
-        break;
-      }
-    }
-    if (!complete) throw new Error("Profile maintenance budget exhausted");
-  }
-  if (historyFailed) throw new Error("History maintenance failed");
+  // Every subsystem runs even when another fails; a failure never extends the
+  // retention deadline of unrelated data.
+  await runRetention(url);
   // This repository's Actions logs are public. Actual cleanup counts are private.
   console.log(JSON.stringify({ complete: true }));
-} catch {
+} catch (error) {
+  // Only static subsystem names are logged; no database or report details.
+  if (error instanceof RetentionError)
+    console.error(JSON.stringify({ complete: false, failed: error.subsystems }));
   console.error(
     "Retention maintenance failed or reached its budget. Inspect the workflow and last-completion health; no database or report details were logged.",
   );

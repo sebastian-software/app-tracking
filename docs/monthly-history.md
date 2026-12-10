@@ -114,7 +114,8 @@ public switch requires history to be enabled and a separate publication review.
 The schema and tests do not establish legal clearance.
 
 Existing scheduled retention first runs bounded monthly maintenance, then the
-90-day cleanup even if summary maintenance fails. A failure must never prolong
+90-day cleanup even if summary maintenance fails. Event, service-statistics,
+legacy, and profile cleanup likewise run independently of each other. A failure must never prolong
 detail retention. No counts are printed in deployment/maintenance logs. The
 runtime can write only its authenticated permission; the reporting login can
 execute fixed read functions and cannot read raw tables or finalize history.
