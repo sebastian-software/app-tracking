@@ -1,4 +1,18 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["local>sebastian-software/renovate-config"]
+  "extends": ["local>sebastian-software/renovate-config"],
+  "packageRules": [
+    {
+      "description": "These devDependencies are bundled into the deployed edge script or its build (database access, admin authentication, the Bunny runtime, and the bundler). Every update needs human review before merge, because merging main deploys to production.",
+      "matchManagers": ["npm"],
+      "matchPackageNames": [
+        "@bunny.net/edgescript-sdk",
+        "@neondatabase/serverless",
+        "@workos-inc/node",
+        "esbuild",
+        "jose"
+      ],
+      "automerge": false
+    }
+  ]
 }
