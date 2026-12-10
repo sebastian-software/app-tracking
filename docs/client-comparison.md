@@ -622,6 +622,14 @@ const result = await runTelemetryCommand(config, process.argv.slice(3), { json, 
 console.log(result.output);
 ```
 
+With `--json`, both SDKs print identical snake_case keys (for example
+`profile_reset_pending`, `service_statistics_allowed`, and `dry_run`). The
+shared [`telemetry-command.json` contract](../contracts/telemetry-command.json)
+lists the exact keys for each action, so scripts can parse the output the same
+way whichever SDK a tool uses. In Node, `result.json` keeps the camelCase
+TypeScript field names for programmatic use; parse `result.output` when you
+need the CLI contract.
+
 ### Reporting settings and project context
 
 | Task                                                        | Rust                                                                           | Node.js                                                                     |

@@ -582,6 +582,138 @@ fn execute_telemetry_manages_full_lifecycle_and_scopes() {
     assert!(reminder.contains("https://sebastian-software.com/privacy"));
 }
 
+fn telemetry_contract() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "../../../../../contracts/telemetry-command.json"
+    ))
+    .unwrap()
+}
+
+fn assert_telemetry_shape(
+    contract: &serde_json::Value,
+    value: &serde_json::Value,
+    kind: &str,
+    path: &str,
+) {
+    match kind {
+        "boolean" => assert!(value.is_boolean(), "{path}: expected boolean, got {value}"),
+        "integer" => assert!(value.is_u64(), "{path}: expected integer, got {value}"),
+        "string" => assert!(value.is_string(), "{path}: expected string, got {value}"),
+        "decision" => assert!(
+            contract["decisions"].as_array().unwrap().contains(value),
+            "{path}: unexpected decision {value}"
+        ),
+        shape => {
+            let expected = contract["shapes"][shape]
+                .as_object()
+                .unwrap_or_else(|| panic!("unknown contract shape {shape}"));
+            let actual = value
+                .as_object()
+                .unwrap_or_else(|| panic!("{path}: expected {shape} object, got {value}"));
+            let mut expected_keys: Vec<_> = expected.keys().collect();
+            let mut actual_keys: Vec<_> = actual.keys().collect();
+            expected_keys.sort();
+            actual_keys.sort();
+            assert_eq!(actual_keys, expected_keys, "{path}: {shape} keys");
+            for (key, nested) in expected {
+                assert_telemetry_shape(
+                    contract,
+                    &actual[key],
+                    nested.as_str().unwrap(),
+                    &format!("{path}.{key}"),
+                );
+            }
+        }
+    }
+}
+
+fn contract_action(argv: &[&str]) -> TelemetryAction {
+    let scope = |sub: &str| match sub {
+        "status" => ScopeAction::Status,
+        "enable" => ScopeAction::Enable { accept: true },
+        "disable" => ScopeAction::Disable,
+        "sync" => ScopeAction::Sync,
+        other => panic!("unmapped scope action {other}"),
+    };
+    match argv {
+        ["status"] => TelemetryAction::Status,
+        ["enable", ..] => TelemetryAction::Enable { accept: true },
+        ["disable"] => TelemetryAction::Disable,
+        ["delete"] => TelemetryAction::Delete,
+        ["sync"] => TelemetryAction::Sync,
+        ["history", sub, ..] => TelemetryAction::History(scope(sub)),
+        ["publication", sub, ..] => TelemetryAction::Publication(scope(sub)),
+        ["profile", "status"] => TelemetryAction::Profile(ProfileAction::Status),
+        ["profile", "enable", ..] => {
+            TelemetryAction::Profile(ProfileAction::Enable { accept: true })
+        }
+        ["profile", "disable"] => TelemetryAction::Profile(ProfileAction::Disable),
+        ["profile", "sync"] => TelemetryAction::Profile(ProfileAction::Sync),
+        ["profile", "reset", ..] => {
+            TelemetryAction::Profile(ProfileAction::Reset { all_tools: true })
+        }
+        other => panic!("unmapped contract argv {other:?}"),
+    }
+}
+
+#[test]
+fn telemetry_json_output_matches_shared_contract() {
+    if !run_in_clean_local_env(
+        "APP_TRACKING_TELEMETRY_CONTRACT_TEST",
+        "client::cli::tests::telemetry_json_output_matches_shared_contract",
+    ) {
+        return;
+    }
+    let contract = telemetry_contract();
+    let dir = tempfile::tempdir().unwrap();
+    let make_config = |offline: bool| {
+        HostedCliConfig::new(
+            "dalo",
+            "1.4.2",
+            "dalo telemetry",
+            "Help prioritize Dalo commands and platform support.",
+        )
+        .with_origin("http://127.0.0.1:1")
+        .with_state_root(dir.path().join("state"))
+        .with_shared_profile_root(dir.path().join("profile"))
+        .with_cache_root(dir.path().join("cache"))
+        .with_offline(offline)
+        .with_interactive(false)
+    };
+    for step in contract["scenario"].as_array().unwrap() {
+        let argv: Vec<&str> = step["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap())
+            .collect();
+        let config = make_config(!step["online"].as_bool().unwrap_or(false));
+        let output = if argv.contains(&"--dry-run") {
+            let label = argv
+                .iter()
+                .filter(|arg| !arg.starts_with("--"))
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" ");
+            super::telemetry_command::format_json(&super::telemetry_command::dry_run_json(
+                &config.tool,
+                &label,
+            ))
+            .unwrap()
+        } else {
+            execute_telemetry(&config, contract_action(&argv), OutputMode::Json)
+                .unwrap_or_else(|err| panic!("{argv:?} failed: {err}"))
+        };
+        let value: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_telemetry_shape(
+            &contract,
+            &value,
+            step["shape"].as_str().unwrap(),
+            &argv.join(" "),
+        );
+    }
+}
+
 #[cfg(feature = "clap")]
 #[test]
 fn clap_telemetry_command_parses_and_supports_dry_run() {

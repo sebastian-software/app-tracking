@@ -4,6 +4,7 @@
 use super::{
     HostedCliConfig, OutputMode, ProfileAction, ScopeAction, TelemetryAction,
     TelemetryCommandError, execute_telemetry,
+    telemetry_command::{dry_run_json, format_json},
 };
 use clap::{Args, Subcommand};
 
@@ -211,12 +212,7 @@ pub fn run_telemetry(
     if dry_run && is_mutating(action) {
         let name = action_label(action);
         if json {
-            return serde_json::to_string_pretty(&serde_json::json!({
-                "dry_run": true,
-                "tool": config.tool,
-                "action": name,
-            }))
-            .map_err(|_| TelemetryCommandError::Serialization);
+            return format_json(&dry_run_json(&config.tool, name));
         }
         return Ok(format!(
             "Dry run: would execute `{} {name}` for {} (no state or network changes made).",
