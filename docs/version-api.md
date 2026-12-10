@@ -121,8 +121,21 @@ returns `304` with no body, the current ETag, and the same cache policy.
 Conditional requests still validate input and resolve current freshness. A newer oss-metrics snapshot changes `checked_at`, so it can change the ETag
 even when the version remains unchanged. Re-fetching the same snapshot does not.
 
-On refresh failure, a retained result younger than 24 hours returns `200` with
-`stale: true`, its original `checked_at`, and `Cache-Control: no-store`. Changing
+Once the fresh window ends, a retained result younger than 24 hours is served
+right away with `stale: true` while one refresh per catalog entry runs in the
+background (stale-while-revalidate). The response never waits for that
+upstream lookup, which can take about 3 seconds with its retry, while clients
+allow the network only 200 ms. The refresh is handed to Bunny's
+`Bunny.v1.waitUntil` so it survives the response; without that hook (for
+example in local development), the pending lookup stays on the in-memory state
+and the next request in the same instance picks up its result, but a runtime
+may suspend or discard it. Only a request without a usable result (a cold
+instance, eviction, or a result 24 hours or older) waits for the lookup, and
+concurrent waiting requests share it.
+
+On refresh failure, a retained result younger than 24 hours keeps returning
+`200` with `stale: true`, its original `checked_at`, and `Cache-Control:
+no-store`, and the next refresh waits for the one-minute failure suppression. Changing
 `stale` also changes the ETag. Once the age reaches 24 hours, no stale result is
 returned. Errors and stale responses must not receive an extra CDN freshness
 window. The minimum release age, snapshot/CDN caching, and the client's own hourly

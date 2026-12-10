@@ -57,7 +57,7 @@ const handle = createService(
         env("APP_TRACKING_PROFILES_ENABLED") === "1",
     }));
   },
-  {},
+  { waitUntil: (work) => runtime?.v1?.waitUntil?.(work) },
   () => {
     if (env("APP_TRACKING_REPORTING_ENABLED") !== "1") return undefined;
     const url = env("APP_TRACKING_REPORTING_DATABASE_URL");

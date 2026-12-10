@@ -120,8 +120,10 @@ test("invalid requests and unsupported mappings never perform an upstream lookup
 test("fresh cache responses reduce remaining CDN lifetime and honor conditional GET", async () => {
   let now = NOW;
   let calls = 0;
+  const background: Promise<unknown>[] = [];
   const handle = createHandler({
     now: () => now,
+    waitUntil: (work) => background.push(work),
     fetch: async () => {
       calls++;
       return Response.json(metricsDocument("1.2.3", new Date(now).toISOString()));
@@ -154,6 +156,11 @@ test("fresh cache responses reduce remaining CDN lifetime and honor conditional 
     400,
   );
   now = NOW + 3_600_000;
+  const revalidating = await handle(request(path, { headers: { "If-None-Match": etag } }));
+  assert.equal(revalidating.status, 200);
+  assert.equal((await revalidating.json()).stale, true);
+  assert.equal(calls, 2);
+  await Promise.all(background);
   const refreshed = await handle(request(path, { headers: { "If-None-Match": etag } }));
   assert.equal(refreshed.status, 200);
   assert.equal(calls, 2);
@@ -165,9 +172,11 @@ test("outages preserve the original timestamp and stale results expire at 24 hou
   let now = NOW;
   let failing = false;
   let calls = 0;
+  const background: Promise<unknown>[] = [];
   const handle = createHandler({
     now: () => now,
     retryDelayMs: 0,
+    waitUntil: (work) => background.push(work),
     fetch: async () => {
       calls++;
       return failing ? new Response(null, { status: 503 }) : Response.json(metricsDocument());
@@ -183,6 +192,8 @@ test("outages preserve the original timestamp and stale results expire at 24 hou
   assert.deepEqual(await stale.json(), { ...versionFixture(), stale: true });
   assert.equal(stale.headers.get("cache-control"), "no-store");
   assert.notEqual(stale.headers.get("etag"), etag);
+  assert.equal(background.length, 1);
+  await Promise.all(background);
   assert.equal(calls, 3);
   now += 30_000;
   assert.equal((await handle(request())).status, 200);
@@ -245,6 +256,145 @@ test("concurrent cold requests share one lookup", async () => {
   for (const response of await Promise.all(responses))
     assert.deepEqual(await response.json(), versionFixture());
   assert.equal(calls, 1);
+});
+
+function deferredUpstream() {
+  let calls = 0;
+  const completions: ((response: Response) => void)[] = [];
+  return {
+    get calls() {
+      return calls;
+    },
+    fetch: async () => {
+      calls++;
+      return new Promise<Response>((resolve) => completions.push(resolve));
+    },
+    complete(response: Response) {
+      const next = completions.shift();
+      assert.ok(next, "no upstream request is pending");
+      next(response);
+    },
+  };
+}
+
+// The upstream stays pending until a test completes it, so a request that
+// waits for the refresh cannot settle within this window.
+const settles = <T>(work: Promise<T>) =>
+  Promise.race([
+    work.then(() => true),
+    new Promise<false>((resolve) => setTimeout(() => resolve(false), 50)),
+  ]);
+
+test("a usable stale snapshot is served immediately while one refresh runs in the background", async () => {
+  let now = NOW;
+  const upstream = deferredUpstream();
+  const background: Promise<unknown>[] = [];
+  const handle = createHandler({
+    now: () => now,
+    fetch: upstream.fetch,
+    waitUntil: (work) => background.push(work),
+  });
+  const cold = handle(request());
+  assert.equal(await settles(cold), false, "a cold isolate must wait for the lookup");
+  upstream.complete(Response.json(metricsDocument()));
+  assert.deepEqual(await (await cold).json(), versionFixture());
+  assert.equal(background.length, 0, "a cold lookup is part of the response");
+
+  now += 3_600_000;
+  const pending = Array.from({ length: 4 }, () => handle(request()));
+  for (const response of pending)
+    assert.equal(await settles(response), true, "a stale snapshot must not wait for upstream");
+  for (const response of await Promise.all(pending)) {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await response.json(), { ...versionFixture(), stale: true });
+  }
+  assert.equal(upstream.calls, 2, "concurrent stale requests share one refresh");
+  assert.equal(background.length, 1, "the refresh outlives the response");
+
+  const generatedAt = new Date(now).toISOString();
+  upstream.complete(Response.json(metricsDocument("1.2.3", generatedAt)));
+  await Promise.all(background);
+  const refreshed = await handle(request());
+  assert.equal(
+    refreshed.headers.get("cache-control"),
+    "public, max-age=0, s-maxage=3600, must-revalidate",
+  );
+  assert.equal((await refreshed.json()).checked_at, generatedAt);
+  assert.equal(upstream.calls, 2);
+});
+
+test("without a background hook, a later request picks up the pending refresh", async () => {
+  let now = NOW;
+  const upstream = deferredUpstream();
+  const handle = createHandler({ now: () => now, fetch: upstream.fetch });
+  const cold = handle(request());
+  upstream.complete(Response.json(metricsDocument()));
+  assert.equal((await cold).status, 200);
+  now += 3_600_000;
+  for (let index = 0; index < 2; index++) {
+    const response = handle(request());
+    assert.equal(await settles(response), true, "a stale snapshot must not wait for upstream");
+    assert.equal((await (await response).json()).stale, true);
+  }
+  assert.equal(upstream.calls, 2);
+  upstream.complete(Response.json(metricsDocument("1.2.3", new Date(now).toISOString())));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal((await (await handle(request())).json()).stale, false);
+  assert.equal(upstream.calls, 2);
+});
+
+test("a background refresh failure keeps the stale snapshot and backs off", async () => {
+  let now = NOW;
+  let failing = false;
+  let calls = 0;
+  const background: Promise<unknown>[] = [];
+  const handle = createHandler({
+    now: () => now,
+    retryDelayMs: 0,
+    waitUntil: (work) => background.push(work),
+    fetch: async () => {
+      calls++;
+      if (failing) throw new Error("synthetic");
+      return Response.json(metricsDocument());
+    },
+  });
+  assert.equal((await handle(request())).status, 200);
+  failing = true;
+  now += 3_600_000;
+  assert.equal((await (await handle(request())).json()).stale, true);
+  await Promise.all(background);
+  assert.equal(calls, 3);
+  now += 59_999;
+  assert.equal((await (await handle(request())).json()).stale, true);
+  assert.equal(calls, 3, "failure suppression still applies to background refreshes");
+  now++;
+  assert.equal((await (await handle(request())).json()).stale, true);
+  assert.equal(background.length, 2);
+  await Promise.all(background);
+  assert.equal(calls, 5);
+});
+
+test("a snapshot past the stale limit waits for the refresh instead of being served", async () => {
+  let now = NOW;
+  const upstream = deferredUpstream();
+  const background: Promise<unknown>[] = [];
+  const handle = createHandler({
+    now: () => now,
+    fetch: upstream.fetch,
+    waitUntil: (work) => background.push(work),
+  });
+  const cold = handle(request());
+  upstream.complete(Response.json(metricsDocument()));
+  assert.equal((await cold).status, 200);
+  now += 86_400_000;
+  const expired = handle(request());
+  assert.equal(await settles(expired), false);
+  assert.equal(background.length, 0);
+  upstream.complete(Response.json(metricsDocument("1.2.3", new Date(now).toISOString())));
+  const body = await (await expired).json();
+  assert.equal(body.stale, false);
+  assert.equal(body.checked_at, new Date(now).toISOString());
 });
 
 test("eviction or a new isolate has no guaranteed stale fallback", async () => {
@@ -358,14 +508,24 @@ test("a fresh cached upstream document gets only its remaining snapshot lifetime
 test("a recent release retains a previous observation without resetting its age", async () => {
   let now = NOW;
   let document = metricsDocument();
-  const handle = createHandler({ now: () => now, fetch: async () => Response.json(document) });
+  const background: Promise<unknown>[] = [];
+  const handle = createHandler({
+    now: () => now,
+    fetch: async () => Response.json(document),
+    waitUntil: (work) => background.push(work),
+  });
   assert.equal((await handle(request())).status, 200);
   now += 3_600_000;
   document = metricsDocument("1.2.4", new Date(now).toISOString());
   document.github.dalo.release.publishedAt = new Date(now - 900_000).toISOString();
   const previous = await handle(request());
   assert.deepEqual(await previous.json(), { ...versionFixture(), stale: true });
+  await Promise.all(background);
+  const retained = await handle(request());
+  assert.deepEqual(await retained.json(), { ...versionFixture(), stale: true });
   now += 2_700_000;
+  assert.equal((await (await handle(request())).json()).latest_version, "1.2.3");
+  await Promise.all(background);
   const mature = await handle(request());
   const body = await mature.json();
   assert.equal(body.latest_version, "1.2.4");

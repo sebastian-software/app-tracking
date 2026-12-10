@@ -11,13 +11,18 @@ export interface CheckedRelease {
   checkedAt: number;
 }
 
+export interface ResolverOptions extends UpstreamOptions {
+  // Keeps a refresh alive after the response that started it has been sent.
+  waitUntil?: (work: Promise<unknown>) => void;
+}
+
 interface State {
   cached?: CheckedRelease;
   pending?: Promise<CheckedRelease | undefined>;
   retryAt: number;
 }
 
-export function createResolver(options: UpstreamOptions) {
+export function createResolver(options: ResolverOptions) {
   // Only catalog entries reach this map: neither hosts nor request fields grow it.
   const states = new Map<string, State>();
   const usable = (cached: CheckedRelease | undefined, maxAge: number) => {
@@ -26,20 +31,8 @@ export function createResolver(options: UpstreamOptions) {
     return age >= 0 && age < maxAge * 1_000 ? cached : undefined;
   };
 
-  return async function resolve(entry: Distribution): Promise<CheckedRelease | undefined> {
-    const key = versionPath(entry);
-    let state = states.get(key);
-    if (!state) {
-      state = { retryAt: 0 };
-      states.set(key, state);
-    }
-    const fresh = usable(state.cached, FRESH_SECONDS);
-    if (fresh) return fresh;
-    if (state.pending) return state.pending;
-    if (options.now() < state.retryAt) return usable(state.cached, MAX_AGE_SECONDS);
-
-    const current = state;
-    current.pending = (async () => {
+  const refresh = (entry: Distribution, current: State) =>
+    (async () => {
       try {
         const checked = await fetchRelease(entry, options);
         if (!current.cached || checked.checkedAt >= current.cached.checkedAt)
@@ -57,6 +50,31 @@ export function createResolver(options: UpstreamOptions) {
         current.pending = undefined;
       }
     })();
-    return current.pending;
+
+  return async function resolve(entry: Distribution): Promise<CheckedRelease | undefined> {
+    const key = versionPath(entry);
+    let state = states.get(key);
+    if (!state) {
+      state = { retryAt: 0 };
+      states.set(key, state);
+    }
+    const fresh = usable(state.cached, FRESH_SECONDS);
+    if (fresh) return fresh;
+    const stale = usable(state.cached, MAX_AGE_SECONDS);
+    if (!state.pending && options.now() >= state.retryAt) {
+      state.pending = refresh(entry, state);
+      // Stale-while-revalidate: a usable snapshot answers now, so the upstream
+      // lookup must outlive this response. Without a runtime hook, the pending
+      // promise stays on the shared state and later requests observe its result.
+      if (stale) {
+        try {
+          options.waitUntil?.(state.pending);
+        } catch {
+          // Background scheduling cannot change an update response.
+        }
+      }
+    }
+    // Only requests without a usable snapshot wait for the shared lookup.
+    return stale ?? state.pending;
   };
 }
