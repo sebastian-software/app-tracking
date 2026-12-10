@@ -560,8 +560,19 @@ fn format_status_human(snapshot: &TelemetryStatusSnapshot, command_name: &str) -
     lines.join("\n")
 }
 
-fn format_json(value: &impl Serialize) -> Result<String, TelemetryCommandError> {
+/// Render `--json` output. Keys follow `contracts/telemetry-command.json`
+/// (snake_case), which the Node.js client mirrors exactly.
+pub(super) fn format_json(value: &impl Serialize) -> Result<String, TelemetryCommandError> {
     serde_json::to_string_pretty(value).map_err(|_| TelemetryCommandError::Serialization)
+}
+
+/// JSON body printed for `--dry-run` on a mutating action.
+pub(super) fn dry_run_json(tool: &str, action: &str) -> serde_json::Value {
+    serde_json::json!({
+        "dry_run": true,
+        "tool": tool,
+        "action": action,
+    })
 }
 
 fn best_effort_sync_withdrawals(config: &HostedCliConfig, client: &Client) {

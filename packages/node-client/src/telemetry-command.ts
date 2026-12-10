@@ -73,7 +73,9 @@ export interface TelemetryCommandOptions {
 }
 
 export interface TelemetryCommandResult {
+  /** Rendered stdout text. With `--json`, it uses the snake_case keys of `contracts/telemetry-command.json`, identical to Rust. */
   output: string;
+  /** Structured result with TypeScript (camelCase) field names for programmatic use. */
   json?: unknown;
 }
 
@@ -260,8 +262,49 @@ function formatStatusHuman(snapshot: TelemetryStatusSnapshot, commandName: strin
   return lines.join("\n");
 }
 
-function render(value: unknown, human: string, json: boolean): TelemetryCommandResult {
-  if (json) return { output: JSON.stringify(value, null, 2), json: value };
+// `--json` output follows contracts/telemetry-command.json: snake_case keys, as in Rust.
+function usageJson(status: Status) {
+  return {
+    opt_in: status.optIn,
+    decision: status.decision,
+    collect_opt_in: status.collectOptIn,
+    disabled: status.disabled,
+    deletion_pending: status.deletionPending,
+    open_dimensions: status.openDimensions,
+    queued_batches: status.queuedBatches,
+    dropped: status.dropped,
+  };
+}
+
+function scopeJson(status: AdditionalPermissionStatus) {
+  return { decision: status.decision, pending: status.pending };
+}
+
+function profileJson(status: ProfilePermissionStatus) {
+  return { decision: status.decision, pending: status.pending, reset_pending: status.resetPending };
+}
+
+function snapshotJson(snapshot: TelemetryStatusSnapshot) {
+  return {
+    tool: snapshot.tool,
+    ci: snapshot.ci,
+    usage: usageJson(snapshot.usage),
+    history: scopeJson(snapshot.history),
+    publication: scopeJson(snapshot.publication),
+    profile: profileJson(snapshot.profile),
+    profile_reset_pending: snapshot.profileResetPending,
+    service_statistics_allowed: snapshot.serviceStatisticsAllowed,
+    repository_device_statistics_allowed: snapshot.repositoryDeviceStatisticsAllowed,
+  };
+}
+
+function render(
+  value: unknown,
+  human: string,
+  json: boolean,
+  wire: unknown,
+): TelemetryCommandResult {
+  if (json) return { output: JSON.stringify(wire, null, 2), json: value };
   return { output: human, json: value };
 }
 
@@ -335,6 +378,7 @@ export async function runTelemetryCommand(
       payload,
       `Dry run: would execute \`${config.commandName} ${label}\` for ${config.tool} (no state or network changes made).`,
       json,
+      { dry_run: true, tool: config.tool, action: label },
     );
   }
 
@@ -343,7 +387,12 @@ export async function runTelemetryCommand(
   if (command === "status") {
     const client = await activeClient(config);
     const snapshot = await buildSnapshot(config, client);
-    return render(snapshot, formatStatusHuman(snapshot, config.commandName), json);
+    return render(
+      snapshot,
+      formatStatusHuman(snapshot, config.commandName),
+      json,
+      snapshotJson(snapshot),
+    );
   }
 
   if (command === "preview") {
@@ -354,6 +403,8 @@ export async function runTelemetryCommand(
       preview,
       empty ? "No unsent usage data is queued locally." : JSON.stringify(preview, null, 2),
       json,
+      // Queued wire rows already use the telemetry wire contract's keys.
+      preview,
     );
   }
 
@@ -376,6 +427,7 @@ export async function runTelemetryCommand(
           snapshot,
           `Optional usage reporting remains declined.\n\n${formatStatusHuman(snapshot, config.commandName)}`,
           json,
+          snapshotJson(snapshot),
         );
       }
       if (outcome === "unavailable") {
@@ -389,6 +441,7 @@ export async function runTelemetryCommand(
       snapshot,
       `${disclosure}\n\nOptional usage reporting enabled.\n\n${formatStatusHuman(snapshot, config.commandName)}`,
       json,
+      snapshotJson(snapshot),
     );
   }
 
@@ -408,6 +461,7 @@ export async function runTelemetryCommand(
       snapshot,
       `CI usage reporting enabled for this isolated state directory.\n\n${formatStatusHuman(snapshot, config.commandName)}`,
       json,
+      snapshotJson(snapshot),
     );
   }
 
@@ -420,6 +474,7 @@ export async function runTelemetryCommand(
       snapshot,
       `Usage reporting, optional scopes, and service statistics disabled. Unsent local usage data was discarded.\n\n${formatStatusHuman(snapshot, config.commandName)}`,
       json,
+      snapshotJson(snapshot),
     );
   }
 
@@ -449,6 +504,11 @@ export async function runTelemetryCommand(
       payload,
       `${message}\n\n${formatStatusHuman(snapshot, config.commandName)}`,
       json,
+      {
+        deletion_pending: payload.deletionPending,
+        handed_off: handedOff,
+        status: snapshotJson(snapshot),
+      },
     );
   }
 
@@ -482,6 +542,14 @@ export async function runTelemetryCommand(
       payload,
       `Synchronization complete (history: ${historySynced}, publication: ${publicationSynced}, profile: ${profileSynced}, profile reset: ${profileResetSynced}, worker handed off: ${workerHandedOff}).\n\n${formatStatusHuman(snapshot, config.commandName)}`,
       json,
+      {
+        history_synced: historySynced,
+        publication_synced: publicationSynced,
+        profile_synced: profileSynced,
+        profile_reset_synced: profileResetSynced,
+        worker_handed_off: workerHandedOff,
+        status: snapshotJson(snapshot),
+      },
     );
   }
 
@@ -495,6 +563,7 @@ export async function runTelemetryCommand(
         status,
         `Monthly history permission: ${status.decision} (pending sync: ${status.pending})`,
         json,
+        scopeJson(status),
       );
     }
     if (action === "enable") {
@@ -526,6 +595,7 @@ export async function runTelemetryCommand(
         status,
         `${HISTORY_NOTICE}\n\nMonthly history permission: ${status.decision} (pending sync: ${status.pending})`,
         json,
+        scopeJson(status),
       );
     }
     if (action === "disable") {
@@ -536,6 +606,7 @@ export async function runTelemetryCommand(
         status,
         `Monthly history permission withdrawn (pending sync: ${status.pending}). Public usage totals permission was also withdrawn if active.`,
         json,
+        scopeJson(status),
       );
     }
     if (action === "sync") {
@@ -546,6 +617,7 @@ export async function runTelemetryCommand(
         { synced, history: status },
         `Monthly history sync completed (acknowledged: ${synced}, decision: ${status.decision}, pending: ${status.pending}).`,
         json,
+        { synced, history: scopeJson(status) },
       );
     }
     throw new Error(`Unknown telemetry history action: ${action}`);
@@ -561,6 +633,7 @@ export async function runTelemetryCommand(
         status,
         `Public usage totals permission: ${status.decision} (pending sync: ${status.pending})`,
         json,
+        scopeJson(status),
       );
     }
     if (action === "enable") {
@@ -592,6 +665,7 @@ export async function runTelemetryCommand(
         status,
         `${PUBLIC_USAGE_NOTICE}\n\nPublic usage totals permission: ${status.decision} (pending sync: ${status.pending})`,
         json,
+        scopeJson(status),
       );
     }
     if (action === "disable") {
@@ -602,6 +676,7 @@ export async function runTelemetryCommand(
         status,
         `Public usage totals permission withdrawn (pending sync: ${status.pending}).`,
         json,
+        scopeJson(status),
       );
     }
     if (action === "sync") {
@@ -612,6 +687,7 @@ export async function runTelemetryCommand(
         { synced, publication: status },
         `Public usage totals sync completed (acknowledged: ${synced}, decision: ${status.decision}, pending: ${status.pending}).`,
         json,
+        { synced, publication: scopeJson(status) },
       );
     }
     throw new Error(`Unknown telemetry publication action: ${action}`);
@@ -629,6 +705,7 @@ export async function runTelemetryCommand(
         { profile: status, profileResetPending: status.resetPending },
         `Cross-tool profile linking: ${status.decision} (pending sync: ${status.pending}, reset pending: ${status.resetPending})`,
         json,
+        { profile: profileJson(status), profile_reset_pending: status.resetPending },
       );
     }
     if (action === "enable") {
@@ -660,6 +737,7 @@ export async function runTelemetryCommand(
         status,
         `${PROFILE_NOTICE}\n\nCross-tool profile linking: ${status.decision} (pending sync: ${status.pending})`,
         json,
+        profileJson(status),
       );
     }
     if (action === "disable") {
@@ -670,6 +748,7 @@ export async function runTelemetryCommand(
         status,
         `Cross-tool profile linking disabled for ${config.tool} (pending sync: ${status.pending}).`,
         json,
+        profileJson(status),
       );
     }
     if (action === "sync") {
@@ -682,6 +761,12 @@ export async function runTelemetryCommand(
         { synced, resetSynced, profile: status, profileResetPending: status.resetPending },
         `Profile sync completed (link acknowledged: ${synced}, reset acknowledged: ${resetSynced}, decision: ${status.decision}, pending: ${status.pending}, reset pending: ${status.resetPending}).`,
         json,
+        {
+          synced,
+          reset_synced: resetSynced,
+          profile: profileJson(status),
+          profile_reset_pending: status.resetPending,
+        },
       );
     }
     if (action === "reset") {
@@ -704,6 +789,7 @@ export async function runTelemetryCommand(
         { resetSynced, profileResetPending: status.resetPending },
         `Shared profile reset requested for all linked tools (acknowledged: ${resetSynced}, reset pending: ${status.resetPending}).`,
         json,
+        { reset_synced: resetSynced, profile_reset_pending: status.resetPending },
       );
     }
     throw new Error(`Unknown telemetry profile action: ${action}`);

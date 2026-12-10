@@ -3270,6 +3270,52 @@ test("Node OS-idiomatic paths, unified CI detection, service statistics policy, 
   assert.ok(reminder.includes("https://sebastian-software.com/privacy"));
 });
 
+const telemetryCommandContract = require("../../../contracts/telemetry-command.json");
+
+function assertTelemetryShape(value, kind, path) {
+  const scalar = {
+    boolean: (v) => typeof v === "boolean",
+    integer: (v) => Number.isInteger(v) && v >= 0,
+    string: (v) => typeof v === "string",
+    decision: (v) => telemetryCommandContract.decisions.includes(v),
+  }[kind];
+  if (scalar) {
+    assert.ok(scalar(value), `${path}: expected ${kind}, got ${JSON.stringify(value)}`);
+    return;
+  }
+  const shape = telemetryCommandContract.shapes[kind];
+  assert.ok(shape, `unknown contract shape ${kind}`);
+  assert.equal(typeof value, "object", `${path}: expected ${kind} object`);
+  assert.deepEqual(Object.keys(value).sort(), Object.keys(shape).sort(), `${path}: ${kind} keys`);
+  for (const [key, nested] of Object.entries(shape)) {
+    assertTelemetryShape(value[key], nested, `${path}.${key}`);
+  }
+}
+
+test("Node runTelemetryCommand --json output matches the shared Rust contract", async () => {
+  const { runTelemetryCommand } = require(installed);
+  const root = await fs.mkdtemp(join(fixture, "telemetry-contract-"));
+  const config = (online) => ({
+    tool: "dalo",
+    version: "1.4.2",
+    commandName: "dalo telemetry",
+    purpose: "Help prioritize Dalo commands and platform support.",
+    origin: "http://127.0.0.1:1",
+    stateRoot: join(root, "state"),
+    sharedProfileRoot: join(root, "profile"),
+    offline: !online,
+    interactive: false,
+  });
+  for (const step of telemetryCommandContract.scenario) {
+    const label = step.argv.join(" ");
+    const result = await runTelemetryCommand(config(step.online === true), [
+      ...step.argv,
+      "--json",
+    ]);
+    assertTelemetryShape(JSON.parse(result.output), step.shape, label);
+  }
+});
+
 test("Node runTelemetryCommand respects personal disabled veto in CI with and without isolated CI state", async () => {
   await installedFixture;
   const { runTelemetryCommand } = await import(pathToFileURL(join(installed, "dist/index.mjs")));
