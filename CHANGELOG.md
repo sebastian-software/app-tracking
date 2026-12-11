@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.11.2](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.11.1...app-tracking-v0.11.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **clients:** keep personal consent controls on personal state in CI ([#212](https://github.com/sebastian-software/app-tracking/issues/212)) ([561e601](https://github.com/sebastian-software/app-tracking/commit/561e60199f14120b59351744e51b0dc5285eab5c))
+* **clients:** print the same snake_case telemetry --json keys in Node and Rust ([#210](https://github.com/sebastian-software/app-tracking/issues/210)) ([d180391](https://github.com/sebastian-software/app-tracking/commit/d1803914774624390834822a063d2dc560a4c657))
+* **retention:** run each maintenance subsystem independently ([#207](https://github.com/sebastian-software/app-tracking/issues/207)) ([ed6b7c3](https://github.com/sebastian-software/app-tracking/commit/ed6b7c3b6abba2c10d0ced1ba8e2857f50958e2c)), closes [#177](https://github.com/sebastian-software/app-tracking/issues/177)
+* **service:** serve stale version snapshots without waiting for the upstream refresh ([#209](https://github.com/sebastian-software/app-tracking/issues/209)) ([78a43ba](https://github.com/sebastian-software/app-tracking/commit/78a43ba0bd3198d9eba098d3ceb992379cb27852)), closes [#179](https://github.com/sebastian-software/app-tracking/issues/179)
+* stop identity removal from erasing finalized monthly history ([#155](https://github.com/sebastian-software/app-tracking/issues/155)) ([8e964fa](https://github.com/sebastian-software/app-tracking/commit/8e964fac12d06ee75a1c1f00b05592f4e79a2c38))
+* **storage:** finish event deletions server-side and drop deleted quota rows ([#214](https://github.com/sebastian-software/app-tracking/issues/214)) ([960aa8e](https://github.com/sebastian-software/app-tracking/commit/960aa8e74ca674effebaad73cb58c08b0daf9db8))
+
 ## [0.11.1](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.11.0...app-tracking-v0.11.1) (2026-12-09)
 
 
