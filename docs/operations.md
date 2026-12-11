@@ -92,7 +92,10 @@ not these operational probes.
 
 Repository maintainers own the workflows, failure notifications, and recovery.
 Enable GitHub Actions notifications for these workflows in the maintainer's
-account. No external alert destination is configured by this repository.
+account. GitHub sends scheduled-run failure notifications to the user who last
+changed the workflow's `cron`, so make sure that is an active maintainer. No
+external alert destination is configured by this repository; see
+[schedule health](#schedule-health) for what that leaves uncovered.
 
 | Signal                                              | Action threshold                                               | Response                                                                                                                                                                       |
 | --------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -100,12 +103,40 @@ account. No external alert destination is configured by this repository.
 | Retention                                           | Last completion older than three hours                         | Run retention; resolve credential/provider/budget failure before the 24-hour physical cleanup bound.                                                                           |
 | Deletion backlog                                    | Any purge pending over one hour                                | Run retention and inspect bounded deletion progress privately; never claim a 204 for unfinished work.                                                                          |
 | Suspected registration abuse                        | Provider limit hits, cost increase, or repeated probe failures | Keep upload/deletion policy intact, lower gateway limits if appropriate, or disable telemetry while preserving version delivery. Limits are not authentic-client verification. |
+| Schedule health                                     | Peer disabled or idle three hours; `main` idle 50 days         | Re-enable the workflow in the Actions tab, dispatch it once, and check retention age; merge a change to `main` before the 60-day inactivity limit.                             |
 | Database unavailable                                | Any operations failure                                         | Preserve immutable retries; no direct upstream or unbounded retry fallback. Check the independent version route.                                                               |
 
 No public dashboard or request-level counter is introduced here. Synthetic
 signals do not prove every region, peak capacity, absence of abuse, or loss-free
 delivery. Hourly GitHub schedules can be delayed; workflow failure notification
 and retention completion time are the current monitoring boundary.
+
+### Schedule health
+
+GitHub can delay, drop, or stop scheduled runs without failing anything. In a
+public repository it disables every scheduled workflow after 60 days without
+repository activity, and a disabled schedule sends no failure notification.
+Both workflows therefore run a read-only `schedules` job
+(`scripts/ci/check-schedules.ts`) that uses the workflow's own `GITHUB_TOKEN`:
+
+- `Telemetry operations` checks that `Telemetry retention` is active and had a
+  scheduled run within three hours. This job has no telemetry gate, so it keeps
+  watching retention while telemetry is closed.
+- `Telemetry retention` checks the same for `Telemetry operations`, so the
+  watcher is watched too.
+- Both fail when `main` has had no commit for 50 days. That leaves ten days to
+  merge any change before GitHub disables the schedules. Dependency updates
+  usually keep `main` active on their own.
+
+These checks catch one schedule stopping while the other still runs, and they
+warn ahead of the inactivity rule. They cannot report that GitHub Actions
+stopped running both schedules, for example after a manual disable of both or
+an Actions outage. Covering that needs a monitor outside GitHub: a dead-man's
+switch that retention pings after each successful run and that alerts when the
+ping goes missing. That requires an external account and a new repository
+secret, so it is not configured here. If a maintainer adds one, store the ping
+URL as a secret, send it only after `run-retention.ts` succeeds, and set the
+monitor's grace period to about three hours to match the threshold above.
 
 ## Disable, rollback, and recovery
 

@@ -29,3 +29,22 @@ jobs:
         env:
           MIGRATION_DATABASE_URL: ${{ secrets.APP_TRACKING_MIGRATION_DATABASE_URL }}
         run: node scripts/storage/run-retention.ts
+  schedules:
+    # Watches the watcher: operations checks retention, and this job checks operations.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Check that operations.yml still runs on schedule
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci/check-schedules.ts operations.yml

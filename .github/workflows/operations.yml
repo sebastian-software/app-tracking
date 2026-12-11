@@ -35,3 +35,22 @@ jobs:
       - name: Retry this run's pending synthetic deletion
         if: always()
         run: node scripts/verify-telemetry.ts --cleanup
+  schedules:
+    # Runs without the telemetry gate, so retention stays watched while telemetry is closed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Check that retention.yml still runs on schedule
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci/check-schedules.ts retention.yml
