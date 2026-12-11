@@ -1,19 +1,56 @@
-use super::{Error, policy, state::State};
+use super::{Error, Row, policy, state::State, wire};
+use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+
+/// Counts appended since the last durable save. One line per invocation.
+pub(super) const COUNT_LOG: &str = "counts.log";
+/// A full log is folded into `state.json` by the next count, which bounds
+/// both the replay work and what a power loss can take with it.
+pub(super) const MAX_LOG_LINES: usize = 64;
+const MAX_LOG_BYTES: u64 = 256 * 1024;
+
+/// One logged invocation: the row with a count of one, and when it ran.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Counted {
+    pub at: u64,
+    pub row: Row,
+}
+
+#[derive(Default)]
+struct Log {
+    /// The state that `state.json` plus the count log already hold, serialized.
+    recoverable: Vec<u8>,
+    present: bool,
+    lines: usize,
+    /// False once the log is stale, damaged, or foreign. Nothing is appended
+    /// to such a log; the next count saves durably, which replaces it.
+    usable: bool,
+    /// The log extends another `state.json`. It is never applied, and the
+    /// next save removes it.
+    foreign: bool,
+}
 
 pub(super) struct Store {
     _lock: Lock,
     dir: PathBuf,
     /// `state.json` exactly as this store last read or wrote it.
     persisted: std::cell::RefCell<Option<Vec<u8>>>,
+    log: std::cell::RefCell<Log>,
+}
+
+fn log_header(base: &[u8]) -> String {
+    format!("{{\"base\":\"{}\"}}\n", wire::sha256(base))
 }
 
 #[cfg(test)]
 thread_local! {
     /// Durable writes of `state.json` made by the current test thread.
     pub(super) static STATE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Unsynced count-log appends made by the current test thread.
+    pub(super) static COUNT_APPENDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(super) struct Lock(File);
@@ -184,10 +221,166 @@ impl Store {
             _lock: lock,
             dir: dir.into(),
             persisted: std::cell::RefCell::new(None),
+            log: std::cell::RefCell::new(Log {
+                usable: true,
+                ..Log::default()
+            }),
         }))
     }
 
-    pub fn load(&self, scope: &str) -> Result<State, Error> {
+    /// Load `state.json` and apply the counts logged on top of it.
+    pub fn load(&self, scope: &str, tool: &str) -> Result<State, Error> {
+        let mut state = self.load_durable(scope)?;
+        let mut log = Log {
+            usable: true,
+            ..Log::default()
+        };
+        self.replay(&mut state, tool, &mut log)?;
+        log.recoverable = serde_json::to_vec(&state).map_err(|_| Error::State)?;
+        *self.log.borrow_mut() = log;
+        Ok(state)
+    }
+
+    /// The log's first line names the exact file it extends, so counts can
+    /// never be applied to a state that was rewritten after they were logged:
+    /// any durable save, including a withdrawal, makes an older log void.
+    fn replay(&self, state: &mut State, tool: &str, log: &mut Log) -> Result<(), Error> {
+        let path = self.dir.join(COUNT_LOG);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => regular_private(&path)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(Error::State),
+        }
+        log.present = true;
+        log.usable = false;
+        let persisted = self.persisted.borrow();
+        let Some(base) = persisted.as_deref() else {
+            log.foreign = true;
+            return Ok(());
+        };
+        let mut bytes = Vec::new();
+        File::open(&path)
+            .map_err(|_| Error::State)?
+            .take(MAX_LOG_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Error::State)?;
+        let Ok(text) = String::from_utf8(bytes) else {
+            return Ok(());
+        };
+        let Some(lines) = text.strip_prefix(&log_header(base)) else {
+            log.foreign = true;
+            return Ok(());
+        };
+        if text.len() as u64 > MAX_LOG_BYTES {
+            return Ok(());
+        }
+        // Only complete lines count. A torn tail ends the usable part.
+        let mut intact = lines.ends_with('\n') || lines.is_empty();
+        for line in lines.lines() {
+            let counted = serde_json::from_str::<Counted>(line)
+                .ok()
+                .filter(|counted| {
+                    counted.row.count == 1
+                        && wire::valid_row(&counted.row, tool)
+                        && serde_json::to_string(counted).is_ok_and(|text| text == line)
+                })
+                .is_some_and(|counted| state.count(counted.row, counted.at).unwrap_or(false));
+            if !counted {
+                intact = false;
+                break;
+            }
+            log.lines += 1;
+        }
+        log.usable = intact;
+        Ok(())
+    }
+
+    /// True while `state` is exactly what disk already holds.
+    pub fn unchanged(&self, state: &State) -> bool {
+        self.persisted.borrow().is_some()
+            && serde_json::to_vec(state).is_ok_and(|bytes| bytes == self.log.borrow().recoverable)
+    }
+
+    /// Persist one counted invocation that is already applied to `state`.
+    /// Only a state that was otherwise unchanged may take the cheap path;
+    /// everything else is saved durably.
+    pub fn save_count(&self, state: &mut State, counted: &Counted) -> Result<(), Error> {
+        let appended = self.append(state, counted).unwrap_or(false);
+        if !appended {
+            self.log.borrow_mut().usable = false;
+            return self.save(state);
+        }
+        Ok(())
+    }
+
+    fn append(&self, state: &State, counted: &Counted) -> Result<bool, Error> {
+        let mut log = self.log.borrow_mut();
+        let persisted = self.persisted.borrow();
+        let Some(base) = persisted.as_deref() else {
+            return Ok(false);
+        };
+        let bytes = serde_json::to_vec(state).map_err(|_| Error::State)?;
+        if !log.usable
+            || log.lines >= MAX_LOG_LINES
+            || bytes.len() as u64 > policy::limits().max_local_bytes
+        {
+            return Ok(false);
+        }
+        let mut text = String::new();
+        if !log.present {
+            text.push_str(&log_header(base));
+        }
+        text.push_str(&serde_json::to_string(counted).map_err(|_| Error::State)?);
+        text.push('\n');
+        let path = self.dir.join(COUNT_LOG);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => regular_private(&path)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(Error::State),
+        }
+        let mut options = OpenOptions::new();
+        options.append(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        // Unsynced on purpose. A failed append falls back to the durable save.
+        options
+            .open(&path)
+            .and_then(|mut file| file.write_all(text.as_bytes()))
+            .map_err(|_| Error::State)?;
+        #[cfg(test)]
+        COUNT_APPENDS.with(|appends| appends.set(appends.get() + 1));
+        log.present = true;
+        log.lines += 1;
+        log.recoverable = bytes;
+        Ok(true)
+    }
+
+    fn remove_log(&self, durable: bool) -> Result<(), Error> {
+        match fs::remove_file(self.dir.join(COUNT_LOG)) {
+            Ok(()) =>
+            {
+                #[cfg(unix)]
+                if durable {
+                    File::open(&self.dir)
+                        .and_then(|directory| directory.sync_all())
+                        .map_err(|_| Error::State)?;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) if durable => return Err(Error::State),
+            Err(_) => {}
+        }
+        let mut log = self.log.borrow_mut();
+        log.present = false;
+        log.lines = 0;
+        log.usable = true;
+        Ok(())
+    }
+
+    fn load_durable(&self, scope: &str) -> Result<State, Error> {
         let path = self.dir.join("state.json");
         match fs::symlink_metadata(&path) {
             Ok(_) => {}
@@ -216,8 +409,20 @@ impl Store {
         state.bound()?;
         let bytes = serde_json::to_vec(state).map_err(|_| Error::State)?;
         // A vetoed or merely inspected invocation usually changes nothing.
-        // Leaving an identical file alone spares it the durable write.
-        if self.persisted.borrow().as_deref() == Some(bytes.as_slice()) {
+        // Leaving identical files alone spares it the durable write.
+        if std::mem::take(&mut self.log.borrow_mut().foreign) {
+            self.remove_log(true)?;
+        }
+        let durable = self.persisted.borrow().as_deref() == Some(bytes.as_slice());
+        if self.persisted.borrow().is_some() && bytes == self.log.borrow().recoverable {
+            return Ok(());
+        }
+        if durable {
+            // Back at the durable base, for example after a veto emptied a
+            // queue that only the log held. The logged counts must not come
+            // back after a power loss, so their removal is synced.
+            self.remove_log(true)?;
+            self.log.borrow_mut().recoverable = bytes;
             return Ok(());
         }
         let pending = self.dir.join("state.new");
@@ -232,8 +437,11 @@ impl Store {
             .map_err(|_| Error::State)?;
         #[cfg(test)]
         STATE_WRITES.with(|writes| writes.set(writes.get() + 1));
-        *self.persisted.borrow_mut() = Some(bytes);
-        Ok(())
+        // The new file already contains every logged count, and its changed
+        // bytes void the old log even if this removal is lost.
+        *self.persisted.borrow_mut() = Some(bytes.clone());
+        self.log.borrow_mut().recoverable = bytes;
+        self.remove_log(false)
     }
 }
 

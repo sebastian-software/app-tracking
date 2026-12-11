@@ -1000,46 +1000,253 @@ fn palamedes_consent_and_counters_are_separate_from_dalo() {
     assert!(load(&dalo, &policy).open.is_empty());
 }
 
-#[test]
-fn unchanged_state_is_not_rewritten() {
-    let writes = || store::STATE_WRITES.with(std::cell::Cell::get);
-    let (_root, client, policy) = fixture();
+fn writes() -> usize {
+    store::STATE_WRITES.with(std::cell::Cell::get)
+}
+fn appends() -> usize {
+    store::COUNT_APPENDS.with(std::cell::Cell::get)
+}
+fn offline_fixture() -> (tempfile::TempDir, Client, Policy) {
+    let (root, client, policy) = fixture();
     let offline = Policy {
         offline: true,
         ..policy
     };
-    let run = |policy: &Policy, invocation, now| {
-        client
-            .run_at(policy, invocation, context, false, now, |_, _| {
-                unreachable!("offline runs never reach the transport")
-            })
-            .unwrap()
-    };
     client.control_at(Control::Enable, &offline, NOW).unwrap();
-    let enabled = writes();
+    (root, client, offline)
+}
+fn offline_run(client: &Client, policy: &Policy, counted: bool, now: u64) -> bool {
+    client
+        .run_at(
+            policy,
+            counted.then(invocation).flatten(),
+            context,
+            false,
+            now,
+            |_, _| unreachable!("offline runs never reach the transport"),
+        )
+        .unwrap()
+        .counted
+}
+fn unsent(client: &Client, policy: &Policy) -> u64 {
+    load(client, policy)
+        .open
+        .values()
+        .map(|row| u64::from(row.count))
+        .sum()
+}
 
-    // Counting persists every invocation.
-    assert!(run(&offline, invocation(), NOW + 1).counted);
-    assert_eq!(writes(), enabled + 1);
+#[test]
+fn unchanged_state_is_not_rewritten() {
+    let (_root, client, offline) = offline_fixture();
+    assert!(offline_run(&client, &offline, true, NOW + 1));
+    let (saved, logged) = (writes(), appends());
 
     // A run that neither counts nor schedules anything only reads.
-    assert!(!run(&offline, None, NOW + 2).counted);
-    assert_eq!(writes(), enabled + 1);
+    assert!(!offline_run(&client, &offline, false, NOW + 2));
+    assert_eq!((writes(), appends()), (saved, logged));
 
-    // A veto durably discards the queue once, then leaves the file alone.
+    // A veto discards the queue once, then leaves the files alone.
     let vetoed = Policy {
         host_disabled: true,
         ..offline.clone()
     };
-    assert!(!run(&vetoed, invocation(), NOW + 3).counted);
-    assert_eq!(writes(), enabled + 2);
-    assert!(load(&client, &offline).open.is_empty());
-    assert!(!run(&vetoed, invocation(), NOW + 4).counted);
-    assert!(!run(&vetoed, invocation(), NOW + 5).counted);
-    assert_eq!(writes(), enabled + 2);
+    assert!(!offline_run(&client, &vetoed, true, NOW + 3));
+    assert_eq!(unsent(&client, &offline), 0);
+    let discarded = writes();
+    assert!(!offline_run(&client, &vetoed, true, NOW + 4));
+    assert!(!offline_run(&client, &vetoed, true, NOW + 5));
+    assert_eq!((writes(), appends()), (discarded, logged));
 
-    // Lifting the veto counts again from the durably emptied queue.
-    assert!(run(&offline, invocation(), NOW + 6).counted);
-    assert_eq!(writes(), enabled + 3);
-    assert_eq!(load(&client, &offline).open.len(), 1);
+    // Lifting the veto counts again from the emptied queue.
+    assert!(offline_run(&client, &offline, true, NOW + 6));
+    assert_eq!(unsent(&client, &offline), 1);
+}
+
+#[test]
+fn counts_append_to_a_log_and_fold_into_the_next_durable_save() {
+    let (_root, client, offline) = offline_fixture();
+    let log = client.directory(&offline).join(store::COUNT_LOG);
+    let (saved, logged) = (writes(), appends());
+
+    // A plain count appends one unsynced line and leaves state.json alone.
+    for n in 0..3 {
+        assert!(offline_run(&client, &offline, true, NOW + n));
+    }
+    assert_eq!((writes(), appends()), (saved, logged + 3));
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 4);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(log.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    // Every reader sees the logged counts and the time of the last one.
+    let state = load(&client, &offline);
+    assert_eq!(state.open.values().map(|row| row.count).sum::<u32>(), 3);
+    assert_eq!(state.last_invocation_ms, NOW + 2);
+    assert_eq!(
+        client
+            .status_of(&state, &offline)
+            .unwrap()
+            .unsent_invocations,
+        3
+    );
+    assert_eq!((writes(), appends()), (saved, logged + 3));
+
+    // A full log is folded by the next count, with one durable save.
+    for n in 3..store::MAX_LOG_LINES as u64 {
+        offline_run(&client, &offline, true, NOW + n);
+    }
+    assert_eq!(writes(), saved);
+    offline_run(&client, &offline, true, NOW + 100);
+    assert_eq!(writes(), saved + 1);
+    assert!(!log.exists());
+    assert_eq!(unsent(&client, &offline), store::MAX_LOG_LINES as u64 + 1);
+
+    // A delivery claims the logged counts with everything else.
+    offline_run(&client, &offline, true, NOW + 101);
+    assert!(log.exists());
+    let online = Policy {
+        offline: false,
+        ..offline.clone()
+    };
+    let result = client
+        .run_at(&online, invocation(), context, false, NOW + 102, |r, _| {
+            assert!(matches!(r.kind, Kind::Register));
+            Response::Registered
+        })
+        .unwrap();
+    assert!(result.counted);
+    assert!(!log.exists());
+    assert_eq!(unsent(&client, &online), store::MAX_LOG_LINES as u64 + 3);
+}
+
+#[test]
+fn a_withdrawal_voids_logged_counts_even_if_the_log_file_survives() {
+    let (_root, client, offline) = offline_fixture();
+    let log = client.directory(&offline).join(store::COUNT_LOG);
+    offline_run(&client, &offline, true, NOW + 1);
+    offline_run(&client, &offline, true, NOW + 2);
+    let stale = std::fs::read(&log).unwrap();
+
+    client
+        .control_at(Control::Withdraw, &offline, NOW + 3)
+        .unwrap();
+    assert!(!log.exists());
+    // Simulate a power loss that kept the durable state but lost the unlink.
+    std::fs::write(&log, &stale).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert_eq!(unsent(&client, &offline), 0);
+    assert!(!offline_run(&client, &offline, true, NOW + 4));
+    // The next run removes the leftover file without applying it.
+    assert!(!log.exists());
+
+    // A fresh grant starts from nothing; the stale log is replaced, not read.
+    client
+        .control_at(Control::Enable, &offline, NOW + 5)
+        .unwrap();
+    assert_eq!(unsent(&client, &offline), 0);
+    assert!(offline_run(&client, &offline, true, NOW + 6));
+    assert_eq!(unsent(&client, &offline), 1);
+}
+
+#[test]
+fn a_veto_discards_counts_that_only_the_log_holds() {
+    let (_root, client, offline) = offline_fixture();
+    let log = client.directory(&offline).join(store::COUNT_LOG);
+    offline_run(&client, &offline, true, NOW + 1);
+    offline_run(&client, &offline, true, NOW + 2);
+    assert!(log.exists());
+
+    let vetoed = Policy {
+        do_not_track: true,
+        ..offline.clone()
+    };
+    assert!(!offline_run(&client, &vetoed, true, NOW + 3));
+    assert!(!log.exists());
+    assert_eq!(unsent(&client, &offline), 0);
+    assert_eq!(load(&client, &offline).daily_counts.len(), 0);
+}
+
+#[test]
+fn a_damaged_log_keeps_its_complete_lines_and_is_replaced_by_the_next_count() {
+    let (_root, client, offline) = offline_fixture();
+    let log = client.directory(&offline).join(store::COUNT_LOG);
+    let mut expected = 0;
+    for (round, damage) in [
+        // A crash in the middle of an append.
+        "{\"at\":1,\"row\":{\"da",
+        // A complete line that is not a valid row for this tool.
+        "{\"at\":1,\"row\":{\"day\":\"2026-10-27\",\"tool_version\":\"1.10.0\",\"command\":\"private\",\"count\":1}}\n",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = NOW + 10 * round as u64;
+        offline_run(&client, &offline, true, at + 1);
+        offline_run(&client, &offline, true, at + 2);
+        expected += 2;
+        let intact = std::fs::read_to_string(&log).unwrap();
+        std::fs::write(&log, format!("{intact}{damage}")).unwrap();
+        assert_eq!(unsent(&client, &offline), expected);
+        let saved = writes();
+        assert!(offline_run(&client, &offline, true, at + 3));
+        expected += 1;
+        assert_eq!(writes(), saved + 1);
+        assert!(!log.exists());
+        assert_eq!(unsent(&client, &offline), expected);
+    }
+
+    // A log for another state file is ignored as a whole.
+    offline_run(&client, &offline, true, NOW + 50);
+    let other = std::fs::read_to_string(&log)
+        .unwrap()
+        .replacen("{\"base\":\"", "{\"base\":\"0", 1);
+    std::fs::write(&log, other).unwrap();
+    assert_eq!(unsent(&client, &offline), expected);
+}
+
+#[test]
+fn a_registered_installation_logs_counts_between_deliveries() {
+    let (_root, client, policy) = fixture();
+    registered(&client, &policy);
+    let log = client.directory(&policy).join(store::COUNT_LOG);
+    let (saved, logged) = (writes(), appends());
+
+    // Online, registered, and nothing due for upload: the run claims the
+    // network lock and prepares nothing, so the count still only appends.
+    for n in 1..=3 {
+        let result = client
+            .run_at(&policy, invocation(), context, false, NOW + n, |_, _| {
+                unreachable!("no batch is due yet")
+            })
+            .unwrap();
+        assert!(result.counted);
+    }
+    assert_eq!((writes(), appends()), (saved, logged + 3));
+    assert!(log.exists());
+
+    // The daily upload closes a batch from all counts and folds the log.
+    let due = NOW + policy::limits().upload_interval_seconds * 1000 + 10;
+    let result = client
+        .run_at(&policy, invocation(), context, false, due, |r, _| {
+            assert!(matches!(r.kind, Kind::Upload));
+            let body: Value = serde_json::from_str(&r.batch.as_ref().unwrap().body).unwrap();
+            let count: u64 = body["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["count"].as_u64().unwrap())
+                .sum();
+            assert_eq!(count, 5);
+            Response::Retry(None)
+        })
+        .unwrap();
+    assert!(result.counted);
+    assert!(!log.exists());
 }

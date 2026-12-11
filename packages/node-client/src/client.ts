@@ -25,6 +25,7 @@ import { endpoint, readBody, request } from "./transport.ts";
 import {
   clear,
   closeBatch,
+  count,
   DAY,
   directory,
   empty,
@@ -1195,20 +1196,7 @@ ${HOSTED_REPORTING_NOTICE}`);
           ...(system ? { system } : {}),
           ...(project ? { project_id: project, project_id_version: 1 } : {}),
         };
-        const key = hash(canonical(row));
-        const total = Object.values(state.open)
-          .filter((r) => r.day === day)
-          .reduce((sum, r) => sum + Number(r.count), 0);
-        if (
-          total >= 10_000_000 ||
-          Number(state.open[key]?.count ?? 0) >= 1_000_000 ||
-          (!Object.hasOwn(state.open, key) && Object.keys(state.open).length >= 4096)
-        ) {
-          state.dropped++;
-          return "capacityReached";
-        }
-        state.open[key] = { ...row, count: Number(state.open[key]?.count ?? 0) + 1 };
-        return "counted";
+        return count(state, row);
       });
     });
   }

@@ -115,7 +115,7 @@ must provide a different isolated root per CI run, not a developer profile or
 a shared CI cache. Never put this root in a repository.
 
 State schema 1 is one bounded `state.json`, a stable `state.lock`, a separate
-`network.lock`, and a reserved uncommitted `state.new`. Unix-created directories
+`network.lock`, a reserved uncommitted `state.new`, and a bounded `counts.log`. Unix-created directories
 are 0700 and files 0600; permissive existing leaf directories/files and symlinks
 are rejected. On Windows, the host must select a profile/CI root with private
 inherited ACLs: std filesystem permissions do not verify arbitrary Windows ACLs.
@@ -131,6 +131,20 @@ data if state is lost. An explicit `ForgetUnverified` may discard a corrupt or
 unknown-schema private state file, acknowledging unverified remote deletion;
 it still rejects symlinks and nonprivate files. There is no token in argv, a
 URL, preview, or an error.
+
+A plain count does not rewrite `state.json`. It appends one line to
+`counts.log` without a sync. The log's first line holds the SHA-256 of the
+`state.json` it extends, and every load applies the complete, valid lines of a
+matching log, so status, preview, closure, and delivery see logged counts like
+saved ones. Any durable save contains them and removes the log: a consent or
+settings change, a closed batch, a delivery claim or acknowledgement, expiry,
+or the count after the 64th logged line. A log whose first line names another
+`state.json` is never applied, so a withdrawal or deletion voids logged counts
+even if removing the file is lost. A veto that empties a queue held only by the
+log removes the log and syncs that removal. Consent, identity, credential, and
+batches stay on the synced path above. A power loss or kernel crash can
+therefore lose the counts logged since the last durable save, at most 64, and
+nothing else.
 
 The short state lock protects increments, closures, claims, and acknowledgements.
 A separate nonblocking network lock covers transmission and control changes.

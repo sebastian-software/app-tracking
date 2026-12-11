@@ -700,32 +700,16 @@ impl Client {
             count: 1,
         };
         let key = serde_json::to_string(&row).map_err(|_| Error::State)?;
-        let total: u64 = store
-            .state
-            .open
-            .values()
-            .filter(|r| r.day == day)
-            .map(|r| u64::from(r.count))
-            .sum();
-        let outcome = if total >= 10_000_000 {
-            Recorded::CapacityReached
-        } else if let Some(existing) = store.state.open.get_mut(&key) {
-            if existing.count >= 1_000_000 {
-                Recorded::CapacityReached
-            } else {
-                existing.count += 1;
-                Recorded::Counted
-            }
-        } else if store.state.open.len() >= 4096 {
-            Recorded::CapacityReached
-        } else {
-            store.state.open.insert(key, row);
-            Recorded::Counted
-        };
+        // Expiry, a changed catalog, or a capacity drop go to `state.json`.
+        // A plain count on an otherwise unchanged state goes to the log.
+        let otherwise_unchanged = store.unchanged();
+        let outcome = store.state.count(key.clone(), row);
         if outcome == Recorded::CapacityReached {
             store.state.dropped = store.state.dropped.saturating_add(1);
+            store.save()?;
+        } else {
+            store.save_count(&key, otherwise_unchanged)?;
         }
-        store.save()?;
         Ok(outcome)
     }
 }
