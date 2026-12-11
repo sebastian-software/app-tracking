@@ -101,6 +101,18 @@ package tests cover the same acknowledgement contention and pending deletion
 after its retry window. Node's existing retry implementation already satisfies
 this behavior; the production fix is in the Rust worker.
 
+## Unchanged state is not rewritten
+
+Both clients write the private reporting state only when an operation changed
+it. Status, preview, policy probes, and a repeated veto on an already empty
+queue read the file and leave it alone. Counting, settings, and a veto that
+discards queued usage still persist before they return, with the same atomic
+replacement and synchronization as before. Each client compares the serialized
+state with the bytes it loaded under the same lock, so the file format and the
+lock contract are unchanged. Rust covers its unified and legacy v1 stores; Node
+covers its unified store. Both have a regression test that observes the file
+across inspection, counting, and a repeated veto.
+
 ## Intentional legacy v1 exception
 
 Rust retains its legacy v1 profile controls and files. That format uses an OS

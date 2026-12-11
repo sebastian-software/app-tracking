@@ -132,7 +132,7 @@ export async function lock(path: string): Promise<Lease> {
   }
 }
 
-async function readPrivateJson(path: string, limit: number): Promise<unknown> {
+async function readPrivateText(path: string, limit: number): Promise<string> {
   let file;
   try {
     const meta = await lstat(path);
@@ -141,11 +141,18 @@ async function readPrivateJson(path: string, limit: number): Promise<unknown> {
     file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     const actual = await file.stat();
     if (meta.ino !== actual.ino || meta.dev !== actual.dev || actual.size > limit) fail("State");
-    return JSON.parse(await file.readFile("utf8"));
+    return await file.readFile("utf8");
   } finally {
     await file?.close();
   }
 }
+
+async function readPrivateJson(path: string, limit: number): Promise<unknown> {
+  return JSON.parse(await readPrivateText(path, limit));
+}
+
+// The state file exactly as each loaded state was last read or written.
+const persisted = new WeakMap<State, string>();
 
 export async function load(
   path: string,
@@ -154,7 +161,8 @@ export async function load(
   metricScope: string,
 ): Promise<State> {
   try {
-    const value = await readPrivateJson(path, MAX_STATE);
+    const text = await readPrivateText(path, MAX_STATE);
+    const value: unknown = JSON.parse(text);
     if (
       !record(value) ||
       (value.schemaVersion !== 1 && value.schemaVersion !== 2) ||
@@ -250,6 +258,7 @@ export async function load(
     )
       fail("State");
     const state = value as unknown as State;
+    persisted.set(state, text);
     // A new catalog must discard old optional payloads before validating them
     // against its changed vocabulary. The saved scope still requires a fresh
     // human grant; an old row cannot make permission/settings unusable.
@@ -332,11 +341,19 @@ export async function savePermissionReminder(
 
 export async function save(path: string, state: State): Promise<void> {
   if (state.profile || state.history || state.publicUsage) state.schemaVersion = 2;
-  await writePrivateJson(path, state);
+  const body = JSON.stringify(state);
+  // Inspection and policy probes usually change nothing. Leaving an identical
+  // file alone spares them the durable write.
+  if (persisted.get(state) === body) return;
+  await writePrivateText(path, body);
+  persisted.set(state, body);
 }
 
 async function writePrivateJson(path: string, value: object): Promise<void> {
-  const body = JSON.stringify(value);
+  await writePrivateText(path, JSON.stringify(value));
+}
+
+async function writePrivateText(path: string, body: string): Promise<void> {
   if (Buffer.byteLength(body) > MAX_STATE) fail("State");
   const temporary = `${path}.${random()}.tmp`;
   let file;

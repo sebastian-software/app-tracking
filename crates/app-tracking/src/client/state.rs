@@ -438,7 +438,16 @@ pub(super) struct PermissionReminder {
 pub(super) struct Store {
     _lock: Guard,
     directory: PathBuf,
+    /// `state.json` exactly as this store last read or wrote it. `None` while
+    /// the file does not exist.
+    persisted: Option<Vec<u8>>,
     pub state: State,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Durable writes of `state.json` made by the current test thread.
+    pub(super) static STATE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Store {
@@ -474,6 +483,7 @@ impl Store {
         }
         let guard = lock(&directory.join("state.lock"))?;
         let path = directory.join("state.json");
+        let mut persisted = None;
         let mut state = match fs::symlink_metadata(&path) {
             Ok(_) => {
                 let mut bytes = Vec::new();
@@ -484,7 +494,9 @@ impl Store {
                 if bytes.len() as u64 > MAX_BYTES {
                     return Err(Error::State);
                 }
-                serde_json::from_slice::<State>(&bytes).map_err(|_| Error::State)?
+                let state = serde_json::from_slice::<State>(&bytes).map_err(|_| Error::State)?;
+                persisted = Some(bytes);
+                state
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::new(client.scope()),
             Err(_) => return Err(Error::State),
@@ -510,6 +522,7 @@ impl Store {
         Ok(Some(Self {
             _lock: guard,
             directory: directory.clone(),
+            persisted,
             state,
         }))
     }
@@ -558,7 +571,16 @@ impl Store {
             };
             self.state.dropped = self.state.dropped.saturating_add(u64::from(row.count));
         };
-        self.write_file("state.json", &bytes)
+        // Inspection and policy probes usually change nothing. Leaving an
+        // identical file alone spares them the durable write and its syncs.
+        if self.persisted.as_deref() == Some(bytes.as_slice()) {
+            return Ok(());
+        }
+        self.write_file("state.json", &bytes)?;
+        #[cfg(test)]
+        STATE_WRITES.with(|writes| writes.set(writes.get() + 1));
+        self.persisted = Some(bytes);
+        Ok(())
     }
 
     fn write_file(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {

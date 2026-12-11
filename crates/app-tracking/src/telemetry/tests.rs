@@ -999,3 +999,47 @@ fn palamedes_consent_and_counters_are_separate_from_dalo() {
     );
     assert!(load(&dalo, &policy).open.is_empty());
 }
+
+#[test]
+fn unchanged_state_is_not_rewritten() {
+    let writes = || store::STATE_WRITES.with(std::cell::Cell::get);
+    let (_root, client, policy) = fixture();
+    let offline = Policy {
+        offline: true,
+        ..policy
+    };
+    let run = |policy: &Policy, invocation, now| {
+        client
+            .run_at(policy, invocation, context, false, now, |_, _| {
+                unreachable!("offline runs never reach the transport")
+            })
+            .unwrap()
+    };
+    client.control_at(Control::Enable, &offline, NOW).unwrap();
+    let enabled = writes();
+
+    // Counting persists every invocation.
+    assert!(run(&offline, invocation(), NOW + 1).counted);
+    assert_eq!(writes(), enabled + 1);
+
+    // A run that neither counts nor schedules anything only reads.
+    assert!(!run(&offline, None, NOW + 2).counted);
+    assert_eq!(writes(), enabled + 1);
+
+    // A veto durably discards the queue once, then leaves the file alone.
+    let vetoed = Policy {
+        host_disabled: true,
+        ..offline.clone()
+    };
+    assert!(!run(&vetoed, invocation(), NOW + 3).counted);
+    assert_eq!(writes(), enabled + 2);
+    assert!(load(&client, &offline).open.is_empty());
+    assert!(!run(&vetoed, invocation(), NOW + 4).counted);
+    assert!(!run(&vetoed, invocation(), NOW + 5).counted);
+    assert_eq!(writes(), enabled + 2);
+
+    // Lifting the veto counts again from the durably emptied queue.
+    assert!(run(&offline, invocation(), NOW + 6).counted);
+    assert_eq!(writes(), enabled + 3);
+    assert_eq!(load(&client, &offline).open.len(), 1);
+}
