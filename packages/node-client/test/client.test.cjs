@@ -217,6 +217,43 @@ test("offline collection queues locally; deletion and disabling discard unsent r
   assert.equal(await c.flushInBackground(), false);
 });
 
+test("status, preview, and repeated vetoes leave an unchanged state file alone", async () => {
+  const stateRoot = join(await fs.mkdtemp(join(fixture, "state-")), "private");
+  const c = await client({ stateRoot, policy: { offline: true } });
+  await c.setOptIn(true);
+  assert.equal(await c.record("language.use", dimensions), "counted");
+  const file = (await fs.readdir(stateRoot, { recursive: true }))
+    .map((name) => join(stateRoot, name))
+    .find((name) => name.endsWith("state.json"));
+  // Every save replaces the file, so a new inode or timestamp means a write.
+  const written = async () => {
+    const meta = await fs.stat(file, { bigint: true });
+    return `${meta.ino}:${meta.mtimeNs}`;
+  };
+  const counted = await written();
+
+  await c.status();
+  await c.preview();
+  assert.equal((await c.status()).openDimensions, 1);
+  assert.equal(await written(), counted);
+
+  assert.equal(await c.record("language.use", dimensions), "counted");
+  const recounted = await written();
+  assert.notEqual(recounted, counted);
+
+  // A veto durably discards the queue once, then leaves the file alone.
+  const vetoed = await client({ stateRoot, policy: { offline: true, doNotTrack: true } });
+  assert.equal((await vetoed.status()).openDimensions, 0);
+  const discarded = await written();
+  assert.notEqual(discarded, recounted);
+  await vetoed.status();
+  await vetoed.preview();
+  assert.equal(await written(), discarded);
+
+  assert.equal((await c.status()).openDimensions, 0);
+  assert.equal(await written(), discarded);
+});
+
 test("CI and do-not-track environment restrictions cannot be bypassed by options", async () => {
   process.env.CI = "true";
   const ci = await client({ policy: { ci: false } });

@@ -763,3 +763,38 @@ fn session_observations_only_deduplicate_successful_persistence() {
             .any(|row| row["dimensions"]["source"] == "explicit" && row["count"] == 2)
     );
 }
+
+#[test]
+fn inspection_and_vetoes_write_state_only_when_it_changes() {
+    let writes = || super::state::STATE_WRITES.with(std::cell::Cell::get);
+    let directory = tempfile::tempdir().unwrap();
+    let c = client(directory.path());
+    c.set_opt_in(true).unwrap();
+    assert_eq!(c.record("rich", values).unwrap(), Recorded::Counted);
+    let counted = writes();
+
+    // Status and preview only read while nothing expires or is vetoed.
+    c.status().unwrap();
+    c.preview().unwrap();
+    assert_eq!(c.status().unwrap().open_dimensions, 1);
+    assert_eq!(writes(), counted);
+
+    // Counting still persists every observation.
+    assert_eq!(c.record("rich", values).unwrap(), Recorded::Counted);
+    assert_eq!(writes(), counted + 1);
+
+    // A veto durably discards the queue once, then leaves the file alone.
+    let vetoed = client(directory.path()).with_policy(Policy {
+        do_not_track: true,
+        ..Default::default()
+    });
+    assert_eq!(vetoed.status().unwrap().open_dimensions, 0);
+    assert_eq!(writes(), counted + 2);
+    vetoed.status().unwrap();
+    vetoed.preview().unwrap();
+    assert_eq!(writes(), counted + 2);
+
+    // The discard is what a later unvetoed process reads.
+    assert_eq!(c.status().unwrap().open_dimensions, 0);
+    assert_eq!(writes(), counted + 2);
+}

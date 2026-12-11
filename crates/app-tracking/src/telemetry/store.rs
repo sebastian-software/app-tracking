@@ -6,6 +6,14 @@ use std::path::{Path, PathBuf};
 pub(super) struct Store {
     _lock: Lock,
     dir: PathBuf,
+    /// `state.json` exactly as this store last read or wrote it.
+    persisted: std::cell::RefCell<Option<Vec<u8>>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Durable writes of `state.json` made by the current test thread.
+    pub(super) static STATE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(super) struct Lock(File);
@@ -175,6 +183,7 @@ impl Store {
         Ok(Some(Self {
             _lock: lock,
             dir: dir.into(),
+            persisted: std::cell::RefCell::new(None),
         }))
     }
 
@@ -199,15 +208,21 @@ impl Store {
         if state.schema_version != 1 || state.scope != scope {
             return Err(Error::State);
         }
+        *self.persisted.borrow_mut() = Some(bytes);
         Ok(state)
     }
 
     pub fn save(&self, state: &mut State) -> Result<(), Error> {
         state.bound()?;
+        let bytes = serde_json::to_vec(state).map_err(|_| Error::State)?;
+        // A vetoed or merely inspected invocation usually changes nothing.
+        // Leaving an identical file alone spares it the durable write.
+        if self.persisted.borrow().as_deref() == Some(bytes.as_slice()) {
+            return Ok(());
+        }
         let pending = self.dir.join("state.new");
         let mut file = open_private(&pending, true)?;
-        serde_json::to_writer(&mut file, state).map_err(|_| Error::State)?;
-        file.flush().map_err(|_| Error::State)?;
+        file.write_all(&bytes).map_err(|_| Error::State)?;
         file.sync_all().map_err(|_| Error::State)?;
         drop(file);
         fs::rename(pending, self.dir.join("state.json")).map_err(|_| Error::State)?;
@@ -215,6 +230,9 @@ impl Store {
         File::open(&self.dir)
             .and_then(|d| d.sync_all())
             .map_err(|_| Error::State)?;
+        #[cfg(test)]
+        STATE_WRITES.with(|writes| writes.set(writes.get() + 1));
+        *self.persisted.borrow_mut() = Some(bytes);
         Ok(())
     }
 }
