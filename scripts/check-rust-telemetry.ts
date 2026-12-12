@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { createTelemetryHandler, type TelemetryStorage } from "../src/telemetry/handler.ts";
 import { psql, quote } from "./storage/psql.ts";
@@ -213,7 +213,19 @@ export async function checkRustTelemetry(storage?: TelemetryStorage, admin?: str
   async function due(name: string) {
     const data = await state(name);
     data.next_attempt_ms = 0;
-    await writeFile(path(name), JSON.stringify(data));
+    const text = JSON.stringify(data);
+    await writeFile(path(name), text);
+    // The count log names the exact state file it extends. Keep the counts
+    // logged so far attached to the edited file.
+    const log = join(dirname(path(name)), "counts.log");
+    const lines = await readFile(log, "utf8").then(
+      (value) => value.split("\n"),
+      () => undefined,
+    );
+    if (lines) {
+      lines[0] = JSON.stringify({ base: createHash("sha256").update(text).digest("hex") });
+      await writeFile(log, lines.join("\n"));
+    }
   }
   async function settle() {
     await Promise.all([...active]);
