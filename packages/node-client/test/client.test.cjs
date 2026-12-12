@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
-const { execFileSync, spawn } = require("node:child_process");
+const { execFileSync, spawn, spawnSync } = require("node:child_process");
 const { once } = require("node:events");
 const fs = require("node:fs/promises");
 const { createServer } = require("node:http");
@@ -2739,6 +2739,183 @@ test("Git origin lookup returns a single raw local origin or distinguishes absen
   git("config", "--local", "--add", "remote.origin.url", "alias:example/other.git");
   assert.equal(await gitOrigin(root), undefined);
 });
+
+// The smallest directory Git accepts as a repository.
+async function bareGitDir(gitDir) {
+  await fs.mkdir(join(gitDir, "objects"), { recursive: true });
+  await fs.mkdir(join(gitDir, "refs"), { recursive: true });
+  await fs.writeFile(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+}
+
+// What the Git-process lookup that the file reader replaced answers.
+function gitSays(root) {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1" };
+  for (const key of [
+    "GIT_DIR",
+    "GIT_COMMON_DIR",
+    "GIT_WORK_TREE",
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+  ])
+    delete env[key];
+  const run = (...args) => spawnSync("git", ["-C", root, "config", ...args], { env });
+  const unset = (result) =>
+    result.status === 1 && result.stdout.length === 0 && result.stderr.length === 0;
+  const scope = (flag) => {
+    const result = run(flag, "--no-includes", "--null", "--get-all", "remote.origin.url");
+    if (unset(result)) return null;
+    const out = result.stdout;
+    if (result.status !== 0 || out.length <= 1 || out.length > 8193) return undefined;
+    if (out.indexOf(0) !== out.length - 1) return undefined;
+    try {
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(out.subarray(0, -1));
+    } catch {
+      return undefined;
+    }
+  };
+  const flag = run("--local", "--no-includes", "--bool", "--get", "extensions.worktreeConfig");
+  let enabled = false;
+  if (!unset(flag)) {
+    const value = flag.stdout.toString("utf8").trim();
+    if (flag.status !== 0 || (value !== "true" && value !== "false")) return undefined;
+    enabled = value === "true";
+  }
+  const local = scope("--local");
+  if (local === undefined || !enabled) return local;
+  const worktree = scope("--worktree");
+  if (worktree === undefined) return undefined;
+  if (local === null) return worktree;
+  if (worktree === null) return local;
+  return local === worktree ? worktree : undefined;
+}
+
+test("Git origin reader and the installed Git agree with the shared configuration fixtures", async () => {
+  const { gitOrigin, discoverGitOrigin } = require(installed);
+  const { cases } = require("../../../contracts/git-config-origin.json");
+  const base = await fs.mkdtemp(join(fixture, "git-config-"));
+  for (const [index, item] of cases.entries()) {
+    const root = join(base, String(index));
+    const gitDir = join(root, ".git");
+    await bareGitDir(gitDir);
+    const config = item.config_hex ? Buffer.from(item.config_hex, "hex") : item.config;
+    if (config !== null && config !== undefined) await fs.writeFile(join(gitDir, "config"), config);
+    if (item.worktree_config !== undefined)
+      await fs.writeFile(join(gitDir, "config.worktree"), item.worktree_config);
+    const expected =
+      item.expected === "present" ? item.url : item.expected === "absent" ? null : undefined;
+    // On Windows gitOrigin is the Git process itself, with a deadline.
+    if (process.platform !== "win32") {
+      assert.equal(await gitOrigin(root), expected, item.name);
+      await fs.mkdir(join(root, "nested"));
+      assert.equal(await discoverGitOrigin(join(root, "nested")), expected, item.name);
+    }
+    if (item.compare_with_git !== false) assert.equal(gitSays(root), expected, `Git: ${item.name}`);
+  }
+});
+
+test(
+  "Git origin reader resolves Git files without a Git process and refuses unsafe configuration",
+  { skip: process.platform === "win32" },
+  async () => {
+    const { gitOrigin } = require(installed);
+    const base = await fs.mkdtemp(join(fixture, "git-files-"));
+    const url = "https://example.com/example-org/example-project.git";
+    const origin = `[remote "origin"]\n\turl = ${url}\n`;
+    const checkout = async (name) => {
+      const root = join(base, name);
+      await fs.mkdir(root);
+      return root;
+    };
+    const present = async (root) => {
+      assert.equal(await gitOrigin(root), url);
+      assert.equal(gitSays(root), url);
+    };
+
+    // A `.git` file with a relative, then an absolute `gitdir`.
+    const separate = join(base, "separate.git");
+    await bareGitDir(separate);
+    await fs.writeFile(join(separate, "config"), origin);
+    const relative = await checkout("relative");
+    await fs.writeFile(join(relative, ".git"), "gitdir: ../separate.git\n");
+    await present(relative);
+    const absolute = await checkout("absolute");
+    await fs.writeFile(join(absolute, ".git"), `gitdir: ${separate}\r\n`);
+    await present(absolute);
+
+    // No Git program is needed, or started.
+    const previous = process.env.PATH;
+    process.env.PATH = join(base, "no-programs");
+    try {
+      assert.equal(await gitOrigin(relative), url);
+      assert.equal(await gitOrigin(join(base, "outside-any-checkout")), undefined);
+    } finally {
+      process.env.PATH = previous;
+    }
+
+    // A linked worktree reads the shared configuration through `commondir`.
+    const primary = await checkout("primary");
+    await bareGitDir(join(primary, ".git"));
+    await fs.writeFile(join(primary, ".git/config"), origin);
+    const linkedGitDir = join(primary, ".git/worktrees/linked");
+    await fs.mkdir(linkedGitDir, { recursive: true });
+    await fs.writeFile(join(linkedGitDir, "HEAD"), "ref: refs/heads/linked\n");
+    await fs.writeFile(join(linkedGitDir, "commondir"), "../..\n");
+    const linked = await checkout("linked");
+    await fs.writeFile(join(linkedGitDir, "gitdir"), `${join(linked, ".git")}\n`);
+    await fs.writeFile(join(linked, ".git"), `gitdir: ${linkedGitDir}\n`);
+    await present(linked);
+
+    // A `.git` file that names nothing usable.
+    for (const [name, text] of [
+      ["no-prefix", "../separate.git\n"],
+      ["empty-pointer", "gitdir: \n"],
+      ["missing-target", "gitdir: ../missing.git\n"],
+    ]) {
+      const root = await checkout(name);
+      await fs.writeFile(join(root, ".git"), text);
+      assert.equal(await gitOrigin(root), undefined, name);
+    }
+
+    // A `.git` directory that is not a repository.
+    const hollow = await checkout("hollow");
+    await fs.mkdir(join(hollow, ".git"));
+    await fs.writeFile(join(hollow, ".git/config"), origin);
+    assert.equal(await gitOrigin(hollow), undefined);
+
+    // A symlinked configuration file is not followed.
+    const symlinked = await checkout("symlinked");
+    await bareGitDir(join(symlinked, ".git"));
+    await fs.symlink(join(separate, "config"), join(symlinked, ".git/config"));
+    assert.equal(await gitOrigin(symlinked), undefined);
+
+    // A FIFO in place of the configuration file must not block.
+    const fifo = await checkout("fifo");
+    await bareGitDir(join(fifo, ".git"));
+    execFileSync("mkfifo", [join(fifo, ".git/config")]);
+    const started = performance.now();
+    assert.equal(await gitOrigin(fifo), undefined);
+    assert.ok(performance.now() - started < 1000);
+
+    // The origin and the file are bounded.
+    const sized = async (name, length, padding) => {
+      const root = await checkout(name);
+      await bareGitDir(join(root, ".git"));
+      const long = `https://example.com/${"a".repeat(length - 20)}`;
+      await fs.writeFile(
+        join(root, ".git/config"),
+        `#${" ".repeat(padding)}\n[remote "origin"]\n\turl = ${long}\n`,
+      );
+      return [root, long];
+    };
+    const [longest, longestUrl] = await sized("longest", 8192, 0);
+    assert.equal(await gitOrigin(longest), longestUrl);
+    assert.equal(await gitOrigin((await sized("too-long", 8193, 0))[0]), undefined);
+    assert.equal(await gitOrigin((await sized("too-large", 64, 1_048_576))[0]), undefined);
+  },
+);
 
 test("CLI counts only the explicit invocation boundary, once across wrappers/watch calls", async () => {
   let projectCalls = 0;

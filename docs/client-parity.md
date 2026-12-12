@@ -66,13 +66,53 @@ request (`updateServiceStatistics`). The same hosted-service notice and reminder
 Both SDKs now share:
 
 - Generalized extended update-request service statistics for all catalog tools (`<Product>/<version> (<platform>; ci=<0|1>[; nodejs/<major>])`) and tool-scoped repository–device hashes (`<tool>-repository-device-v1\0`), verified against `contracts/update-client.json` and `contracts/repository-device.fixture.json`.
-- Worktree-safe Git origin discovery (`project::git_origin_from_dir` / `discoverGitOrigin`) and bounded, non-symlink `package.json` fallback (`project::discover_repository_context` / `discoverRepositoryContext`), accounting for `extensions.worktreeConfig` and `--no-includes`.
+- Worktree-safe Git origin discovery (`project::git_origin_from_dir` / `discoverGitOrigin`) and bounded, non-symlink `package.json` fallback (`project::discover_repository_context` / `discoverRepositoryContext`), accounting for `extensions.worktreeConfig` and never following includes. See [Git origin lookup](#git-origin-lookup).
 - OS-idiomatic default roots (`default_state_root` / `defaultReportingStateRoot`, `default_shared_profile_root` / `defaultSharedProfileRoot`, `default_cache_root` / `defaultCacheRoot`) honoring `APP_TRACKING_STATE_DIR`, `XDG_STATE_HOME`, and `XDG_CACHE_HOME` overrides.
 - Unified CI environment detection across `UpdateClient`, environment policy resolution, and hosts (`is_ci_environment` / `isCiEnvironment`), covering `CI`, `CONTINUOUS_INTEGRATION`, `GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `JENKINS_URL`, and `TF_BUILD`.
 - Centralized service-statistics eligibility (`ServiceStatisticsPolicy` / `serviceStatisticsPolicy`), ensuring a personal `disabled` veto also suppresses CI service statistics.
 - Delegated `telemetry` subcommand execution (`cli::execute_telemetry` plus optional `clap` feature `cli::TelemetryCommand` in Rust; `runTelemetryCommand` in Node) and hosted opt-in reminder helpers (`offer_hosted_opt_in_reminder` / `offerHostedOptInReminder`). Both print the same snake_case `--json` keys for every action, verified against `contracts/telemetry-command.json`.
 
 Intentional runtime difference: Rust provides a dedicated detached silent CI update worker (`cli::UPDATE_WORKER_ARGUMENT`, `UpdateClient::for_ci`, `UpdateClient::spawn_ci_background_check`, `cli::handle_internal_workers`) because Rust CLI commands are synchronous and do not have a package-owned async runtime worker; Node retains its async `UpdateClient.check` with `AbortSignal`. Existing consent, identity, reporting, persistence, and server contracts continue to apply.
+
+## Git origin lookup
+
+Outside Windows, both clients read the checkout's own configuration files
+instead of starting Git. They answer what `git config --local --no-includes`
+(and `--worktree` when `extensions.worktreeConfig` is on) answers: the raw
+`remote.origin.url`, with no includes, URL rewrites, global or system
+configuration, and no `GIT_*` environment variables. A `.git` file and
+`commondir` are followed, so linked worktrees and separate Git directories
+resolve to the shared `config`. Both parsers follow Git's own state machine
+and execute `contracts/git-config-origin.json` (mirrored unchanged into the
+packaged Rust fixtures). Each client also builds every fixture as a real
+repository and checks that the installed Git gives the same answer.
+
+The lookup is `Unavailable` / `undefined` when Git would not answer either:
+several origins, an empty one, a file Git cannot parse, a repository format
+version above 1, or a `.git` that is not a repository. It is deliberately
+stricter than Git in these cases:
+
+- The checkout, the Git directory, the common directory, and each file read
+  must belong to the effective user (under `sudo`, to root or the calling
+  user). This stands in for Git's dubious-ownership refusal. `safe.directory`
+  is not consulted, so a foreign repository the user marked as safe stays
+  unavailable.
+- Configuration and pointer files are opened without following a symlink and
+  without blocking, must be regular files, and are bounded to 1 MiB.
+- `extensions.worktreeConfig` and `core.repositoryformatversion` accept Git's
+  boolean words and plain decimal integers only, not octal, hexadecimal, or
+  unit-suffixed ones.
+- A NUL byte in the origin is unavailable. Git would cut the value there.
+
+It is more lenient in one: unknown extensions in a version 1 repository do not
+make the lookup fail. Discovery walks up to the nearest `.git` and stops
+there. It does not continue past a `.git` that is not a repository, and it
+ignores `GIT_CEILING_DIRECTORIES` and file-system boundaries.
+
+Intentional runtime differences: on Windows both clients still ask the
+installed Git within the 200 ms budget, because the ownership check needs
+Windows security APIs that neither client uses today. Node decodes the path
+in a `.git` or `commondir` file as UTF-8; Rust passes its bytes through.
 
 ## Hosted library reporting
 
