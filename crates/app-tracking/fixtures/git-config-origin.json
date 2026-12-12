@@ -1,0 +1,361 @@
+{
+  "description": "Reading remote.origin.url from a checkout's own Git configuration without a Git process. Each case is the text of <git-dir>/config (config_hex for bytes that are not UTF-8, null for a missing file) and, optionally, of <git-dir>/config.worktree. Both clients must return the expected result; where compare_with_git is not false, the installed Git must agree.",
+  "cases": [
+    {
+      "name": "one origin",
+      "config": "[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "no configuration file",
+      "config": null,
+      "expected": "absent"
+    },
+    {
+      "name": "empty file",
+      "config": "",
+      "expected": "absent"
+    },
+    {
+      "name": "comments only",
+      "config": "# nothing here\n; nor here\n",
+      "expected": "absent"
+    },
+    {
+      "name": "no remote section",
+      "config": "[core]\n\tbare = false\n",
+      "expected": "absent"
+    },
+    {
+      "name": "another remote only",
+      "config": "[remote \"upstream\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "absent"
+    },
+    {
+      "name": "section and key names ignore case",
+      "config": "[REMOTE \"origin\"]\n\tURL = https://example.com/example-org/example-project.git\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "subsection keeps case",
+      "config": "[remote \"Origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "absent"
+    },
+    {
+      "name": "dotted subsection ignores case",
+      "config": "[Remote.ORIGIN]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "escaped subsection characters",
+      "config": "[remote \"ori\\gi\\n\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "variable on the section line",
+      "config": "[remote \"origin\"] url = https://example.com/example-org/example-project.git\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "no space around the equals sign",
+      "config": "[remote \"origin\"]\nurl=https://example.com/example-org/example-project.git\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "tab before the equals sign and no final newline",
+      "config": "[remote \"origin\"]\n\turl\t= https://example.com/example-org/example-project.git",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "trailing comment and whitespace",
+      "config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git  \t# mirror\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "semicolon comment",
+      "config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git ; mirror\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "quoted comment characters and spaces",
+      "config": "[remote \"origin\"]\n\turl = \"https://example.com/a#b;c.git  \"\n",
+      "expected": "present",
+      "url": "https://example.com/a#b;c.git  "
+    },
+    {
+      "name": "partly quoted value",
+      "config": "[remote \"origin\"]\n\turl = https://example.com/\"a b\".git\n",
+      "expected": "present",
+      "url": "https://example.com/a b.git"
+    },
+    {
+      "name": "inner space stays",
+      "config": "[remote \"origin\"]\n\turl = https://user:secret@example.com/a b.git\n",
+      "expected": "present",
+      "url": "https://user:secret@example.com/a b.git"
+    },
+    {
+      "name": "escaped backslash and quote",
+      "config": "[remote \"origin\"]\n\turl = https://example.com/a\\\\b\\\"c.git\n",
+      "expected": "present",
+      "url": "https://example.com/a\\b\"c.git"
+    },
+    {
+      "name": "line continuation",
+      "config": "[remote \"origin\"]\n\turl = https://example.com/\\\nexample-org/example-project.git\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "line continuation with CRLF",
+      "config": "[remote \"origin\"]\r\n\turl = https://example.com/\\\r\nexample-org/example-project.git\r\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "byte order mark and CRLF",
+      "config": "\ufeff[remote \"origin\"]\r\n\turl = https://example.com/example-org/example-project.git\r\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "includes are not followed",
+      "config": "[include]\n\tpath = elsewhere.config\n[includeIf \"gitdir:/\"]\n\tpath = elsewhere.config\n[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "comment that is not UTF-8",
+      "config_hex": "2320636166e90a5b72656d6f746520226f726967696e225d0a0975726c203d2068747470733a2f2f6578616d706c652e636f6d2f6578616d706c652d6f72672f6578616d706c652d70726f6a6563742e6769740a",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "two origins",
+      "config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n\turl = https://example.com/example-org/other.git\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "two origins in repeated sections",
+      "config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n[core]\n\tbare = false\n[remote.origin]\n\turl = https://example.com/example-org/other.git\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "the same origin twice",
+      "config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "origin without a value",
+      "config": "[remote \"origin\"]\n\turl\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "empty origin",
+      "config": "[remote \"origin\"]\n\turl =\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "empty quoted origin",
+      "config": "[remote \"origin\"]\n\turl = \"\"\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "origin that is not UTF-8",
+      "config_hex": "5b72656d6f746520226f726967696e225d0a0975726c203d2068747470733a2f2f6578616d706c652e636f6d2f636166e92e6769740a",
+      "expected": "unavailable"
+    },
+    {
+      "name": "unknown escape",
+      "config": "[remote \"origin\"]\n\turl = https://example.com/a\\qb.git\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "unterminated quote",
+      "config": "[remote \"origin\"]\n\turl = \"https://example.com/example-org/example-project.git\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "syntax error after the origin",
+      "config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n[broken\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "syntax error before the origin",
+      "config": "[core]\n\t1bare = false\n[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "missing equals sign",
+      "config": "[remote \"origin\"]\n\turl https://example.com/example-org/example-project.git\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "empty section name",
+      "config": "[]\n[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "unquoted subsection",
+      "config": "[remote origin]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "partial byte order mark",
+      "config_hex": "efbb5b72656d6f746520226f726967696e225d0a0975726c203d2068747470733a2f2f6578616d706c652e636f6d2f6578616d706c652d6f72672f6578616d706c652d70726f6a6563742e6769740a",
+      "expected": "unavailable"
+    },
+    {
+      "name": "variable before the first section",
+      "config": "url = https://example.com/example-org/stray.git\n[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "NUL byte in the origin",
+      "config": "[remote \"origin\"]\n\turl = https://example.com/a\u0000b.git\n",
+      "expected": "unavailable",
+      "compare_with_git": false,
+      "note": "Git prints the value up to the NUL byte."
+    },
+    {
+      "name": "worktree configuration is ignored unless enabled",
+      "config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "worktree_config": "[remote \"origin\"]\n\turl = https://example.com/example-org/worktree.git\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "worktree origin only",
+      "config": "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig = true\n",
+      "worktree_config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "shared origin with an enabled but missing worktree file",
+      "config": "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig = true\n[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "neither shared nor worktree origin",
+      "config": "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig = true\n",
+      "worktree_config": "[core]\n\tbare = false\n",
+      "expected": "absent"
+    },
+    {
+      "name": "the same shared and worktree origin",
+      "config": "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig = true\n[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "worktree_config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "different shared and worktree origins",
+      "config": "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig = true\n[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "worktree_config": "[remote \"origin\"]\n\turl = https://example.com/example-org/worktree.git\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "valueless worktree switch is on",
+      "config": "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig\n",
+      "worktree_config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "worktree switch accepts yes and ignores case",
+      "config": "[core]\n\trepositoryformatversion = 0\n[Extensions]\n\tWORKTREECONFIG = YES\n",
+      "worktree_config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "worktree switch accepts a decimal integer",
+      "config": "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig = 1\n",
+      "worktree_config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "empty worktree switch is off",
+      "config": "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig =\n",
+      "worktree_config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "absent"
+    },
+    {
+      "name": "zero worktree switch is off",
+      "config": "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig = 0\n",
+      "worktree_config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "absent"
+    },
+    {
+      "name": "the last worktree switch wins",
+      "config": "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig = true\n\tworktreeConfig = off\n",
+      "worktree_config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "absent"
+    },
+    {
+      "name": "invalid worktree switch",
+      "config": "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig = maybe\n[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "invalid earlier worktree switch",
+      "config": "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig = maybe\n\tworktreeConfig = false\n[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "malformed worktree file",
+      "config": "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig = true\n[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "worktree_config": "[broken\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "two worktree origins",
+      "config": "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig = true\n",
+      "worktree_config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "worktree switch without a repository format version",
+      "config": "[extensions]\n\tworktreeConfig = true\n",
+      "worktree_config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "absent",
+      "note": "Git ignores extensions when core.repositoryformatversion is not set."
+    },
+    {
+      "name": "repository format version 1",
+      "config": "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n",
+      "worktree_config": "[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "present",
+      "url": "https://example.com/example-org/example-project.git"
+    },
+    {
+      "name": "unsupported repository format version",
+      "config": "[core]\n\trepositoryformatversion = 2\n[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "invalid repository format version",
+      "config": "[core]\n\trepositoryformatversion = one\n[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "unavailable"
+    },
+    {
+      "name": "hexadecimal worktree switch",
+      "config": "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tworktreeConfig = 0x1\n[remote \"origin\"]\n\turl = https://example.com/example-org/example-project.git\n",
+      "expected": "unavailable",
+      "compare_with_git": false,
+      "note": "Git accepts hexadecimal, octal, and unit-suffixed integers; the clients accept plain decimal ones only."
+    }
+  ]
+}

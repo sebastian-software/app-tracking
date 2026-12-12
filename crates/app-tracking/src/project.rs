@@ -1,5 +1,7 @@
 //! Consent-gated, local project identity. Normalization is pure. The optional
 //! [`git_origin`] helper reads Git configuration for a host-selected checkout.
+//! On Unix it reads the checkout's own configuration files; on Windows it asks
+//! the installed Git.
 //!
 //! Supply context lazily, after resolving the effective reporting policy.
 //! Unknown identity is `None`.
@@ -17,26 +19,52 @@
 
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read};
+#[cfg(not(unix))]
+use std::io::{Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+#[cfg(not(unix))]
 use std::process::{Command, Stdio};
+#[cfg(not(unix))]
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
+
+#[cfg(any(unix, test))]
+mod git_config;
 
 /// The wire normalization version. Canonical bytes are specified in the
 /// repository's `docs/project-identity.md` and published JSON fixtures.
 pub const NORMALIZATION_VERSION: u8 = 1;
 const MAX_URL_BYTES: usize = 8_192;
 const MAX_PACKAGE_BYTES: usize = 1_048_576;
+#[cfg(not(unix))]
 const GIT_ORIGIN_BUDGET: Duration = Duration::from_millis(200);
 
 /// Read one raw local Git origin for a host-selected checkout directory.
 /// Call inside the consent-gated project callback. Git URL rewrites and config
 /// includes are not applied. Respects `extensions.worktreeConfig`; ambiguous
-/// origins, invalid output, and failed lookups return [`Origin::Unavailable`].
+/// origins, invalid configuration, and failed lookups return
+/// [`Origin::Unavailable`].
+///
+/// On Unix this reads the repository's own `config` (and `config.worktree`)
+/// without starting a process. A checkout, Git directory, or configuration
+/// file that the current user does not own, a symlinked or special
+/// configuration file, and anything Git would not parse are unavailable. On
+/// Windows the installed Git answers within a 200 ms budget.
 pub fn git_origin(directory: &Path) -> Origin {
-    read_git_origin(directory, Instant::now() + GIT_ORIGIN_BUDGET).unwrap_or(Origin::Unavailable)
+    #[cfg(unix)]
+    let origin =
+        std::path::absolute(directory)
+            .ok()
+            .and_then(|directory| match find_git_root(&directory) {
+                Ok(Some(root)) => git_config::origin(&root),
+                // Outside a checkout Git cannot answer either.
+                Ok(None) | Err(()) => None,
+            });
+    #[cfg(not(unix))]
+    let origin = read_git_origin(directory, Instant::now() + GIT_ORIGIN_BUDGET);
+    origin.unwrap_or(Origin::Unavailable)
 }
 
 /// Walk ancestor directories for `.git` and read one worktree-safe raw origin.
@@ -145,6 +173,7 @@ fn read_bounded_package_json(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+#[cfg(not(unix))]
 fn run_git_config(
     directory: &Path,
     args: &[&str],
@@ -222,6 +251,7 @@ fn run_git_config(
     Some((status, bytes, stderr_len))
 }
 
+#[cfg(not(unix))]
 fn read_origin_scope(directory: &Path, scope_flag: &str, deadline: Instant) -> Option<Origin> {
     let (status, bytes, stderr_len) = run_git_config(
         directory,
@@ -248,6 +278,7 @@ fn read_origin_scope(directory: &Path, scope_flag: &str, deadline: Instant) -> O
     Some(Origin::Present(std::str::from_utf8(raw).ok()?.to_owned()))
 }
 
+#[cfg(not(unix))]
 fn worktree_config_enabled(directory: &Path, deadline: Instant) -> Option<bool> {
     let (status, bytes, stderr_len) = run_git_config(
         directory,
@@ -274,25 +305,31 @@ fn worktree_config_enabled(directory: &Path, deadline: Instant) -> Option<bool> 
     }
 }
 
+#[cfg(not(unix))]
 fn read_git_origin(directory: &Path, deadline: Instant) -> Option<Origin> {
     let worktree_enabled = worktree_config_enabled(directory, deadline)?;
     let local = read_origin_scope(directory, "--local", deadline)?;
     if !worktree_enabled {
         return Some(local);
     }
-    let worktree = read_origin_scope(directory, "--worktree", deadline)?;
-    Some(match (local, worktree) {
-        (Origin::Absent, Origin::Absent) => Origin::Absent,
+    combine(local, read_origin_scope(directory, "--worktree", deadline)?)
+}
+
+/// One origin from the shared and the per-worktree configuration. Two
+/// different origins are ambiguous.
+fn combine(local: Origin, worktree: Origin) -> Option<Origin> {
+    match (local, worktree) {
+        (Origin::Absent, Origin::Absent) => Some(Origin::Absent),
         (Origin::Present(url), Origin::Absent) | (Origin::Absent, Origin::Present(url)) => {
-            Origin::Present(url)
+            Some(Origin::Present(url))
         }
         (Origin::Present(local_url), Origin::Present(worktree_url))
             if local_url == worktree_url =>
         {
-            Origin::Present(worktree_url)
+            Some(Origin::Present(worktree_url))
         }
-        _ => Origin::Unavailable,
-    })
+        _ => None,
+    }
 }
 
 /// Result of the host's Git-origin lookup. Lookup failure or multiple origins
