@@ -1141,3 +1141,200 @@ fn hosted_update_client_applies_saved_and_shared_service_statistics_vetoes() {
 }
 
 const CONS_REV_STR: &str = crate::telemetry::CONSENT_REVISION;
+
+fn legacy(path: &Path) -> crate::telemetry::Client {
+    crate::telemetry::Client::new("https://tracking.example.com", path, "dalo").unwrap()
+}
+
+fn with_legacy(path: &Path, policy: &Policy) -> CliClient {
+    CliClient::new(reporting(path, policy.clone())).with_legacy_stream(legacy(path))
+}
+
+fn legacy_unsent(path: &Path, policy: &Policy) -> u64 {
+    legacy(path).status(policy).unwrap().unsent_invocations
+}
+
+fn reporting_open(path: &Path, policy: &Policy) -> usize {
+    reporting(path, policy.clone())
+        .status()
+        .unwrap()
+        .open_dimensions
+}
+
+#[test]
+fn one_invocation_counts_in_exactly_one_stream() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("private");
+    let policy = Policy {
+        offline: true,
+        ..Policy::default()
+    };
+    let suppressed = InvocationRecorded::Reporting(Recorded::Suppressed);
+    let counted = InvocationRecorded::Reporting(Recorded::Counted);
+
+    // Without any grant nothing counts and no state appears.
+    let mut cli = with_legacy(&path, &policy);
+    assert_eq!(
+        cli.record_invocation("cli.invocation", command()).unwrap(),
+        suppressed
+    );
+    assert!(!cli.complete().unwrap());
+    assert!(!path.exists());
+
+    // A legacy grant alone counts in the legacy stream, with the project
+    // context the reporting client was given, and creates no reporting state.
+    legacy(&path)
+        .control(crate::telemetry::Control::Enable, &policy)
+        .unwrap();
+    let mut cli = CliClient::new(reporting(&path, policy.clone()).with_project_context(|| {
+        crate::project::RepositoryContext {
+            origin: crate::project::Origin::Present(
+                "https://github.com/example-org/example-project.git".into(),
+            ),
+            package_json: None,
+        }
+    }))
+    .with_legacy_stream(legacy(&path));
+    assert_eq!(
+        cli.record_invocation("cli.invocation", command()).unwrap(),
+        counted
+    );
+    assert_eq!(
+        cli.record_invocation("cli.invocation", command()).unwrap(),
+        InvocationRecorded::AlreadyRecorded,
+    );
+    assert!(!cli.complete().unwrap());
+    assert_eq!(legacy_unsent(&path, &policy), 1);
+    assert!(!cli.reporting.directory.exists());
+    let preview: serde_json::Value =
+        serde_json::from_str(&legacy(&path).preview(&policy).unwrap()).unwrap();
+    assert_eq!(preview["open_rows"][0]["command"], "status");
+    assert_eq!(
+        preview["open_rows"][0]["project_id"].as_str().map(str::len),
+        Some(64)
+    );
+
+    // A reporting grant takes the invocation; the legacy stream stays as it is.
+    reporting(&path, policy.clone()).set_opt_in(true).unwrap();
+    let mut cli = with_legacy(&path, &policy);
+    assert_eq!(
+        cli.record_invocation("cli.invocation", command()).unwrap(),
+        counted
+    );
+    assert_eq!(reporting_open(&path, &policy), 1);
+    assert_eq!(legacy_unsent(&path, &policy), 1);
+
+    // A saved reporting opt-out also vetoes the legacy stream and its queue.
+    reporting(&path, policy.clone()).set_disabled(true).unwrap();
+    let mut cli = with_legacy(&path, &policy);
+    assert_eq!(
+        cli.record_invocation("cli.invocation", command()).unwrap(),
+        suppressed
+    );
+    assert_eq!(reporting_open(&path, &policy), 0);
+    assert_eq!(legacy_unsent(&path, &policy), 0);
+}
+
+#[test]
+fn deletion_vetoes_and_contention_never_move_an_invocation_to_the_wrong_stream() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("private");
+    let policy = Policy {
+        offline: true,
+        ..Policy::default()
+    };
+    let suppressed = InvocationRecorded::Reporting(Recorded::Suppressed);
+    legacy(&path)
+        .control(crate::telemetry::Control::Enable, &policy)
+        .unwrap();
+    let mut cli = with_legacy(&path, &policy);
+    cli.record_invocation("cli.invocation", command()).unwrap();
+    assert_eq!(legacy_unsent(&path, &policy), 1);
+
+    // Busy reporting state: the saved opt-out cannot be read, so nothing is
+    // counted. The legacy queue is left alone.
+    reporting(&path, policy.clone()).set_opt_in(true).unwrap();
+    let mut cli = with_legacy(&path, &policy);
+    let held = Store::open(&cli.reporting, false).unwrap().unwrap();
+    assert!(matches!(
+        cli.record_invocation("cli.invocation", command()),
+        Err(Error::Busy)
+    ));
+    drop(held);
+    assert_eq!(legacy_unsent(&path, &policy), 1);
+    assert_eq!(reporting_open(&path, &policy), 0);
+
+    // A pending reporting deletion keeps the invocation out of both counts.
+    reporting(&path, policy.clone()).delete().unwrap();
+    let mut cli = with_legacy(&path, &policy);
+    assert_eq!(
+        cli.record_invocation("cli.invocation", command()).unwrap(),
+        suppressed
+    );
+    assert!(!cli.complete().unwrap());
+    assert_eq!(legacy_unsent(&path, &policy), 1);
+
+    // A process veto reaches both queues.
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("private");
+    legacy(&path)
+        .control(crate::telemetry::Control::Enable, &policy)
+        .unwrap();
+    with_legacy(&path, &policy)
+        .record_invocation("cli.invocation", command())
+        .unwrap();
+    assert_eq!(legacy_unsent(&path, &policy), 1);
+    let vetoed = Policy {
+        do_not_track: true,
+        ..policy.clone()
+    };
+    assert_eq!(
+        with_legacy(&path, &vetoed)
+            .record_invocation("cli.invocation", command())
+            .unwrap(),
+        suppressed
+    );
+    assert_eq!(legacy_unsent(&path, &policy), 0);
+}
+
+#[test]
+fn legacy_worker_factory_is_only_called_for_its_reserved_entry() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("private");
+    let policy = Policy {
+        offline: true,
+        ..Policy::default()
+    };
+    let argument = OsString::from(crate::telemetry::BACKGROUND_WORKER_ARGUMENT);
+    let unreachable = || -> Result<CliClient, Error> { panic!("built for a normal command") };
+    assert!(handle_legacy_worker([OsString::from("status")], unreachable).is_none());
+    assert!(
+        handle_legacy_worker([OsString::from(BACKGROUND_WORKER_ARGUMENT)], unreachable).is_none()
+    );
+    assert!(matches!(
+        handle_legacy_worker([argument.clone()], unreachable),
+        Some(Err(Error::Background))
+    ));
+    assert!(matches!(
+        handle_legacy_worker(
+            [argument.clone(), "token".into(), "extra".into()],
+            unreachable
+        ),
+        Some(Err(Error::Background))
+    ));
+    // Without a legacy stream there is nothing to run.
+    assert!(matches!(
+        handle_legacy_worker([argument.clone(), "token".into()], || Ok(CliClient::new(
+            reporting(&path, policy.clone())
+        ))),
+        Some(Err(Error::Configuration))
+    ));
+    // A stale or unknown handoff makes no request and is not an error.
+    assert!(matches!(
+        handle_legacy_worker([argument, "0".repeat(64).into()], || Ok(with_legacy(
+            &path, &policy
+        ))),
+        Some(Ok(true))
+    ));
+    assert!(!path.exists());
+}

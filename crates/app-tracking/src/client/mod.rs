@@ -200,6 +200,23 @@ pub struct Status {
 
 type ProjectSource = Box<dyn FnOnce() -> crate::project::RepositoryContext + Send>;
 
+/// One counting attempt together with the saved settings it read.
+pub(super) struct Observed {
+    pub recorded: Recorded,
+    pub disabled: bool,
+    pub deletion_pending: bool,
+}
+
+impl Observed {
+    fn suppressed(state: Option<&State>) -> Self {
+        Self {
+            recorded: Recorded::Suppressed,
+            disabled: state.is_some_and(|state| state.disabled),
+            deletion_pending: state.is_some_and(|state| state.deleting),
+        }
+    }
+}
+
 /// A single tool/service/profile. Clone-free construction has no side effects.
 pub struct Client {
     origin: String,
@@ -647,17 +664,36 @@ impl Client {
         metric: &str,
         values: impl FnOnce() -> Dimensions,
     ) -> Result<Recorded, Error> {
+        self.record_observed(metric, values)
+            .map(|observed| observed.recorded)
+    }
+
+    /// Hand the lazy project source to another stream of the same invocation.
+    pub(super) fn take_project_source(&self) -> Option<ProjectSource> {
+        self.project_source
+            .lock()
+            .ok()
+            .and_then(|mut source| source.take())
+    }
+
+    /// `record`, plus what the same state access saw of the saved settings,
+    /// so a caller that chooses between streams needs no second access.
+    pub(super) fn record_observed(
+        &self,
+        metric: &str,
+        values: impl FnOnce() -> Dimensions,
+    ) -> Result<Observed, Error> {
         let definition = self.metrics.get(metric).ok_or(Error::Configuration)?;
         if self.veto() || self.is_background_worker() {
-            return Ok(Recorded::Suppressed);
+            return Ok(Observed::suppressed(None));
         }
         // Opt-out metrics may create state, but opt-in probes never do so.
         let Some(mut store) = Store::open(self, definition.collection == Collection::OptOut)?
         else {
-            return Ok(Recorded::Suppressed);
+            return Ok(Observed::suppressed(None));
         };
         if !self.allowed(&store.state, definition.collection) {
-            return Ok(Recorded::Suppressed);
+            return Ok(Observed::suppressed(Some(&store.state)));
         }
         let values = values();
         if !definition.valid(&values) {
@@ -710,7 +746,11 @@ impl Client {
         } else {
             store.save_count(&key, otherwise_unchanged)?;
         }
-        Ok(outcome)
+        Ok(Observed {
+            recorded: outcome,
+            disabled: false,
+            deletion_pending: false,
+        })
     }
 }
 

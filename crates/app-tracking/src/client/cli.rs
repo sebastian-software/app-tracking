@@ -451,11 +451,55 @@ pub struct DeletionRequest {
     pub handed_off: Result<bool, Error>,
 }
 
+/// Run this before the host parses normal CLI options, for a host that still
+/// honors `telemetry-v1` grants. Arguments start after `argv[0]`. Only the
+/// legacy worker's reserved argument builds the client. The worker applies
+/// the saved reporting opt-out before it sends anything.
+pub fn handle_legacy_worker(
+    args: impl IntoIterator<Item = OsString>,
+    client: impl FnOnce() -> Result<CliClient, Error>,
+) -> Option<Result<bool, Error>> {
+    let mut args = args.into_iter();
+    if args.next().as_deref() != Some(OsStr::new(crate::telemetry::BACKGROUND_WORKER_ARGUMENT)) {
+        return None;
+    }
+    let token = args.next();
+    Some(
+        token
+            .as_deref()
+            .and_then(OsStr::to_str)
+            .filter(|_| args.next().is_none())
+            .ok_or(Error::Background)
+            .and_then(|token| client()?.run_legacy_worker(token)),
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stream {
+    Reporting,
+    Legacy,
+}
+
+fn legacy_error(error: crate::telemetry::Error) -> Error {
+    use crate::telemetry::Error as Legacy;
+    match error {
+        Legacy::Configuration => Error::Configuration,
+        Legacy::Busy => Error::Busy,
+        Legacy::Clock => Error::Clock,
+        Legacy::Randomness => Error::Randomness,
+        Legacy::PreviousIdentity => Error::PreviousIdentity,
+        Legacy::Background => Error::Background,
+        _ => Error::State,
+    }
+}
+
 /// One command's reporting lifecycle. Recording and completion stay silent.
 /// The host owns command output and exit status. When a wrapper launches a
 /// native command, choose one reporting owner.
 pub struct CliClient {
     reporting: Client,
+    legacy: Option<crate::telemetry::Client>,
+    stream: Option<Stream>,
     recorded: bool,
     completed: bool,
 }
@@ -465,9 +509,76 @@ impl CliClient {
     pub fn new(reporting: Client) -> Self {
         Self {
             reporting,
+            legacy: None,
+            stream: None,
             recorded: false,
             completed: false,
         }
+    }
+
+    /// Also honor an existing `telemetry-v1` grant of the same tool. One
+    /// invocation counts in exactly one stream: the reporting client when its
+    /// grant collects or its deletion is pending, otherwise the legacy client.
+    /// The invocation's `command` dimension becomes the legacy command
+    /// category, the reporting client's policy and project context apply to
+    /// both, and a saved reporting opt-out also vetoes the legacy stream.
+    /// Neither stream's grant is ever copied to the other.
+    pub fn with_legacy_stream(mut self, legacy: crate::telemetry::Client) -> Self {
+        self.legacy = Some(legacy);
+        self
+    }
+
+    fn legacy_policy(&self, disabled: bool) -> Policy {
+        let mut policy = self.reporting.policy.clone();
+        policy.host_disabled |= disabled;
+        policy
+    }
+
+    fn count_legacy(&mut self, command: &str, disabled: bool) -> Result<Recorded, Error> {
+        let Some(legacy) = &self.legacy else {
+            return Ok(Recorded::Suppressed);
+        };
+        self.stream = Some(Stream::Legacy);
+        let project = self.reporting.take_project_source();
+        let counted = legacy
+            .run_in_background(
+                &self.legacy_policy(disabled),
+                Some(crate::telemetry::Invocation {
+                    command,
+                    tool_version: &self.reporting.version,
+                }),
+                move || {
+                    project.map_or(
+                        crate::project::RepositoryContext {
+                            origin: crate::project::Origin::Unavailable,
+                            package_json: None,
+                        },
+                        |project| project(),
+                    )
+                },
+                false,
+            )
+            .map_err(legacy_error)?
+            .counted;
+        Ok(if counted {
+            Recorded::Counted
+        } else {
+            Recorded::Suppressed
+        })
+    }
+
+    /// Consume one legacy worker handoff. A saved reporting opt-out, or
+    /// reporting state that cannot be read, vetoes the request.
+    pub fn run_legacy_worker(&self, token: &str) -> Result<bool, Error> {
+        let legacy = self.legacy.as_ref().ok_or(Error::Configuration)?;
+        let disabled = self
+            .reporting
+            .status()
+            .map_or(true, |status| status.disabled);
+        legacy
+            .run_background_worker(&self.legacy_policy(disabled), token)
+            .map(|_| true)
+            .map_err(legacy_error)
     }
 
     /// Count at most once. The metric and dimensions must match the catalog.
@@ -488,22 +599,49 @@ impl CliClient {
         if self.completed {
             return Ok(InvocationRecorded::Completed);
         }
+        let command = match &self.legacy {
+            Some(_) => Some(
+                dimensions
+                    .get("command")
+                    .cloned()
+                    .ok_or(Error::Configuration)?,
+            ),
+            None => None,
+        };
         if std::mem::replace(&mut self.recorded, true) {
             return Ok(InvocationRecorded::AlreadyRecorded);
         }
         if self.reporting.veto() {
-            // Even in offline mode, apply the process veto to the local queue.
-            self.reporting.status()?;
+            // Even in offline mode, apply the process veto to the local queues.
+            let status = self.reporting.status()?;
+            if let Some(command) = command.filter(|_| !status.deletion_pending) {
+                self.count_legacy(&command, status.disabled)?;
+            }
             return Ok(InvocationRecorded::Reporting(Recorded::Suppressed));
         }
-        self.reporting
-            .record(metric, || dimensions)
+        let Some(command) = command else {
+            return self
+                .reporting
+                .record(metric, || dimensions)
+                .map(InvocationRecorded::Reporting);
+        };
+        // One access to the reporting state decides the stream and counts.
+        let observed = self.reporting.record_observed(metric, || dimensions)?;
+        if observed.recorded != Recorded::Suppressed || observed.deletion_pending {
+            self.stream = Some(Stream::Reporting);
+            return Ok(InvocationRecorded::Reporting(observed.recorded));
+        }
+        self.count_legacy(&command, observed.disabled)
             .map(InvocationRecorded::Reporting)
     }
 
     /// Schedule due work at most once without waiting for delivery.
     pub fn complete(&mut self) -> Result<bool, Error> {
         if std::mem::replace(&mut self.completed, true) {
+            return Ok(false);
+        }
+        if self.stream == Some(Stream::Legacy) {
+            // The legacy stream already claimed its own due request.
             return Ok(false);
         }
         self.reporting.flush_in_background()

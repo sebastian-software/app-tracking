@@ -138,6 +138,21 @@ choice; Rust hosts retain legacy controls for existing v1 state. The shared v2
 format and its cross-runtime tests provide the common path without changing
 released v1 behavior.
 
+## Stream choice for legacy invocation grants
+
+Only Rust has the legacy `telemetry-v1` invocation client, so only Rust needs
+to choose between two streams. `cli::CliClient::with_legacy_stream` owns that
+choice for hosts that still honor such grants. One invocation counts in the
+reporting client when its grant collects or its deletion is pending, and in
+the legacy client otherwise, never in both. One access to the reporting state
+decides and counts. The reporting client's policy and lazy project context
+apply to whichever stream runs. A saved reporting opt-out vetoes the legacy
+stream and discards its queue, in the ordinary command and in the legacy
+worker (`cli::handle_legacy_worker`). If the reporting state is busy or
+unreadable, the opt-out cannot be checked, so the invocation is not counted
+and the legacy queue is left as it is. Neither grant is ever copied to the
+other stream. Node's `CliClient` is unaffected.
+
 ## Known gaps
 
 ### Implicit environment reads
