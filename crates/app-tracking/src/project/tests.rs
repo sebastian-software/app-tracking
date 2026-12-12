@@ -359,3 +359,318 @@ fn git_origin_from_dir_handles_worktree_config_and_package_fallback() {
     assert!(matches!(ambiguous.origin, Origin::Unavailable));
     assert!(ambiguous.package_json.is_none());
 }
+
+#[derive(Deserialize)]
+struct ConfigFixtures {
+    cases: Vec<ConfigCase>,
+}
+
+#[derive(Deserialize)]
+struct ConfigCase {
+    name: String,
+    config: Option<String>,
+    config_hex: Option<String>,
+    worktree_config: Option<String>,
+    expected: String,
+    url: Option<String>,
+    #[serde(default = "compared")]
+    compare_with_git: bool,
+}
+
+fn compared() -> bool {
+    true
+}
+
+impl ConfigCase {
+    fn config(&self) -> Option<Vec<u8>> {
+        match &self.config_hex {
+            Some(hex) => Some(
+                (0..hex.len())
+                    .step_by(2)
+                    .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+                    .collect(),
+            ),
+            None => self.config.clone().map(String::into_bytes),
+        }
+    }
+
+    fn expected(&self) -> (&str, Option<&str>) {
+        (&self.expected, self.url.as_deref())
+    }
+}
+
+fn config_cases() -> Vec<ConfigCase> {
+    serde_json::from_str::<ConfigFixtures>(include_str!("../../fixtures/git-config-origin.json"))
+        .unwrap()
+        .cases
+}
+
+fn outcome(origin: &Origin) -> (&str, Option<&str>) {
+    match origin {
+        Origin::Present(url) => ("present", Some(url)),
+        Origin::Absent => ("absent", None),
+        Origin::Unavailable => ("unavailable", None),
+    }
+}
+
+/// The smallest directory Git accepts as a repository.
+fn bare_git_dir(git_dir: &std::path::Path) {
+    std::fs::create_dir_all(git_dir.join("objects")).unwrap();
+    std::fs::create_dir_all(git_dir.join("refs")).unwrap();
+    std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
+/// What the Git-process lookup this reader replaced answers.
+fn git_says(root: &std::path::Path) -> Origin {
+    let run = |arguments: &[&str]| {
+        let mut command = Command::new("git");
+        command.arg("-C").arg(root).arg("config").args(arguments);
+        command
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        for key in [
+            "GIT_DIR",
+            "GIT_COMMON_DIR",
+            "GIT_WORK_TREE",
+            "GIT_CONFIG",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM",
+        ] {
+            command.env_remove(key);
+        }
+        command.output().unwrap()
+    };
+    let unset = |output: &std::process::Output| {
+        output.status.code() == Some(1) && output.stdout.is_empty() && output.stderr.is_empty()
+    };
+    let scope = |flag: &str| {
+        let output = run(&[
+            flag,
+            "--no-includes",
+            "--null",
+            "--get-all",
+            "remote.origin.url",
+        ]);
+        if unset(&output) {
+            return Some(Origin::Absent);
+        }
+        if !output.status.success() {
+            return None;
+        }
+        let raw = output.stdout.strip_suffix(&[0])?;
+        if raw.is_empty() || raw.len() > MAX_URL_BYTES || raw.contains(&0) {
+            return None;
+        }
+        Some(Origin::Present(String::from_utf8(raw.to_vec()).ok()?))
+    };
+    let switch = run(&[
+        "--local",
+        "--no-includes",
+        "--bool",
+        "--get",
+        "extensions.worktreeConfig",
+    ]);
+    let enabled = if unset(&switch) {
+        false
+    } else {
+        match String::from_utf8_lossy(&switch.stdout).trim() {
+            "true" if switch.status.success() => true,
+            "false" if switch.status.success() => false,
+            _ => return Origin::Unavailable,
+        }
+    };
+    (|| {
+        let local = scope("--local")?;
+        if !enabled {
+            return Some(local);
+        }
+        combine(local, scope("--worktree")?)
+    })()
+    .unwrap_or(Origin::Unavailable)
+}
+
+#[test]
+fn git_config_parser_follows_the_shared_fixtures() {
+    for case in config_cases() {
+        let scan = |bytes: Option<Vec<u8>>| match bytes {
+            Some(bytes) => git_config::Scan::parse(&bytes),
+            None => Some(git_config::Scan::default()),
+        };
+        let origin = (|| {
+            let local = scan(case.config())?;
+            let origin = local.origin()?;
+            if !local.worktree_config()? {
+                return Some(origin);
+            }
+            let worktree = scan(case.worktree_config.clone().map(String::into_bytes))?;
+            combine(origin, worktree.origin()?)
+        })()
+        .unwrap_or(Origin::Unavailable);
+        assert_eq!(outcome(&origin), case.expected(), "{}", case.name);
+    }
+}
+
+#[test]
+fn git_origin_and_the_installed_git_agree_with_the_shared_fixtures() {
+    let temp = tempfile::tempdir().unwrap();
+    for (index, case) in config_cases().into_iter().enumerate() {
+        let root = temp.path().join(index.to_string());
+        let git_dir = root.join(".git");
+        bare_git_dir(&git_dir);
+        if let Some(bytes) = case.config() {
+            std::fs::write(git_dir.join("config"), bytes).unwrap();
+        }
+        if let Some(text) = &case.worktree_config {
+            std::fs::write(git_dir.join("config.worktree"), text).unwrap();
+        }
+        // On Windows `git_origin` is the Git process itself, with a deadline.
+        if cfg!(unix) {
+            assert_eq!(
+                outcome(&git_origin(&root)),
+                case.expected(),
+                "{}",
+                case.name
+            );
+            let nested = root.join("nested");
+            std::fs::create_dir(&nested).unwrap();
+            assert_eq!(
+                outcome(&git_origin_from_dir(&nested)),
+                case.expected(),
+                "{}",
+                case.name
+            );
+        }
+        if case.compare_with_git {
+            assert_eq!(
+                outcome(&git_says(&root)),
+                case.expected(),
+                "Git: {}",
+                case.name
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn git_origin_resolves_git_files_and_refuses_unsafe_configuration() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let url = "https://example.com/example-org/example-project.git";
+    let origin = format!("[remote \"origin\"]\n\turl = {url}\n");
+    let present = |root: &std::path::Path| {
+        assert_eq!(outcome(&git_origin(root)), ("present", Some(url)));
+        assert_eq!(outcome(&git_says(root)), ("present", Some(url)));
+    };
+    let unavailable =
+        |root: &std::path::Path| assert!(matches!(git_origin(root), Origin::Unavailable));
+    let checkout = |name: &str| {
+        let root = temp.path().join(name);
+        std::fs::create_dir(&root).unwrap();
+        root
+    };
+
+    // A `.git` file with a relative, then an absolute `gitdir`.
+    let separate = temp.path().join("separate.git");
+    bare_git_dir(&separate);
+    std::fs::write(separate.join("config"), &origin).unwrap();
+    let relative = checkout("relative");
+    std::fs::write(relative.join(".git"), "gitdir: ../separate.git\n").unwrap();
+    present(&relative);
+    let absolute = checkout("absolute");
+    std::fs::write(
+        absolute.join(".git"),
+        format!("gitdir: {}\r\n", separate.display()),
+    )
+    .unwrap();
+    present(&absolute);
+
+    // A linked worktree reads the shared configuration through `commondir`.
+    let primary = checkout("primary");
+    bare_git_dir(&primary.join(".git"));
+    std::fs::write(primary.join(".git/config"), &origin).unwrap();
+    let linked_git_dir = primary.join(".git/worktrees/linked");
+    std::fs::create_dir_all(&linked_git_dir).unwrap();
+    std::fs::write(linked_git_dir.join("HEAD"), "ref: refs/heads/linked\n").unwrap();
+    std::fs::write(linked_git_dir.join("commondir"), "../..\n").unwrap();
+    let linked = checkout("linked");
+    std::fs::write(
+        linked_git_dir.join("gitdir"),
+        format!("{}\n", linked.join(".git").display()),
+    )
+    .unwrap();
+    std::fs::write(
+        linked.join(".git"),
+        format!("gitdir: {}\n", linked_git_dir.display()),
+    )
+    .unwrap();
+    present(&linked);
+
+    // A `.git` file that names nothing usable.
+    for (name, text) in [
+        ("no-prefix", "../separate.git\n".to_owned()),
+        ("empty-pointer", "gitdir: \n".to_owned()),
+        ("missing-target", "gitdir: ../missing.git\n".to_owned()),
+    ] {
+        let root = checkout(name);
+        std::fs::write(root.join(".git"), text).unwrap();
+        unavailable(&root);
+    }
+
+    // A `.git` directory that is not a repository.
+    let hollow = checkout("hollow");
+    std::fs::create_dir(hollow.join(".git")).unwrap();
+    std::fs::write(hollow.join(".git/config"), &origin).unwrap();
+    unavailable(&hollow);
+
+    // A symlinked configuration file is not followed.
+    let symlinked = checkout("symlinked");
+    bare_git_dir(&symlinked.join(".git"));
+    symlink(separate.join("config"), symlinked.join(".git/config")).unwrap();
+    unavailable(&symlinked);
+
+    // A FIFO in place of the configuration file must not block.
+    let fifo = checkout("fifo");
+    bare_git_dir(&fifo.join(".git"));
+    assert!(
+        Command::new("mkfifo")
+            .arg(fifo.join(".git/config"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let started = std::time::Instant::now();
+    unavailable(&fifo);
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+
+    // The origin and the file are bounded.
+    let sized = |name: &str, length: usize, padding: usize| {
+        let root = checkout(name);
+        bare_git_dir(&root.join(".git"));
+        let url = format!("https://example.com/{}", "a".repeat(length - 20));
+        std::fs::write(
+            root.join(".git/config"),
+            format!(
+                "#{}\n[remote \"origin\"]\n\turl = {url}\n",
+                " ".repeat(padding)
+            ),
+        )
+        .unwrap();
+        (root, url)
+    };
+    let (longest, url) = sized("longest", MAX_URL_BYTES, 0);
+    assert!(matches!(git_origin(&longest), Origin::Present(raw) if raw == url));
+    unavailable(&sized("too-long", MAX_URL_BYTES + 1, 0).0);
+    unavailable(&sized("too-large", 64, 1_048_576).0);
+
+    // Git's ownership rule: the user, or under sudo, root or the caller.
+    assert!(git_config::owner_allowed(501, 501, None));
+    assert!(!git_config::owner_allowed(0, 501, None));
+    assert!(!git_config::owner_allowed(502, 501, Some(502)));
+    assert!(git_config::owner_allowed(0, 0, None));
+    assert!(git_config::owner_allowed(501, 0, Some(501)));
+    assert!(!git_config::owner_allowed(501, 0, None));
+    assert!(!git_config::owner_allowed(502, 0, Some(501)));
+}

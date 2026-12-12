@@ -31,6 +31,12 @@ The host selects the command's project directory and supplies:
 - `Origin::Unavailable` for lookup failures, ambiguous/multiple origins, or
   context the host cannot safely resolve. This state returns unknown.
 
+`project::git_origin_from_dir` and `project::discover_repository_context`
+(`discoverGitOrigin` and `discoverRepositoryContext` in Node.js) implement this
+lookup. Outside Windows they read the repository's own configuration files
+without starting Git; the [parity notes](client-parity.md#git-origin-lookup)
+list what they accept and where they are stricter than Git.
+
 Read the command's relevant package.json only when needed, inside the closure.
 Do not traverse arbitrary dependency packages. For global commands the host can
 supply absent origin and no package. A present empty, malformed, unsupported,
