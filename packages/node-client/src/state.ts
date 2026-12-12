@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import lockfile from "proper-lockfile";
 import { canonical, record } from "../../../src/telemetry/contract.ts";
@@ -154,6 +154,144 @@ async function readPrivateJson(path: string, limit: number): Promise<unknown> {
 // The state file exactly as each loaded state was last read or written.
 const persisted = new WeakMap<State, string>();
 
+/** Counts appended since the last durable save. One line per observation. */
+const COUNT_LOG = "counts.log";
+/** A full log is folded into the state file by the next count, which bounds
+ *  both the replay work and what a power loss can take with it. */
+const MAX_LOG_LINES = 64;
+const MAX_LOG_BYTES = 256 * 1024;
+interface CountLog {
+  /** The state that the state file plus the count log already hold. */
+  recoverable: string;
+  present: boolean;
+  lines: number;
+  /** False once the log is stale, damaged, or foreign. Nothing is appended to
+   *  such a log; the next count saves durably, which replaces it. */
+  usable: boolean;
+  /** Extends another state file or was written under another metric catalog.
+   *  It is never applied, and the next save removes it. */
+  foreign: boolean;
+}
+const logs = new WeakMap<State, CountLog>();
+/** A count applied in memory that may be persisted with one appended line. */
+const appendable = new WeakMap<State, string>();
+const logHeader = (base: string) => `${JSON.stringify({ base: hash(base) })}\n`;
+const serialized = (state: State) => {
+  if (state.profile || state.history || state.publicUsage) state.schemaVersion = 2;
+  return JSON.stringify(state);
+};
+
+function apply(state: State, key: string, row: Record<string, unknown>): boolean {
+  const total = Object.values(state.open)
+    .filter((open) => open.day === row.day)
+    .reduce((sum, open) => sum + Number(open.count), 0);
+  if (
+    total >= 10_000_000 ||
+    Number(state.open[key]?.count ?? 0) >= 1_000_000 ||
+    (!Object.hasOwn(state.open, key) && Object.keys(state.open).length >= 4096)
+  )
+    return false;
+  state.open[key] = { ...row, count: Number(state.open[key]?.count ?? 0) + 1 };
+  return true;
+}
+
+/** Add one observation. A plain count on an otherwise unchanged state is
+ *  persisted by `save` with one unsynced log line; expiry, a changed catalog,
+ *  or a capacity drop go to the state file. */
+export function count(state: State, row: Record<string, unknown>): "counted" | "capacityReached" {
+  const line = canonical(row);
+  const log = logs.get(state);
+  const unchanged = persisted.has(state) && log?.recoverable === serialized(state);
+  if (!apply(state, hash(line), row)) {
+    state.dropped++;
+    return "capacityReached";
+  }
+  if (unchanged) appendable.set(state, line);
+  return "counted";
+}
+
+/** Apply the counts logged on top of the loaded state file. The log's first
+ *  line names the exact file it extends, so counts can never be applied to a
+ *  state that was rewritten after they were logged: any durable save,
+ *  including a withdrawal, makes an older log void. */
+async function replay(
+  path: string,
+  state: State,
+  base: string,
+  currentScope: boolean,
+  valid: (row: Record<string, unknown>) => boolean,
+): Promise<CountLog> {
+  const log: CountLog = {
+    recoverable: "",
+    present: false,
+    lines: 0,
+    usable: true,
+    foreign: false,
+  };
+  let text: string | undefined;
+  try {
+    text = await readPrivateText(join(dirname(path), COUNT_LOG), MAX_LOG_BYTES);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      // An oversized, foreign, or unreadable log is never applied.
+      log.present = true;
+      log.usable = false;
+    }
+  }
+  if (text !== undefined) {
+    log.present = true;
+    log.usable = false;
+    const header = logHeader(base);
+    if (!currentScope || !text.startsWith(header)) log.foreign = true;
+    else {
+      const lines = text.slice(header.length);
+      // Only complete lines count. A torn tail ends the usable part.
+      let intact = lines === "" || lines.endsWith("\n");
+      for (const line of lines.split("\n")) {
+        if (line === "") continue;
+        let row: unknown;
+        try {
+          row = JSON.parse(line);
+        } catch {
+          row = undefined;
+        }
+        if (
+          !record(row) ||
+          canonical(row) !== line ||
+          !valid(row) ||
+          !apply(state, hash(line), row)
+        ) {
+          intact = false;
+          break;
+        }
+        log.lines++;
+      }
+      log.usable = intact;
+    }
+  }
+  log.recoverable = serialized(state);
+  return log;
+}
+
+async function removeLog(path: string, state: State, durable: boolean): Promise<void> {
+  const directory = dirname(path);
+  try {
+    await rm(join(directory, COUNT_LOG));
+    if (durable && process.platform !== "win32") {
+      const parent = await open(directory, "r");
+      try {
+        await parent.sync();
+      } finally {
+        await parent.close();
+      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" && durable) fail("State");
+  }
+  const log = logs.get(state);
+  if (log) Object.assign(log, { present: false, lines: 0, usable: true });
+}
+
 export async function load(
   path: string,
   scope: string,
@@ -262,7 +400,8 @@ export async function load(
     // A new catalog must discard old optional payloads before validating them
     // against its changed vocabulary. The saved scope still requires a fresh
     // human grant; an old row cannot make permission/settings unusable.
-    if (state.optInScope !== metricScope && !state.deleting) clear(state);
+    const currentScope = state.optInScope === metricScope;
+    if (!currentScope && !state.deleting) clear(state);
     const batch = (rows: Record<string, unknown>[]): EventBatch => ({
       schema_version: 1,
       tool_id: tool,
@@ -298,6 +437,15 @@ export async function load(
       )
         fail("State");
     }
+    const valid = (row: Record<string, unknown>) => {
+      try {
+        eventBatch(batch([{ ...row, count: 1 }]));
+        return !Object.hasOwn(row, "count");
+      } catch {
+        return false;
+      }
+    };
+    logs.set(state, await replay(path, state, text, currentScope, valid));
     return state;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty(scope);
@@ -340,13 +488,80 @@ export async function savePermissionReminder(
 }
 
 export async function save(path: string, state: State): Promise<void> {
-  if (state.profile || state.history || state.publicUsage) state.schemaVersion = 2;
-  const body = JSON.stringify(state);
-  // Inspection and policy probes usually change nothing. Leaving an identical
-  // file alone spares them the durable write.
-  if (persisted.get(state) === body) return;
+  const body = serialized(state);
+  const line = appendable.get(state);
+  appendable.delete(state);
+  const log = logs.get(state);
+  if (log?.foreign) {
+    log.foreign = false;
+    await removeLog(path, state, true);
+  }
+  // Inspection and policy probes usually change nothing. Leaving identical
+  // files alone spares them the durable write.
+  if (persisted.has(state) && log?.recoverable === body) return;
+  if (persisted.get(state) === body) {
+    // Back at the durable base, for example after a veto emptied a queue that
+    // only the log held. The logged counts must not come back after a power
+    // loss, so their removal is synced.
+    await removeLog(path, state, true);
+    if (log) log.recoverable = body;
+    return;
+  }
+  if (line !== undefined && log && (await append(path, state, log, line, body))) return;
   await writePrivateText(path, body);
+  // The new file already contains every logged count, and its changed bytes
+  // void the old log even if this removal is lost.
   persisted.set(state, body);
+  logs.set(state, {
+    recoverable: body,
+    present: log?.present ?? false,
+    lines: 0,
+    usable: true,
+    foreign: false,
+  });
+  await removeLog(path, state, false);
+}
+
+/** Unsynced on purpose. A failed append falls back to the durable save. */
+async function append(
+  path: string,
+  state: State,
+  log: CountLog,
+  line: string,
+  body: string,
+): Promise<boolean> {
+  const base = persisted.get(state);
+  if (
+    base === undefined ||
+    !log.usable ||
+    log.lines >= MAX_LOG_LINES ||
+    Buffer.byteLength(body) > MAX_STATE
+  )
+    return false;
+  const target = join(dirname(path), COUNT_LOG);
+  let file;
+  try {
+    if (log.present) {
+      const meta = await lstat(target);
+      if (!meta.isFile() || meta.isSymbolicLink()) return false;
+      privateMode(meta.mode);
+    }
+    file = await open(
+      target,
+      constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0),
+      0o600,
+    );
+    await file.writeFile(`${log.present ? "" : logHeader(base)}${line}\n`);
+  } catch {
+    log.usable = false;
+    return false;
+  } finally {
+    await file?.close();
+  }
+  log.present = true;
+  log.lines++;
+  log.recoverable = body;
+  return true;
 }
 
 async function writePrivateJson(path: string, value: object): Promise<void> {

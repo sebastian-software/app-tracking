@@ -235,7 +235,7 @@ impl Client {
     }
 
     fn load(&self, store: &Store, policy: &Policy) -> Result<State, Error> {
-        let state = store.load(&self.scope(policy))?;
+        let state = store.load(&self.scope(policy), &self.tool)?;
         state.validate(&self.tool, policy.mode())?;
         Ok(state)
     }
@@ -546,6 +546,7 @@ impl Client {
             state.last_invocation_ms = now;
         }
         let mut counted = false;
+        let mut logged = None;
         if effective.collect
             && let Some(invocation) = invocation
         {
@@ -563,17 +564,22 @@ impl Client {
             } else {
                 "other"
             };
-            counted = state.count(
-                Row {
-                    day: wire::day(now)?,
-                    tool_version: invocation.tool_version.into(),
-                    command: command.into(),
-                    count: 1,
-                    project_id: project.as_ref().map(|p| p.hash().into()),
-                    project_id_version: project.as_ref().map(|p| p.normalization_version()),
-                },
-                now,
-            )?;
+            let row = Row {
+                day: wire::day(now)?,
+                tool_version: invocation.tool_version.into(),
+                command: command.into(),
+                count: 1,
+                project_id: project.as_ref().map(|p| p.hash().into()),
+                project_id_version: project.as_ref().map(|p| p.normalization_version()),
+            };
+            // Expiry, a first grant, or a dropped day go to `state.json`. A
+            // plain count on an otherwise unchanged state goes to the log.
+            let otherwise_unchanged = store.unchanged(&state);
+            counted = state.count(row.clone(), now)?;
+            if counted && otherwise_unchanged {
+                let counted = serde_json::to_vec(&state).map_err(|_| Error::State)?;
+                logged = Some((store::Counted { at: now, row }, counted));
+            }
         }
         let due = (effective.upload || effective.delete)
             && state.terminal_status.is_none()
@@ -584,7 +590,17 @@ impl Client {
         } else {
             None
         };
-        store.save(&mut state)?;
+        match logged {
+            // A prepared delivery, a new authority, or a closed batch change
+            // more than the count and need the durable save.
+            Some((counted, after_count))
+                if request.is_none()
+                    && serde_json::to_vec(&state).is_ok_and(|bytes| bytes == after_count) =>
+            {
+                store.save_count(&mut state, &counted)?
+            }
+            _ => store.save(&mut state)?,
+        }
         drop(store);
         let Some(request) = request else {
             return Ok(RunResult {

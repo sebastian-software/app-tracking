@@ -6,6 +6,48 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// Counts appended since the last durable save. One line per observation.
+pub(super) const COUNT_LOG: &str = "counts.log";
+/// A full log is folded into `state.json` by the next count, which bounds
+/// both the replay work and what a power loss can take with it.
+pub(super) const MAX_LOG_LINES: usize = 64;
+const MAX_LOG_BYTES: u64 = 256 * 1024;
+
+fn hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn valid_row(client: &Client, row: &Row) -> bool {
+    client.metrics.get(&row.metric).is_some_and(|definition| {
+        definition.collection == row.collection
+            && definition.valid(&row.dimensions)
+            && row.day <= 2932896
+            && (1..=1_000_000).contains(&row.count)
+            && row.tool_version.len() <= 128
+            && semver::Version::parse(&row.tool_version).is_ok()
+            && match (&row.project_id, row.project_id_version) {
+                (None, None) => true,
+                (Some(id), Some(1)) => {
+                    definition.project && row.collection == Collection::OptIn && hex(id)
+                }
+                _ => false,
+            }
+            && match (&row.system, definition.system) {
+                (None, super::SystemContext::None) => true,
+                (Some(system), super::SystemContext::Full) => system.valid(),
+                (Some(system), super::SystemContext::Platform) => {
+                    system.valid()
+                        && system.os_version == "unknown"
+                        && system.cpu_family == "unknown"
+                        && system.linux.is_none()
+                }
+                _ => false,
+            }
+    })
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -91,11 +133,6 @@ impl State {
         {
             return Err(Error::State);
         }
-        let hex = |s: &str| {
-            s.len() == 64
-                && s.bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        };
         if let Some(id) = &self.identity
             && (!hex(&id.id)
                 || !hex(&id.token)
@@ -157,34 +194,7 @@ impl State {
         if self.opt_in_scope.as_ref().is_some_and(|scope| !hex(scope)) {
             return Err(Error::State);
         }
-        let valid_row = |row: &Row| {
-            client.metrics.get(&row.metric).is_some_and(|definition| {
-                definition.collection == row.collection
-                    && definition.valid(&row.dimensions)
-                    && row.day <= 2932896
-                    && (1..=1_000_000).contains(&row.count)
-                    && row.tool_version.len() <= 128
-                    && semver::Version::parse(&row.tool_version).is_ok()
-                    && match (&row.project_id, row.project_id_version) {
-                        (None, None) => true,
-                        (Some(id), Some(1)) => {
-                            definition.project && row.collection == Collection::OptIn && hex(id)
-                        }
-                        _ => false,
-                    }
-                    && match (&row.system, definition.system) {
-                        (None, super::SystemContext::None) => true,
-                        (Some(system), super::SystemContext::Full) => system.valid(),
-                        (Some(system), super::SystemContext::Platform) => {
-                            system.valid()
-                                && system.os_version == "unknown"
-                                && system.cpu_family == "unknown"
-                                && system.linux.is_none()
-                        }
-                        _ => false,
-                    }
-            })
-        };
+        let valid_row = |row: &Row| valid_row(client, row);
         for (key, row) in &self.open {
             let mut one = row.clone();
             one.count = 1;
@@ -300,6 +310,29 @@ impl State {
             choice.changed_at = super::now()?.max(choice.changed_at.saturating_add(1));
         }
         Ok(())
+    }
+    /// Add one observation. `key` is the row serialized with a count of one.
+    pub fn count(&mut self, key: String, row: Row) -> super::Recorded {
+        let total: u64 = self
+            .open
+            .values()
+            .filter(|open| open.day == row.day)
+            .map(|open| u64::from(open.count))
+            .sum();
+        if total >= 10_000_000 {
+            return super::Recorded::CapacityReached;
+        }
+        if let Some(existing) = self.open.get_mut(&key) {
+            if existing.count >= 1_000_000 {
+                return super::Recorded::CapacityReached;
+            }
+            existing.count += 1;
+        } else if self.open.len() >= 4096 {
+            return super::Recorded::CapacityReached;
+        } else {
+            self.open.insert(key, row);
+        }
+        super::Recorded::Counted
     }
     pub fn clear(&mut self) {
         self.open.clear();
@@ -419,6 +452,35 @@ pub(super) fn private_file(path: &Path, create: bool) -> Result<File, Error> {
     options.open(path).map_err(|_| Error::State)
 }
 
+fn log_header(base: &[u8]) -> String {
+    format!("{{\"base\":\"{}\"}}\n", hash(base))
+}
+
+fn private_append(path: &Path) -> Result<File, Error> {
+    let metadata = fs::symlink_metadata(path).ok();
+    if metadata
+        .as_ref()
+        .is_some_and(|meta| !meta.is_file() || meta.file_type().is_symlink())
+    {
+        return Err(Error::State);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.is_some_and(|meta| meta.permissions().mode() & 0o077 != 0) {
+            return Err(Error::State);
+        }
+    }
+    let mut options = OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path).map_err(|_| Error::State)
+}
+
 pub(super) fn lock(path: &Path) -> Result<Guard, Error> {
     let file = private_file(path, true)?;
     match file.try_lock() {
@@ -441,6 +503,16 @@ pub(super) struct Store {
     /// `state.json` exactly as this store last read or wrote it. `None` while
     /// the file does not exist.
     persisted: Option<Vec<u8>>,
+    /// The state that `state.json` plus the count log already hold, serialized.
+    recoverable: Vec<u8>,
+    log_present: bool,
+    log_lines: usize,
+    /// False once the log is stale, damaged, or foreign. Nothing is appended
+    /// to such a log; the next count saves durably, which replaces it.
+    log_usable: bool,
+    /// The log extends another `state.json` or was written under another
+    /// metric catalog. It is never applied, and the next save removes it.
+    log_foreign: bool,
     pub state: State,
 }
 
@@ -448,6 +520,8 @@ pub(super) struct Store {
 thread_local! {
     /// Durable writes of `state.json` made by the current test thread.
     pub(super) static STATE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Unsynced count-log appends made by the current test thread.
+    pub(super) static COUNT_APPENDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Store {
@@ -519,12 +593,144 @@ impl Store {
             state.retain(Collection::OptOut);
         }
         state.validate(client)?;
-        Ok(Some(Self {
+        let current_scope = state.opt_in_scope.as_ref() == Some(&client.opt_in_scope);
+        let mut store = Self {
             _lock: guard,
             directory: directory.clone(),
             persisted,
+            recoverable: Vec::new(),
+            log_present: false,
+            log_lines: 0,
+            log_usable: true,
+            log_foreign: false,
             state,
-        }))
+        };
+        store.replay(client, current_scope)?;
+        store.recoverable = serde_json::to_vec(&store.state).map_err(|_| Error::State)?;
+        Ok(Some(store))
+    }
+
+    /// Apply the counts logged on top of the loaded `state.json`. The log's
+    /// first line names the exact file it extends, so counts can never be
+    /// applied to a state that was rewritten after they were logged: any
+    /// durable save, including a withdrawal, makes an older log void.
+    fn replay(&mut self, client: &Client, current_scope: bool) -> Result<(), Error> {
+        let path = self.directory.join(COUNT_LOG);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(Error::State),
+        }
+        self.log_present = true;
+        self.log_usable = false;
+        let Some(base) = &self.persisted else {
+            self.log_foreign = true;
+            return Ok(());
+        };
+        let mut bytes = Vec::new();
+        private_file(&path, false)?
+            .take(MAX_LOG_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Error::State)?;
+        let Ok(text) = String::from_utf8(bytes) else {
+            return Ok(());
+        };
+        let Some(lines) = text
+            .strip_prefix(&log_header(base))
+            .filter(|_| current_scope)
+        else {
+            self.log_foreign = true;
+            return Ok(());
+        };
+        if text.len() as u64 > MAX_LOG_BYTES {
+            return Ok(());
+        }
+        // Only complete lines count. A torn tail ends the usable part.
+        let complete = lines.ends_with('\n') || lines.is_empty();
+        let mut intact = complete;
+        for line in lines.lines() {
+            let row = serde_json::from_str::<Row>(line).ok().filter(|row| {
+                row.count == 1
+                    && valid_row(client, row)
+                    && serde_json::to_string(row).is_ok_and(|key| key == line)
+            });
+            let counted = row.is_some_and(|row| {
+                self.state.count(line.to_owned(), row) == super::Recorded::Counted
+            });
+            if !counted {
+                intact = false;
+                break;
+            }
+            self.log_lines += 1;
+        }
+        self.log_usable = intact;
+        Ok(())
+    }
+
+    /// True while the in-memory state is exactly what disk already holds.
+    pub fn unchanged(&self) -> bool {
+        self.persisted.is_some()
+            && serde_json::to_vec(&self.state).is_ok_and(|bytes| bytes == self.recoverable)
+    }
+
+    /// Persist one counted observation that is already applied to `state`.
+    /// `key` is its log line. Only a state that was otherwise unchanged may
+    /// take the cheap path; everything else is saved durably.
+    pub fn save_count(&mut self, key: &str, otherwise_unchanged: bool) -> Result<(), Error> {
+        if !otherwise_unchanged
+            || self.persisted.is_none()
+            || !self.log_usable
+            || self.log_lines >= MAX_LOG_LINES
+        {
+            return self.save();
+        }
+        let Some(base) = &self.persisted else {
+            return self.save();
+        };
+        let bytes = serde_json::to_vec(&self.state).map_err(|_| Error::State)?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return self.save();
+        }
+        let mut text = String::new();
+        if !self.log_present {
+            text.push_str(&log_header(base));
+        }
+        text.push_str(key);
+        text.push('\n');
+        // Unsynced on purpose. A failed append falls back to the durable save.
+        let appended = private_append(&self.directory.join(COUNT_LOG))
+            .and_then(|mut file| file.write_all(text.as_bytes()).map_err(|_| Error::State));
+        if appended.is_err() {
+            self.log_usable = false;
+            return self.save();
+        }
+        #[cfg(test)]
+        COUNT_APPENDS.with(|appends| appends.set(appends.get() + 1));
+        self.log_present = true;
+        self.log_lines += 1;
+        self.recoverable = bytes;
+        Ok(())
+    }
+
+    fn remove_log(&mut self, durable: bool) -> Result<(), Error> {
+        match fs::remove_file(self.directory.join(COUNT_LOG)) {
+            Ok(()) =>
+            {
+                #[cfg(unix)]
+                if durable {
+                    File::open(&self.directory)
+                        .and_then(|directory| directory.sync_all())
+                        .map_err(|_| Error::State)?;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) if durable => return Err(Error::State),
+            Err(_) => {}
+        }
+        self.log_present = false;
+        self.log_lines = 0;
+        self.log_usable = true;
+        Ok(())
     }
 
     pub fn network_guard(&self) -> Result<Guard, Error> {
@@ -571,16 +777,30 @@ impl Store {
             };
             self.state.dropped = self.state.dropped.saturating_add(u64::from(row.count));
         };
-        // Inspection and policy probes usually change nothing. Leaving an
-        // identical file alone spares them the durable write and its syncs.
+        if std::mem::take(&mut self.log_foreign) {
+            self.remove_log(true)?;
+        }
+        // Inspection and policy probes usually change nothing. Leaving
+        // identical files alone spares them the durable write and its syncs.
+        if self.persisted.is_some() && bytes == self.recoverable {
+            return Ok(());
+        }
         if self.persisted.as_deref() == Some(bytes.as_slice()) {
+            // Back at the durable base, for example after a veto emptied a
+            // queue that only the log held. The logged counts must not come
+            // back after a power loss, so their removal is synced.
+            self.remove_log(true)?;
+            self.recoverable = bytes;
             return Ok(());
         }
         self.write_file("state.json", &bytes)?;
         #[cfg(test)]
         STATE_WRITES.with(|writes| writes.set(writes.get() + 1));
-        self.persisted = Some(bytes);
-        Ok(())
+        // The new file already contains every logged count, and its changed
+        // bytes void the old log even if this removal is lost.
+        self.persisted = Some(bytes.clone());
+        self.recoverable = bytes;
+        self.remove_log(false)
     }
 
     fn write_file(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {

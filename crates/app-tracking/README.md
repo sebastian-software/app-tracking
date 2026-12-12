@@ -194,7 +194,7 @@ Library embedding does not automatically check anything.
 ## Opt-in telemetry
 
 `app_tracking::telemetry::Client` supplies explicit consent controls, local
-inspection/redacted preview, durable counters and immutable batches, bounded
+inspection/redacted preview, local counters and durable immutable batches, bounded
 registration/upload retries, withdrawal, and pending deletion. The host presents
 the disclosure, resolves policy, and designates one native invocation owner.
 There is no implicit reporting or consent from an update check. CI requires a
@@ -204,7 +204,7 @@ Use the [telemetry integration guide](https://github.com/sebastian-software/app-
 for the API, state ownership, privacy boundaries, and known delivery losses.
 `app_tracking::project` normalizes repository context lazily after consent; see
 [normalization v1](https://github.com/sebastian-software/app-tracking/blob/main/docs/project-identity.md)
-and the packaged golden fixtures. `run_in_background` durably records counts
+and the packaged golden fixtures. `run_in_background` records counts locally
 and launches at most one due request in a short-lived copy of the same binary.
 The host must handle `BACKGROUND_WORKER_ARGUMENT` before normal command parsing
 and call `run_background_worker`. The calling process never waits for telemetry

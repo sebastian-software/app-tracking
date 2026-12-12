@@ -764,37 +764,216 @@ fn session_observations_only_deduplicate_successful_persistence() {
     );
 }
 
+fn writes() -> usize {
+    super::state::STATE_WRITES.with(std::cell::Cell::get)
+}
+fn appends() -> usize {
+    super::state::COUNT_APPENDS.with(std::cell::Cell::get)
+}
+fn open_count(c: &Client) -> u64 {
+    let preview: serde_json::Value = serde_json::from_str(&c.preview().unwrap()).unwrap();
+    preview["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["count"].as_u64().unwrap())
+        .sum()
+}
+
 #[test]
 fn inspection_and_vetoes_write_state_only_when_it_changes() {
-    let writes = || super::state::STATE_WRITES.with(std::cell::Cell::get);
     let directory = tempfile::tempdir().unwrap();
     let c = client(directory.path());
     c.set_opt_in(true).unwrap();
     assert_eq!(c.record("rich", values).unwrap(), Recorded::Counted);
-    let counted = writes();
+    let (saved, logged) = (writes(), appends());
 
     // Status and preview only read while nothing expires or is vetoed.
     c.status().unwrap();
     c.preview().unwrap();
     assert_eq!(c.status().unwrap().open_dimensions, 1);
-    assert_eq!(writes(), counted);
+    assert_eq!((writes(), appends()), (saved, logged));
 
-    // Counting still persists every observation.
-    assert_eq!(c.record("rich", values).unwrap(), Recorded::Counted);
-    assert_eq!(writes(), counted + 1);
-
-    // A veto durably discards the queue once, then leaves the file alone.
+    // A veto discards the queue once, then leaves the files alone.
     let vetoed = client(directory.path()).with_policy(Policy {
         do_not_track: true,
         ..Default::default()
     });
     assert_eq!(vetoed.status().unwrap().open_dimensions, 0);
-    assert_eq!(writes(), counted + 2);
+    assert!(!c.directory.join(super::state::COUNT_LOG).exists());
     vetoed.status().unwrap();
     vetoed.preview().unwrap();
-    assert_eq!(writes(), counted + 2);
+    assert_eq!((writes(), appends()), (saved, logged));
 
     // The discard is what a later unvetoed process reads.
     assert_eq!(c.status().unwrap().open_dimensions, 0);
-    assert_eq!(writes(), counted + 2);
+    assert_eq!((writes(), appends()), (saved, logged));
+}
+
+#[test]
+fn counts_append_to_a_log_and_fold_into_the_next_durable_save() {
+    let directory = tempfile::tempdir().unwrap();
+    let c = client(directory.path());
+    c.set_opt_in(true).unwrap();
+    let (saved, logged) = (writes(), appends());
+    let log = c.directory.join(super::state::COUNT_LOG);
+
+    // A plain count appends one unsynced line and leaves state.json alone.
+    for _ in 0..3 {
+        assert_eq!(c.record("rich", values).unwrap(), Recorded::Counted);
+    }
+    assert_eq!((writes(), appends()), (saved, logged + 3));
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 4);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(log.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    // Every reader, including another process, sees the logged counts.
+    assert_eq!(open_count(&client(directory.path())), 3);
+    assert_eq!(c.status().unwrap().open_dimensions, 1);
+    assert_eq!((writes(), appends()), (saved, logged + 3));
+
+    // A full log is folded by the next count, with one durable save.
+    for _ in 3..super::state::MAX_LOG_LINES {
+        c.record("rich", values).unwrap();
+    }
+    assert_eq!(writes(), saved);
+    c.record("rich", values).unwrap();
+    assert_eq!(writes(), saved + 1);
+    assert!(!log.exists());
+    assert_eq!(open_count(&c), super::state::MAX_LOG_LINES as u64 + 1);
+
+    // A settings change folds as well, and the counts survive it.
+    c.record("rich", values).unwrap();
+    assert!(log.exists());
+    c.set_disabled(false).unwrap();
+    assert!(!log.exists());
+    assert_eq!(open_count(&c), super::state::MAX_LOG_LINES as u64 + 2);
+}
+
+#[test]
+fn a_withdrawal_voids_logged_counts_even_if_the_log_file_survives() {
+    let directory = tempfile::tempdir().unwrap();
+    let c = client(directory.path());
+    c.set_opt_in(true).unwrap();
+    c.record("rich", values).unwrap();
+    c.record("rich", values).unwrap();
+    let log = c.directory.join(super::state::COUNT_LOG);
+    let stale = std::fs::read(&log).unwrap();
+
+    c.set_opt_in(false).unwrap();
+    assert!(!log.exists());
+    // Simulate a power loss that kept the durable state but lost the unlink.
+    std::fs::write(&log, &stale).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert_eq!(open_count(&c), 0);
+    // Reading it is enough to remove the leftover file.
+    assert!(!log.exists());
+    assert_eq!(c.record("rich", values).unwrap(), Recorded::Suppressed);
+
+    // A fresh grant starts from nothing; the stale log is replaced, not read.
+    c.set_opt_in(true).unwrap();
+    assert_eq!(open_count(&c), 0);
+    assert_eq!(c.record("rich", values).unwrap(), Recorded::Counted);
+    assert_eq!(open_count(&c), 1);
+}
+
+#[test]
+fn a_veto_discards_counts_that_only_the_log_holds() {
+    let directory = tempfile::tempdir().unwrap();
+    let c = client(directory.path());
+    c.set_opt_in(true).unwrap();
+    c.record("rich", values).unwrap();
+    c.record("rich", values).unwrap();
+    let log = c.directory.join(super::state::COUNT_LOG);
+    assert!(log.exists());
+    let saved = writes();
+
+    let vetoed = client(directory.path()).with_policy(Policy {
+        host_disabled: true,
+        ..Default::default()
+    });
+    assert_eq!(vetoed.record("rich", values).unwrap(), Recorded::Suppressed);
+    assert_eq!(vetoed.status().unwrap().open_dimensions, 0);
+    // state.json never held these counts, so only the log goes.
+    assert!(!log.exists());
+    assert_eq!(writes(), saved);
+    assert_eq!(open_count(&c), 0);
+}
+
+#[test]
+fn a_damaged_log_keeps_its_complete_lines_and_is_replaced_by_the_next_count() {
+    let directory = tempfile::tempdir().unwrap();
+    let c = client(directory.path());
+    c.set_opt_in(true).unwrap();
+    c.record("rich", values).unwrap();
+    c.record("rich", values).unwrap();
+    let log = c.directory.join(super::state::COUNT_LOG);
+
+    for damage in [
+        // A crash in the middle of an append.
+        "{\"day\":1,\"met",
+        // A complete line that is not a registered row.
+        "{\"metric\":\"unknown\"}\n",
+    ] {
+        let intact = std::fs::read_to_string(&log).unwrap();
+        std::fs::write(&log, format!("{intact}{damage}")).unwrap();
+        assert_eq!(open_count(&c), 2);
+        let saved = writes();
+        assert_eq!(c.record("rich", values).unwrap(), Recorded::Counted);
+        assert_eq!(writes(), saved + 1);
+        assert!(!log.exists());
+        assert_eq!(open_count(&c), 3);
+        // Start the next round from two logged counts on a fresh base.
+        c.set_opt_in(false).unwrap();
+        c.set_opt_in(true).unwrap();
+        c.record("rich", values).unwrap();
+        c.record("rich", values).unwrap();
+    }
+
+    // A log for another state file is ignored as a whole.
+    let other = std::fs::read_to_string(&log)
+        .unwrap()
+        .replacen("{\"base\":\"", "{\"base\":\"0", 1);
+    std::fs::write(&log, other).unwrap();
+    assert_eq!(open_count(&c), 0);
+}
+
+#[test]
+fn a_changed_catalog_discards_the_log_with_the_other_optional_data() {
+    let directory = tempfile::tempdir().unwrap();
+    let c = client(directory.path());
+    c.set_opt_in(true).unwrap();
+    c.record("rich", values).unwrap();
+    c.record("rich", values).unwrap();
+    let log = c.directory.join(super::state::COUNT_LOG);
+    assert!(log.exists());
+
+    // The same tool with a changed optional catalog needs a fresh grant and
+    // must neither submit nor keep what the old grant collected.
+    let changed = Client::new(
+        "https://tracking.example",
+        directory.path(),
+        "fixture",
+        "2.0.0",
+        [
+            Metric::counter("basic", Collection::OptOut).unwrap(),
+            Metric::counter("rich", Collection::OptIn)
+                .unwrap()
+                .dimension("format", &["po", "fcl", "xliff"])
+                .unwrap()
+                .system_context(SystemContext::Full),
+        ],
+    )
+    .unwrap();
+    assert_eq!(open_count(&changed), 0);
+    assert!(!changed.status().unwrap().collect_opt_in);
+    assert!(!log.exists());
+    assert_eq!(open_count(&c), 0);
 }

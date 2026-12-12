@@ -217,41 +217,136 @@ test("offline collection queues locally; deletion and disabling discard unsent r
   assert.equal(await c.flushInBackground(), false);
 });
 
-test("status, preview, and repeated vetoes leave an unchanged state file alone", async () => {
+async function logFixture() {
   const stateRoot = join(await fs.mkdtemp(join(fixture, "state-")), "private");
   const c = await client({ stateRoot, policy: { offline: true } });
   await c.setOptIn(true);
-  assert.equal(await c.record("language.use", dimensions), "counted");
   const file = (await fs.readdir(stateRoot, { recursive: true }))
     .map((name) => join(stateRoot, name))
     .find((name) => name.endsWith("state.json"));
-  // Every save replaces the file, so a new inode or timestamp means a write.
+  const log = join(file, "..", "counts.log");
+  // Every durable save replaces the file, so a new inode or timestamp means a write.
   const written = async () => {
     const meta = await fs.stat(file, { bigint: true });
     return `${meta.ino}:${meta.mtimeNs}`;
   };
-  const counted = await written();
+  const exists = (path) =>
+    fs.access(path).then(
+      () => true,
+      () => false,
+    );
+  const counted = async (reader = c) =>
+    (await reader.preview()).open.reduce((sum, row) => sum + row.count, 0);
+  return { stateRoot, c, log, written, exists, counted };
+}
+
+test("status, preview, and repeated vetoes leave unchanged state files alone", async () => {
+  const { stateRoot, c, log, written, exists } = await logFixture();
+  assert.equal(await c.record("language.use", dimensions), "counted");
+  const saved = await written();
+  const logged = await fs.readFile(log, "utf8");
 
   await c.status();
   await c.preview();
   assert.equal((await c.status()).openDimensions, 1);
-  assert.equal(await written(), counted);
+  assert.equal(await written(), saved);
+  assert.equal(await fs.readFile(log, "utf8"), logged);
 
-  assert.equal(await c.record("language.use", dimensions), "counted");
-  const recounted = await written();
-  assert.notEqual(recounted, counted);
-
-  // A veto durably discards the queue once, then leaves the file alone.
+  // A veto discards the queue once, then leaves the files alone.
   const vetoed = await client({ stateRoot, policy: { offline: true, doNotTrack: true } });
   assert.equal((await vetoed.status()).openDimensions, 0);
-  const discarded = await written();
-  assert.notEqual(discarded, recounted);
+  assert.equal(await exists(log), false);
   await vetoed.status();
   await vetoed.preview();
-  assert.equal(await written(), discarded);
+  assert.equal(await written(), saved);
 
   assert.equal((await c.status()).openDimensions, 0);
-  assert.equal(await written(), discarded);
+  assert.equal(await written(), saved);
+});
+
+test("counts append to a log and fold into the next durable save", async () => {
+  const { stateRoot, c, log, written, exists, counted } = await logFixture();
+  const saved = await written();
+
+  // A plain count appends one unsynced line and leaves the state file alone.
+  for (let n = 0; n < 3; n++) assert.equal(await c.record("language.use", dimensions), "counted");
+  assert.equal(await written(), saved);
+  assert.equal((await fs.readFile(log, "utf8")).trimEnd().split("\n").length, 4);
+  if (process.platform !== "win32") assert.equal((await fs.stat(log)).mode & 0o777, 0o600);
+
+  // Every reader, including another client, sees the logged counts.
+  assert.equal(await counted(await client({ stateRoot, policy: { offline: true } })), 3);
+  assert.equal(await written(), saved);
+
+  // A full log is folded by the next count, with one durable save.
+  for (let n = 3; n < 64; n++) await c.record("language.use", dimensions);
+  assert.equal(await written(), saved);
+  await c.record("language.use", dimensions);
+  const folded = await written();
+  assert.notEqual(folded, saved);
+  assert.equal(await exists(log), false);
+  assert.equal(await counted(), 65);
+
+  // A settings change folds as well, and the counts survive it.
+  await c.record("language.use", dimensions);
+  assert.equal(await exists(log), true);
+  await c.setDisabled(false);
+  assert.equal(await exists(log), false);
+  assert.equal(await counted(), 66);
+});
+
+test("a withdrawal or veto voids logged counts, and a damaged log is replaced", async () => {
+  const { stateRoot, c, log, written, exists, counted } = await logFixture();
+  await c.record("language.use", dimensions);
+  await c.record("language.use", dimensions);
+  const stale = await fs.readFile(log);
+
+  await c.setOptIn(false);
+  assert.equal(await exists(log), false);
+  // Simulate a power loss that kept the durable state but lost the unlink.
+  await fs.writeFile(log, stale, { mode: 0o600 });
+  assert.equal(await counted(), 0);
+  // Reading it is enough to remove the leftover file.
+  assert.equal(await exists(log), false);
+  assert.equal(await c.record("language.use", dimensions), "suppressed");
+
+  // A fresh grant starts from nothing; the stale log is replaced, not read.
+  await c.setOptIn(true);
+  assert.equal(await counted(), 0);
+  assert.equal(await c.record("language.use", dimensions), "counted");
+  assert.equal(await counted(), 1);
+
+  // A veto discards counts that only the log holds, without a state write.
+  await c.setOptIn(false);
+  await c.setOptIn(true);
+  await c.record("language.use", dimensions);
+  await c.record("language.use", dimensions);
+  const saved = await written();
+  const vetoed = await client({ stateRoot, policy: { offline: true, hostDisabled: true } });
+  assert.equal(await vetoed.record("language.use", dimensions), "suppressed");
+  assert.equal((await vetoed.status()).openDimensions, 0);
+  assert.equal(await exists(log), false);
+  assert.equal(await written(), saved);
+  assert.equal(await counted(), 0);
+
+  for (const damage of [
+    // A crash in the middle of an append.
+    '{"day":1,"met',
+    // A complete line that is not a registered row.
+    '{"metric":"unknown"}\n',
+  ]) {
+    await c.setOptIn(false);
+    await c.setOptIn(true);
+    await c.record("language.use", dimensions);
+    await c.record("language.use", dimensions);
+    await fs.appendFile(log, damage);
+    assert.equal(await counted(), 2);
+    const before = await written();
+    assert.equal(await c.record("language.use", dimensions), "counted");
+    assert.notEqual(await written(), before);
+    assert.equal(await exists(log), false);
+    assert.equal(await counted(), 3);
+  }
 });
 
 test("CI and do-not-track environment restrictions cannot be bypassed by options", async () => {
@@ -865,12 +960,23 @@ test("changed metric scope discards old data before validation and requires anot
   const c = await client({ stateRoot });
   await c.setOptIn(true);
   await c.record("language.use", dimensions);
+  // A settings save folds the logged count into the state file edited below.
+  await c.setDisabled(false);
   const file = stateFile(stateRoot);
   const state = JSON.parse(await fs.readFile(file, "utf8"));
   state.optInScope = "0".repeat(64);
   Object.values(state.open)[0].dimensions.language = "obsolete-value";
   await fs.writeFile(file, JSON.stringify(state));
+  // Counts logged under the old scope go the same way as its saved rows.
+  const text = await fs.readFile(file, "utf8");
+  const log = join(file, "..", "counts.log");
+  await fs.writeFile(
+    log,
+    `${JSON.stringify({ base: createHash("sha256").update(text).digest("hex") })}\n`,
+    { mode: 0o600 },
+  );
   assert.equal((await c.status()).collectOptIn, false);
+  await assert.rejects(fs.access(log));
   assert.equal(await c.requestOptIn("Explain the new scope."), "unavailable");
   assert.equal(await c.record("language.use", dimensions), "suppressed");
   assert.deepEqual(await c.preview(), { open: [], batches: [] });

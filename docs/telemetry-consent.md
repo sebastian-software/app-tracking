@@ -206,8 +206,8 @@ explicit flush can make closure due sooner, but cannot bypass suppression.
 
 Registration, upload, or pending deletion is at most **one HTTP request per
 eligible invocation**, performed by a short-lived background process of the same
-binary. The ordinary command durably records counts and starts that worker
-without waiting for networking or its exit. Registration success does not send
+binary. The ordinary command records counts in private local state and starts
+that worker without waiting for networking or its exit. Registration success does not send
 a batch in that worker. There is no permanent daemon or automatic retry loop.
 The worker's request has a five-second total DNS/connect/TLS/headers/body budget;
 local filesystem, process startup, and scheduling are additional. Concurrent

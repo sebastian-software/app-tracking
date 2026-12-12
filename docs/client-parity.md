@@ -101,17 +101,33 @@ package tests cover the same acknowledgement contention and pending deletion
 after its retry window. Node's existing retry implementation already satisfies
 this behavior; the production fix is in the Rust worker.
 
-## Unchanged state is not rewritten
+## State writes and the count log
 
 Both clients write the private reporting state only when an operation changed
 it. Status, preview, policy probes, and a repeated veto on an already empty
-queue read the file and leave it alone. Counting, settings, and a veto that
-discards queued usage still persist before they return, with the same atomic
-replacement and synchronization as before. Each client compares the serialized
-state with the bytes it loaded under the same lock, so the file format and the
-lock contract are unchanged. Rust covers its unified and legacy v1 stores; Node
-covers its unified store. Both have a regression test that observes the file
-across inspection, counting, and a repeated veto.
+queue read the files and leave them alone. Each client compares the serialized
+state with what it loaded under the same lock.
+
+A plain count appends one unsynced line to `counts.log` next to the state file
+instead of rewriting it. The log's first line holds the SHA-256 of the state
+file it extends. Every load applies the complete, valid lines of a matching
+log, so status, preview, batch closure, and delivery see logged counts like
+saved ones. Any durable save contains them and removes the log: consent and
+settings changes, a closed batch, a delivery claim or acknowledgement, expiry,
+and the count after the 64th logged line. A log that names another state file
+is never applied, so withdrawal, disabling, and deletion void logged counts
+even if removing the file is lost. A veto that empties a queue held only by
+the log removes the log and syncs that removal. A log written under another
+metric catalog is discarded with the other optional data.
+
+Consent, identity, credential, and batches keep the atomic replacement and
+synchronization they had. A power loss or kernel crash can lose the counts
+logged since the last durable save, at most 64. Rust covers its unified and
+legacy v1 stores; Node covers its unified store. The log formats differ like
+the state formats do, and each runtime has its own directory. Both clients test
+the same scenarios: appending and folding, readers seeing logged counts, a
+surviving log after a withdrawal, a veto on a log-only queue, a torn or foreign
+line, and a changed catalog.
 
 ## Intentional legacy v1 exception
 
