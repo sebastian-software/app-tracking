@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   mkdtemp,
   readFile,
@@ -12,7 +13,7 @@ import {
 } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createTelemetryHandler } from "../src/telemetry/handler.ts";
 import { fixtureStorage } from "./check-rust-telemetry.ts";
 
@@ -115,7 +116,19 @@ async function allowNextFixtureAttempt() {
   const path = await statePath();
   const state = JSON.parse(await readFile(path, "utf8"));
   state.next_attempt_ms = 0;
-  await writeFile(path, JSON.stringify(state), { mode: 0o600 });
+  const text = JSON.stringify(state);
+  await writeFile(path, text, { mode: 0o600 });
+  // The count log names the exact state file it extends. Keep the counts
+  // logged so far attached to the edited file.
+  const log = join(dirname(path), "counts.log");
+  const lines = await readFile(log, "utf8").then(
+    (value) => value.split("\n"),
+    () => undefined,
+  );
+  if (lines) {
+    lines[0] = JSON.stringify({ base: createHash("sha256").update(text).digest("hex") });
+    await writeFile(log, lines.join("\n"), { mode: 0o600 });
+  }
 }
 try {
   assert.equal((await run("ordinary")).code, 7);
