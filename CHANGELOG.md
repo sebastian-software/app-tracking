@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.3](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.11.2...app-tracking-v0.11.3) (2026-12-12)
+
+
+### Bug Fixes
+
+* **clients:** write reporting state only when it changed ([#216](https://github.com/sebastian-software/app-tracking/issues/216)) ([0ecbee1](https://github.com/sebastian-software/app-tracking/commit/0ecbee1bbe6b3d4d06fd6190c455f1451da9a50b))
+* **deps:** update dependency jose to v6.3.1 ([#215](https://github.com/sebastian-software/app-tracking/issues/215)) ([47ff282](https://github.com/sebastian-software/app-tracking/commit/47ff28217f4dbdb4dc3f1957c17840bdb2987da4))
+
 ## [0.11.2](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.11.1...app-tracking-v0.11.2) (2026-12-10)
 
 
