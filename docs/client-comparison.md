@@ -552,6 +552,25 @@ let _ = services.complete();
 The complete [Rust example](../crates/app-tracking/examples/cli-integration.rs)
 includes settings and preserves a deliberately nonzero command exit code.
 
+A Rust host that still honors `telemetry-v1` grants adds its legacy client
+with `with_legacy_stream`. The same two calls then count the invocation in
+exactly one stream: the reporting client when its grant collects or its
+deletion is pending, otherwise the legacy client. `handle_legacy_worker`
+dispatches the legacy worker's reserved argument with the saved reporting
+opt-out applied. Node has no legacy invocation stream, so it has no
+counterpart.
+
+```rust
+use app_tracking::cli::CliClient;
+
+let mut services = CliClient::new(reporting).with_legacy_stream(legacy);
+let _ = services.record_invocation(
+    "cli.invocation",
+    [("command".into(), "build".into())].into(),
+);
+let _ = services.complete();
+```
+
 **Node.js**
 
 The optional `CliClient` packages promise ownership, one-command deduplication,
