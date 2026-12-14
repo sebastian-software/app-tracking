@@ -320,6 +320,9 @@ impl Client {
             }
         }
         store.save(&mut state)?;
+        if !matches!(control, Control::Enable) {
+            crate::project::cache::remove_cache(&self.directory(policy));
+        }
         self.status_of(&state, policy)
     }
 
@@ -464,6 +467,49 @@ impl Client {
         )
     }
 
+    pub(crate) fn run_in_background_observed(
+        &self,
+        policy: &Policy,
+        invocation: Option<Invocation<'_>>,
+        project: impl FnOnce() -> Option<crate::project::ProjectIdentity>,
+        flush: bool,
+    ) -> Result<(RunResult, bool), Error> {
+        if std::env::args_os().nth(1).as_deref()
+            == Some(std::ffi::OsStr::new(BACKGROUND_WORKER_ARGUMENT))
+        {
+            return Ok((
+                RunResult {
+                    counted: false,
+                    action: Action::Suppressed,
+                },
+                false,
+            ));
+        }
+        let mut blocks_repository_device = false;
+        let result = self.run_attempt_inner(
+            policy,
+            invocation,
+            project,
+            flush,
+            now_ms()?,
+            true,
+            |state, effective| {
+                blocks_repository_device = state.decision != Decision::Undecided
+                    || state.deletion != DeletionStatus::None
+                    || effective.collect;
+            },
+            |request, now| {
+                background::start(self, policy, request, now)?;
+                Ok(None)
+            },
+        )?;
+        Ok((result, blocks_repository_device))
+    }
+
+    pub(crate) fn cache_directory(&self, policy: &Policy) -> PathBuf {
+        self.directory(policy)
+    }
+
     /// Consume one private, recently prepared operation. This never counts a
     /// command, discovers a repository, retries in a loop, or spawns a worker.
     /// The token is an opaque local job nonce, not a reporting credential.
@@ -502,6 +548,30 @@ impl Client {
         background: bool,
         transport: impl FnOnce(&Request, u64) -> Result<Option<Response>, Error>,
     ) -> Result<RunResult, Error> {
+        self.run_attempt_inner(
+            policy,
+            invocation,
+            || crate::project::identify(true, project),
+            flush,
+            now,
+            background,
+            |_, _| {},
+            transport,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_attempt_inner(
+        &self,
+        policy: &Policy,
+        invocation: Option<Invocation<'_>>,
+        project: impl FnOnce() -> Option<crate::project::ProjectIdentity>,
+        flush: bool,
+        now: u64,
+        background: bool,
+        observe: impl FnOnce(&State, &EffectivePolicy),
+        transport: impl FnOnce(&Request, u64) -> Result<Option<Response>, Error>,
+    ) -> Result<RunResult, Error> {
         let create = !policy.veto() && policy.context_allowed() && policy.environment_grant();
         let Some(store) = Store::claim(&self.directory(policy), create)? else {
             return Ok(RunResult {
@@ -511,6 +581,7 @@ impl Client {
         };
         let mut state = self.load(&store, policy)?;
         let effective = self.reconcile(&mut state, policy, now)?;
+        observe(&state, &effective);
         if !effective.upload && !effective.delete {
             store.discard_worker()?;
         }
@@ -552,7 +623,7 @@ impl Client {
             if !version_valid(invocation.tool_version) {
                 return Err(Error::Configuration);
             }
-            let project = crate::project::identify(true, project);
+            let project = project();
             let commands = &policy::limits()
                 .tools
                 .get(&self.tool)

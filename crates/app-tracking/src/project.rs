@@ -15,6 +15,8 @@
 //! assert!(project.is_none());
 //! ```
 
+pub(crate) mod cache;
+
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -28,6 +30,7 @@ use sha2::{Digest, Sha256};
 /// repository's `docs/project-identity.md` and published JSON fixtures.
 pub const NORMALIZATION_VERSION: u8 = 1;
 const MAX_URL_BYTES: usize = 8_192;
+const MAX_GIT_CONFIG_OUTPUT_BYTES: usize = MAX_URL_BYTES + 512;
 const MAX_PACKAGE_BYTES: usize = 1_048_576;
 const GIT_ORIGIN_BUDGET: Duration = Duration::from_millis(200);
 
@@ -207,19 +210,97 @@ fn run_git_config(
     };
     let length = output.metadata().ok()?.len();
     let stderr_len = stderr.metadata().ok()?.len();
-    if length > (MAX_URL_BYTES + 1) as u64 {
+    if length > (MAX_GIT_CONFIG_OUTPUT_BYTES + 1) as u64 {
         return None;
     }
     output.seek(SeekFrom::Start(0)).ok()?;
     let mut bytes = Vec::new();
     output
-        .take((MAX_URL_BYTES + 2) as u64)
+        .take((MAX_GIT_CONFIG_OUTPUT_BYTES + 2) as u64)
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.len() > MAX_URL_BYTES + 1 {
+    if bytes.len() > MAX_GIT_CONFIG_OUTPUT_BYTES + 1 {
         return None;
     }
     Some((status, bytes, stderr_len))
+}
+
+fn parse_git_bool(raw: Option<&str>) -> Option<bool> {
+    let Some(value) = raw else {
+        // Valueless Git config key (e.g. `worktreeConfig` without `=`) is true.
+        return Some(true);
+    };
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Some(false);
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" => Some(true),
+        "false" | "no" | "off" => Some(false),
+        other => {
+            let digits = other.strip_suffix(['k', 'm', 'g']).unwrap_or(other);
+            let parsed = digits.parse::<i64>().ok()?;
+            Some(parsed != 0)
+        }
+    }
+}
+
+fn read_local_config(directory: &Path, deadline: Instant) -> Option<(bool, Origin)> {
+    let (status, bytes, stderr_len) = run_git_config(
+        directory,
+        &[
+            "config",
+            "--local",
+            "--no-includes",
+            "--null",
+            "--get-regexp",
+            r"^(extensions\.worktreeconfig|remote\.origin\.url)$",
+        ],
+        deadline,
+    )?;
+    if status.code() == Some(1) && bytes.is_empty() && stderr_len == 0 {
+        return Some((false, Origin::Absent));
+    }
+    if !status.success() {
+        return None;
+    }
+    let body = bytes.strip_suffix(&[0])?;
+    let mut worktree_enabled = false;
+    let mut origin: Option<String> = None;
+    let mut origin_count = 0usize;
+    for entry in body.split(|&b| b == 0) {
+        let (key_bytes, value_bytes) = match entry.iter().position(|&b| b == b'\n') {
+            Some(pos) => (&entry[..pos], Some(&entry[pos + 1..])),
+            None => (entry, None),
+        };
+        let key = std::str::from_utf8(key_bytes).ok()?;
+        match key {
+            "extensions.worktreeconfig" => {
+                let value = match value_bytes {
+                    Some(raw) => Some(std::str::from_utf8(raw).ok()?),
+                    None => None,
+                };
+                worktree_enabled = parse_git_bool(value)?;
+            }
+            "remote.origin.url" => {
+                origin_count += 1;
+                if origin_count > 1 {
+                    return Some((worktree_enabled, Origin::Unavailable));
+                }
+                let raw = value_bytes?;
+                if raw.is_empty() || raw.len() > MAX_URL_BYTES {
+                    return None;
+                }
+                origin = Some(std::str::from_utf8(raw).ok()?.to_owned());
+            }
+            _ => {}
+        }
+    }
+    let local = match origin {
+        Some(url) => Origin::Present(url),
+        None => Origin::Absent,
+    };
+    Some((worktree_enabled, local))
 }
 
 fn read_origin_scope(directory: &Path, scope_flag: &str, deadline: Instant) -> Option<Origin> {
@@ -248,37 +329,13 @@ fn read_origin_scope(directory: &Path, scope_flag: &str, deadline: Instant) -> O
     Some(Origin::Present(std::str::from_utf8(raw).ok()?.to_owned()))
 }
 
-fn worktree_config_enabled(directory: &Path, deadline: Instant) -> Option<bool> {
-    let (status, bytes, stderr_len) = run_git_config(
-        directory,
-        &[
-            "config",
-            "--local",
-            "--no-includes",
-            "--bool",
-            "--get",
-            "extensions.worktreeConfig",
-        ],
-        deadline,
-    )?;
-    if status.code() == Some(1) && bytes.is_empty() && stderr_len == 0 {
-        return Some(false);
-    }
-    if !status.success() {
-        return None;
-    }
-    match std::str::from_utf8(&bytes).ok()?.trim() {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
-}
-
 fn read_git_origin(directory: &Path, deadline: Instant) -> Option<Origin> {
-    let worktree_enabled = worktree_config_enabled(directory, deadline)?;
-    let local = read_origin_scope(directory, "--local", deadline)?;
+    let (worktree_enabled, local) = read_local_config(directory, deadline)?;
     if !worktree_enabled {
         return Some(local);
+    }
+    if matches!(local, Origin::Unavailable) {
+        return Some(Origin::Unavailable);
     }
     let worktree = read_origin_scope(directory, "--worktree", deadline)?;
     Some(match (local, worktree) {

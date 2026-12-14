@@ -217,41 +217,47 @@ test("offline collection queues locally; deletion and disabling discard unsent r
   assert.equal(await c.flushInBackground(), false);
 });
 
-test("status, preview, and repeated vetoes leave an unchanged state file alone", async () => {
+test("status, preview, counts, and repeated vetoes leave durable state.json alone", async () => {
   const stateRoot = join(await fs.mkdtemp(join(fixture, "state-")), "private");
   const c = await client({ stateRoot, policy: { offline: true } });
   await c.setOptIn(true);
-  assert.equal(await c.record("language.use", dimensions), "counted");
   const file = (await fs.readdir(stateRoot, { recursive: true }))
     .map((name) => join(stateRoot, name))
     .find((name) => name.endsWith("state.json"));
-  // Every save replaces the file, so a new inode or timestamp means a write.
-  const written = async () => {
-    const meta = await fs.stat(file, { bigint: true });
+  const queueFile = join(resolve(file, ".."), "queue.json");
+  const stamp = async (target) => {
+    const meta = await fs.stat(target, { bigint: true });
     return `${meta.ino}:${meta.mtimeNs}`;
   };
-  const counted = await written();
+  const afterOptIn = await stamp(file);
+
+  // Plain counts write only the unsynced queue.json and leave durable state.json untouched.
+  assert.equal(await c.record("language.use", dimensions), "counted");
+  assert.equal(await stamp(file), afterOptIn);
+  const firstQueue = await stamp(queueFile);
 
   await c.status();
   await c.preview();
   assert.equal((await c.status()).openDimensions, 1);
-  assert.equal(await written(), counted);
+  assert.equal(await stamp(file), afterOptIn);
+  assert.equal(await stamp(queueFile), firstQueue);
 
   assert.equal(await c.record("language.use", dimensions), "counted");
-  const recounted = await written();
-  assert.notEqual(recounted, counted);
+  assert.equal(await stamp(file), afterOptIn);
+  assert.notEqual(await stamp(queueFile), firstQueue);
+  assert.equal((await c.preview()).open[0].count, 2);
 
-  // A veto durably discards the queue once, then leaves the file alone.
+  // A veto removes queue.json once without touching state.json, then leaves both alone.
   const vetoed = await client({ stateRoot, policy: { offline: true, doNotTrack: true } });
   assert.equal((await vetoed.status()).openDimensions, 0);
-  const discarded = await written();
-  assert.notEqual(discarded, recounted);
+  await assert.rejects(fs.stat(queueFile), { code: "ENOENT" });
+  assert.equal(await stamp(file), afterOptIn);
   await vetoed.status();
   await vetoed.preview();
-  assert.equal(await written(), discarded);
+  assert.equal(await stamp(file), afterOptIn);
 
   assert.equal((await c.status()).openDimensions, 0);
-  assert.equal(await written(), discarded);
+  assert.equal(await stamp(file), afterOptIn);
 });
 
 test("CI and do-not-track environment restrictions cannot be bypassed by options", async () => {
@@ -866,11 +872,16 @@ test("changed metric scope discards old data before validation and requires anot
   await c.setOptIn(true);
   await c.record("language.use", dimensions);
   const file = stateFile(stateRoot);
+  const qFile = join(resolve(file, ".."), "queue.json");
   const state = JSON.parse(await fs.readFile(file, "utf8"));
+  const queue = JSON.parse(await fs.readFile(qFile, "utf8"));
   state.optInScope = "0".repeat(64);
-  Object.values(state.open)[0].dimensions.language = "obsolete-value";
+  queue.optInScope = "0".repeat(64);
+  Object.values(queue.open)[0].dimensions.language = "obsolete-value";
   await fs.writeFile(file, JSON.stringify(state));
+  await fs.writeFile(qFile, JSON.stringify(queue));
   assert.equal((await c.status()).collectOptIn, false);
+  await assert.rejects(fs.stat(qFile), { code: "ENOENT" });
   assert.equal(await c.requestOptIn("Explain the new scope."), "unavailable");
   assert.equal(await c.record("language.use", dimensions), "suppressed");
   assert.deepEqual(await c.preview(), { open: [], batches: [] });
@@ -3888,4 +3899,71 @@ test("Node update check enforces a single 200 ms budget even when repositoryOrig
   );
   const elapsed = performance.now() - start;
   assert.ok(elapsed >= 150 && elapsed < 1000, `expected bounded timeout, got ${elapsed}ms`);
+});
+
+test("split queue voids stale counts on withdrawal, heals truncation, and caches projectDirectory", async () => {
+  const root = await fs.mkdtemp(join(fixture, "split-and-cache-"));
+  const repo = join(root, "secret-local-node-repo");
+  await fs.mkdir(repo, { recursive: true });
+  const git = (...args) =>
+    execFileSync("git", ["-C", repo, ...args], {
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+      stdio: "pipe",
+    });
+  git("init", "-b", "main");
+  git("remote", "add", "origin", "https://github.com/example-org/node-cached-one.git");
+
+  const stateRoot = join(root, "state");
+  const c = await client({ stateRoot, projectDirectory: repo, policy: { offline: true } });
+
+  // No project discovery or cache file before opt-in.
+  assert.equal(await c.record("language.use", dimensions), "suppressed");
+  const dir = resolve(stateFile(stateRoot), "..");
+  await assert.rejects(fs.stat(join(dir, "project-cache.json")), { code: "ENOENT" });
+
+  await c.setOptIn(true);
+  assert.equal(await c.record("language.use", dimensions), "counted");
+  const firstPreview = await c.preview();
+  assert.equal(firstPreview.open.length, 1);
+  const firstProjectId = firstPreview.open[0].project_id;
+  assert.match(firstProjectId, /^[a-f0-9]{64}$/);
+
+  // Cache file stores only hashed keys and project_id, never raw URLs or local paths.
+  const cachePath = join(dir, "project-cache.json");
+  const rawCache = await fs.readFile(cachePath, "utf8");
+  for (const forbidden of [
+    "node-cached-one",
+    "example-org",
+    "github.com",
+    "secret-local-node-repo",
+  ]) {
+    assert.ok(!rawCache.includes(forbidden), `cache leaked ${forbidden}`);
+  }
+  assert.ok(rawCache.includes(firstProjectId));
+
+  // Changing remote.origin.url invalidates the stat-validated cache on the next client.
+  git("remote", "set-url", "origin", "https://github.com/example-org/node-cached-two.git");
+  const c2 = await client({ stateRoot, projectDirectory: repo, policy: { offline: true } });
+  assert.equal(await c2.record("language.use", dimensions), "counted");
+  const secondPreview = await c2.preview();
+  assert.equal(secondPreview.open.length, 2);
+  const projectIds = new Set(secondPreview.open.map((r) => r.project_id));
+  assert.equal(projectIds.size, 2);
+
+  // Stale queue.json surviving withdrawal is permanently voided by the generation bump.
+  const qPath = join(dir, "queue.json");
+  const savedQueue = await fs.readFile(qPath);
+  await c2.setOptIn(false);
+  await assert.rejects(fs.stat(qPath), { code: "ENOENT" });
+  await assert.rejects(fs.stat(cachePath), { code: "ENOENT" });
+  await fs.writeFile(qPath, savedQueue, { mode: 0o600 });
+  assert.equal((await c2.status()).openDimensions, 0);
+
+  // Truncated queue.json heals cleanly without damaging durable state.json authority.
+  await c2.setOptIn(true);
+  assert.equal(await c2.record("language.use", dimensions), "counted");
+  await fs.writeFile(qPath, "{truncated", { mode: 0o600 });
+  const afterCorruption = await c2.status();
+  assert.equal(afterCorruption.optIn, true);
+  assert.equal(afterCorruption.openDimensions, 0);
 });

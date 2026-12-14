@@ -395,6 +395,36 @@ pub fn handle_worker(
     )
 }
 
+/// Run this before the host parses normal CLI options when supporting a legacy
+/// `telemetry-v1` stream alongside unified reporting. Arguments start after
+/// `argv[0]`. Applies the reporting client's saved `disabled` opt-out before
+/// any legacy network delivery.
+pub fn handle_legacy_worker(
+    args: impl IntoIterator<Item = OsString>,
+    clients: impl FnOnce() -> Result<(Client, crate::telemetry::Client), Error>,
+) -> Option<Result<crate::telemetry::RunResult, Error>> {
+    let mut args = args.into_iter();
+    if args.next().as_deref() != Some(OsStr::new(crate::telemetry::BACKGROUND_WORKER_ARGUMENT)) {
+        return None;
+    }
+    let token = args.next();
+    Some(
+        token
+            .as_deref()
+            .and_then(OsStr::to_str)
+            .filter(|_| args.next().is_none())
+            .ok_or(Error::Background)
+            .and_then(|token| {
+                let (reporting, legacy) = clients()?;
+                let mut policy = reporting.policy.clone();
+                policy.host_disabled |= reporting.status().map_or(true, |s| s.disabled);
+                legacy
+                    .run_background_worker(&policy, token)
+                    .map_err(|_| Error::Background)
+            }),
+    )
+}
+
 /// Unified startup dispatcher for both the reporting background worker
 /// ([`BACKGROUND_WORKER_ARGUMENT`]) and the silent CI update worker
 /// ([`UPDATE_WORKER_ARGUMENT`]). Call at the top of `main()` before CLI parsing
@@ -456,8 +486,13 @@ pub struct DeletionRequest {
 /// native command, choose one reporting owner.
 pub struct CliClient {
     reporting: Client,
+    legacy: Option<crate::telemetry::Client>,
     recorded: bool,
     completed: bool,
+    flush_due: bool,
+    legacy_handled: bool,
+    observed_reporting: Option<Status>,
+    observed_legacy_blocks_repo_device: Option<bool>,
 }
 
 impl CliClient {
@@ -465,9 +500,56 @@ impl CliClient {
     pub fn new(reporting: Client) -> Self {
         Self {
             reporting,
+            legacy: None,
             recorded: false,
             completed: false,
+            flush_due: true,
+            legacy_handled: false,
+            observed_reporting: None,
+            observed_legacy_blocks_repo_device: None,
         }
+    }
+
+    /// Coordinate a legacy `telemetry-v1` stream alongside unified reporting.
+    /// Each invocation counts in at most one stream: unified reporting when its
+    /// grant collects or its deletion is pending, otherwise legacy.
+    pub fn with_legacy_stream(mut self, legacy: crate::telemetry::Client) -> Self {
+        self.legacy = Some(legacy);
+        self
+    }
+
+    /// Return the reporting status observed during [`Self::record_invocation`],
+    /// if an observation has already run.
+    pub fn observed_status(&self) -> Option<&Status> {
+        self.observed_reporting.as_ref()
+    }
+
+    /// Return whether an observed legacy stream blocks standard-mode
+    /// repository–device statistics (opted in, declined, withdrawn, or deleting).
+    pub fn observed_legacy_blocks_repository_device(&self) -> Option<bool> {
+        self.observed_legacy_blocks_repo_device
+    }
+
+    /// Build a [`ServiceStatisticsPolicy`] from the status already observed
+    /// during [`Self::record_invocation`] without reopening state files.
+    pub fn service_statistics_policy(
+        &self,
+        host_telemetry_disabled: bool,
+        host_service_metrics_disabled: bool,
+    ) -> ServiceStatisticsPolicy {
+        let mut policy = ServiceStatisticsPolicy::from_environment(
+            host_telemetry_disabled,
+            host_service_metrics_disabled,
+        );
+        if let Some(status) = &self.observed_reporting {
+            policy = policy.with_status(status);
+        } else {
+            return policy.with_state_unavailable();
+        }
+        if let Some(blocks_repo_device) = self.observed_legacy_blocks_repo_device {
+            policy = policy.with_legacy_status(false, blocks_repo_device);
+        }
+        policy
     }
 
     /// Count at most once. The metric and dimensions must match the catalog.
@@ -491,19 +573,66 @@ impl CliClient {
         if std::mem::replace(&mut self.recorded, true) {
             return Ok(InvocationRecorded::AlreadyRecorded);
         }
-        if self.reporting.veto() {
-            // Even in offline mode, apply the process veto to the local queue.
-            self.reporting.status()?;
-            return Ok(InvocationRecorded::Reporting(Recorded::Suppressed));
+        let command_category = dimensions.get("command").cloned();
+        let observed = self.reporting.record_observed(metric, || dimensions)?;
+        let unified_active = observed.recorded != Recorded::Suppressed
+            || observed.status.collect_opt_in
+            || observed.status.deletion_pending;
+        self.observed_reporting = Some(observed.status.clone());
+        self.flush_due = observed.flush_due;
+
+        if unified_active || self.legacy.is_none() {
+            return Ok(InvocationRecorded::Reporting(observed.recorded));
         }
-        self.reporting
-            .record(metric, || dimensions)
-            .map(InvocationRecorded::Reporting)
+
+        let legacy = self.legacy.as_ref().expect("checked is_some above");
+        let mut legacy_policy = self.reporting.policy.clone();
+        legacy_policy.host_disabled |= observed.status.disabled;
+        let command = command_category.as_deref().unwrap_or("other");
+        let legacy_dir = legacy.cache_directory(&legacy_policy);
+        let project_dir = self.reporting.project_directory().map(Path::to_path_buf);
+        let (result, blocks_repo_device) = legacy
+            .run_in_background_observed(
+                &legacy_policy,
+                Some(crate::telemetry::Invocation {
+                    command,
+                    tool_version: &self.reporting.version,
+                }),
+                || {
+                    if let Some(dir) = project_dir {
+                        crate::project::cache::cached_identify(&legacy_dir, &dir)
+                    } else {
+                        crate::project::identify(true, || {
+                            self.reporting.resolve_project_for_legacy()
+                        })
+                    }
+                },
+                false,
+            )
+            .map_err(|error| match error {
+                crate::telemetry::Error::Busy => Error::Busy,
+                crate::telemetry::Error::Clock => Error::Clock,
+                crate::telemetry::Error::Randomness => Error::Randomness,
+                crate::telemetry::Error::Configuration => Error::Configuration,
+                crate::telemetry::Error::Background => Error::Background,
+                _ => Error::State,
+            })?;
+        self.legacy_handled = true;
+        self.flush_due = false;
+        self.observed_legacy_blocks_repo_device = Some(blocks_repo_device);
+        Ok(InvocationRecorded::Reporting(if result.counted {
+            Recorded::Counted
+        } else {
+            Recorded::Suppressed
+        }))
     }
 
     /// Schedule due work at most once without waiting for delivery.
     pub fn complete(&mut self) -> Result<bool, Error> {
         if std::mem::replace(&mut self.completed, true) {
+            return Ok(false);
+        }
+        if self.legacy_handled || !self.flush_due {
             return Ok(false);
         }
         self.reporting.flush_in_background()

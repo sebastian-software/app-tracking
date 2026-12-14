@@ -20,6 +20,9 @@ export interface ClientOptions {
   interaction?: "terminal" | "never";
   /** Called lazily, once, after collection permission; never sent to a worker. */
   projectContext?: () => ProjectContext | Promise<ProjectContext>;
+  /** Optional directory resolved lazily after opt-in using a private stat-validated
+   *  cache of normalized project hashes. Ignored when `projectContext` is also supplied. */
+  projectDirectory?: string;
   policy?: {
     offline?: boolean;
     doNotTrack?: boolean;

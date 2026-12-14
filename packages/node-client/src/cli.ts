@@ -2,7 +2,7 @@ import catalog from "../../../contracts/event-catalog.json" with { type: "json" 
 import type { EventCatalog } from "../../../src/telemetry/events.ts";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
-import { Client, inspectPersonalStatus } from "./client.ts";
+import { Client, inspectPersonalStatus, observedFlushDue } from "./client.ts";
 import { CI_CONSENT_REVISION, reportingVeto, resolvePolicy } from "./policy.ts";
 import { HOSTED_REPORTING_ORIGIN } from "./permissions.ts";
 import {
@@ -448,7 +448,10 @@ export class CliClient {
     this.#controller.abort();
     this.#completion = (async () => {
       await this.#check;
-      await this.#record;
+      const recorded = await this.#record;
+      if (recorded?.ok && observedFlushDue.get(this.reporting) === false) {
+        return { reporting: { ok: true, value: false } };
+      }
       return { reporting: await this.#advisory(() => this.reporting.flushInBackground()) };
     })();
     return this.#completion;

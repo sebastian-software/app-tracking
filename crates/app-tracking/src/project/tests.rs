@@ -359,3 +359,62 @@ fn git_origin_from_dir_handles_worktree_config_and_package_fallback() {
     assert!(matches!(ambiguous.origin, Origin::Unavailable));
     assert!(ambiguous.package_json.is_none());
 }
+
+#[test]
+fn project_cache_reuses_hashed_identity_invalidates_on_change_and_redacts_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache_dir = temp.path().join("state");
+    std::fs::create_dir(&cache_dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    let repo = temp.path().join("secret-local-project-name");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    let first_url = "https://github.com/example-org/first-repo.git";
+    git(&repo, &["remote", "add", "origin", first_url]);
+
+    let first = cache::cached_identify(&cache_dir, &repo).unwrap();
+    let expected_first = identify(true, || RepositoryContext {
+        origin: Origin::Present(first_url.into()),
+        package_json: None,
+    })
+    .unwrap();
+    assert_eq!(first, expected_first);
+
+    // Verify cache file never stores raw URLs or local directory names.
+    let cache_file = cache_dir.join("project-cache.json");
+    let raw_cache = std::fs::read_to_string(&cache_file).unwrap();
+    for forbidden in [
+        "first-repo",
+        "example-org",
+        "github.com",
+        "secret-local-project-name",
+    ] {
+        assert!(!raw_cache.contains(forbidden), "cache leaked {forbidden}");
+    }
+    assert!(raw_cache.contains(first.hash()));
+
+    // Subdirectory inside the same checkout hits the same cache entry.
+    let nested = repo.join("crates/sub");
+    std::fs::create_dir_all(&nested).unwrap();
+    assert_eq!(cache::cached_identify(&cache_dir, &nested).unwrap(), first);
+
+    // Changing remote.origin.url updates .git/config and immediately invalidates the cache.
+    let second_url = "https://github.com/example-org/second-repo.git";
+    git(&repo, &["remote", "set-url", "origin", second_url]);
+    let second = cache::cached_identify(&cache_dir, &repo).unwrap();
+    let expected_second = identify(true, || RepositoryContext {
+        origin: Origin::Present(second_url.into()),
+        package_json: None,
+    })
+    .unwrap();
+    assert_eq!(second, expected_second);
+    assert_ne!(first, second);
+
+    cache::remove_cache(&cache_dir);
+    assert!(!cache_file.exists());
+}
