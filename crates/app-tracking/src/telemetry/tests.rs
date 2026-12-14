@@ -1179,6 +1179,8 @@ fn a_damaged_log_keeps_its_complete_lines_and_is_replaced_by_the_next_count() {
     let log = client.directory(&offline).join(store::COUNT_LOG);
     let mut expected = 0;
     for (round, damage) in [
+        // A completed blank line also ends replay.
+        "\n",
         // A crash in the middle of an append.
         "{\"at\":1,\"row\":{\"da",
         // A complete line that is not a valid row for this tool.
