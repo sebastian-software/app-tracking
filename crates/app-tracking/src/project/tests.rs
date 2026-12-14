@@ -607,6 +607,24 @@ fn git_origin_resolves_git_files_and_refuses_unsafe_configuration() {
     symlink(subdirectory, &linked_subdirectory).unwrap();
     present(&linked_subdirectory);
 
+    let bare = other.join("nested.git");
+    bare_git_dir(&bare);
+    std::fs::write(bare.join("config"), &origin).unwrap();
+    present(&bare);
+
+    let broken = checkout("broken");
+    bare_git_dir(&broken.join(".git"));
+    std::fs::write(broken.join(".git/HEAD"), "").unwrap();
+    std::fs::write(
+        broken.join("package.json"),
+        r#"{"repository":"wrong/upstream"}"#,
+    )
+    .unwrap();
+    unavailable(&broken);
+    let context = discover_repository_context(&broken);
+    assert!(matches!(context.origin, Origin::Unavailable));
+    assert!(context.package_json.is_none());
+
     // A linked worktree reads the shared configuration through `commondir`.
     let primary = checkout("primary");
     bare_git_dir(&primary.join(".git"));

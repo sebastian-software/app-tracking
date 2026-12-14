@@ -448,13 +448,28 @@ async function scanGitConfigFile(path: string): Promise<ConfigScan | undefined> 
     : scanGitConfig(bytes);
 }
 
-/** The origin of the checkout rooted at `root`, which holds `.git`, read from
+function validHead(bytes: Buffer): boolean {
+  const head = bytes.toString("utf8").replace(/^[\t-\r ]+|[\t-\r ]+$/g, "");
+  return (
+    /^ref:[\t-\r ]*refs\/[^\x00-\x1f\x7f]+$/.test(head) ||
+    /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(head)
+  );
+}
+
+/** The origin of the checkout or bare repository rooted at `root`, read from
  *  the repository's own files the way `git config --local --no-includes` and
  *  `--worktree` answer. */
 async function gitOriginFromFiles(root: string): Promise<ProjectContext["origin"]> {
   try {
-    const dotGit = under(root, ".git");
-    if (!(await trustedPath(root)) || !(await trustedPath(dotGit))) return undefined;
+    if (!(await trustedPath(root))) return undefined;
+    let dotGit = under(root, ".git");
+    try {
+      await lstat(dotGit);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+      dotGit = root;
+    }
+    if (!(await trustedPath(dotGit))) return undefined;
     let gitDir = dotGit;
     if (!(await stat(dotGit)).isDirectory()) {
       const bytes = await readGitFile(dotGit);
@@ -473,8 +488,10 @@ async function gitOriginFromFiles(root: string): Promise<ProjectContext["origin"
       common = target;
     }
     // Git ignores a `.git` that is not a repository.
-    await lstat(under(gitDir, "HEAD"));
+    const head = await readGitFile(under(gitDir, "HEAD"));
     if (
+      !head ||
+      !validHead(head) ||
       !(await stat(under(common, "objects"))).isDirectory() ||
       !(await stat(under(common, "refs"))).isDirectory()
     )
@@ -521,6 +538,17 @@ async function findGitRoot(directory: string): Promise<string | null | undefined
     try {
       await lstat(join(current, ".git"));
       return current;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+    }
+    // A nested bare repository is its own boundary.
+    try {
+      await lstat(join(current, "HEAD"));
+      if (
+        (await stat(join(current, "objects"))).isDirectory() &&
+        (await stat(join(current, "refs"))).isDirectory()
+      )
+        return current;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
     }

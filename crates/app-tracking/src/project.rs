@@ -112,7 +112,16 @@ fn find_git_root(directory: &Path) -> Result<Option<PathBuf>, ()> {
     for ancestor in directory.ancestors() {
         match fs::symlink_metadata(ancestor.join(".git")) {
             Ok(_) => return Ok(Some(ancestor.to_path_buf())),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(()),
+        }
+        // A nested bare repository is its own boundary.
+        match fs::symlink_metadata(ancestor.join("HEAD")) {
+            Ok(_) if ancestor.join("objects").is_dir() && ancestor.join("refs").is_dir() => {
+                return Ok(Some(ancestor.to_path_buf()));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return Err(()),
         }
     }

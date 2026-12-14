@@ -430,10 +430,26 @@ mod files {
         }
     }
 
-    /// The origin of the checkout rooted at `root`, which holds `.git`.
+    fn valid_head(bytes: &[u8]) -> bool {
+        let head = bytes.trim_ascii();
+        if let Some(target) = head.strip_prefix(b"ref:") {
+            return target
+                .trim_ascii()
+                .strip_prefix(b"refs/")
+                .is_some_and(|name| !name.is_empty() && !name.iter().any(u8::is_ascii_control));
+        }
+        matches!(head.len(), 40 | 64) && head.iter().all(u8::is_ascii_hexdigit)
+    }
+
+    /// The origin of the checkout or bare repository rooted at `root`.
     pub(in super::super) fn origin(root: &Path) -> Option<Origin> {
-        let dot_git = root.join(".git");
         trusted_path(root)?;
+        let dot_git = root.join(".git");
+        let dot_git = match fs::symlink_metadata(&dot_git) {
+            Ok(_) => dot_git,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => root.to_path_buf(),
+            Err(_) => return None,
+        };
         trusted_path(&dot_git)?;
         let git_dir = if fs::metadata(&dot_git).ok()?.is_dir() {
             dot_git
@@ -452,7 +468,7 @@ mod files {
             None => git_dir.clone(),
         };
         // Git ignores a `.git` that is not a repository.
-        if fs::symlink_metadata(git_dir.join("HEAD")).is_err()
+        if !valid_head(&read(&git_dir.join("HEAD")).ok()??)
             || !common.join("objects").is_dir()
             || !common.join("refs").is_dir()
         {

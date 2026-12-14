@@ -2861,6 +2861,19 @@ test(
     await fs.symlink(subdirectory, linkedSubdirectory);
     await present(linkedSubdirectory);
 
+    const bare = join(other, "nested.git");
+    await bareGitDir(bare);
+    await fs.writeFile(join(bare, "config"), origin);
+    await present(bare);
+
+    const broken = await checkout("broken");
+    await bareGitDir(join(broken, ".git"));
+    await fs.writeFile(join(broken, ".git", "HEAD"), "");
+    await fs.writeFile(join(broken, "package.json"), '{"repository":"wrong/upstream"}');
+    assert.equal(await gitOrigin(broken), undefined);
+    const { discoverRepositoryContext } = require(installed);
+    assert.deepEqual(await discoverRepositoryContext(broken), { origin: undefined });
+
     // No Git program is needed, or started.
     const previous = process.env.PATH;
     process.env.PATH = join(base, "no-programs");
