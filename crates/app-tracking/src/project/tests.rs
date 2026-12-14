@@ -46,6 +46,13 @@ fn git_origin_reads_raw_local_configuration_and_rejects_ambiguity() {
         "alias:",
     ]);
     assert!(matches!(git_origin(temp.path()), Origin::Present(raw) if raw == origin));
+    assert!(matches!(
+        git_origin(&temp.path().join("missing")),
+        Origin::Unavailable
+    ));
+    let regular_file = temp.path().join("regular-file");
+    std::fs::write(&regular_file, "").unwrap();
+    assert!(matches!(git_origin(&regular_file), Origin::Unavailable));
     git(&[
         "config",
         "--local",
@@ -586,6 +593,19 @@ fn git_origin_resolves_git_files_and_refuses_unsafe_configuration() {
     )
     .unwrap();
     present(&absolute);
+
+    let other = checkout("other");
+    bare_git_dir(&other.join(".git"));
+    std::fs::write(
+        other.join(".git/config"),
+        "[remote \"origin\"]\n\turl = https://example.com/other.git\n",
+    )
+    .unwrap();
+    let subdirectory = absolute.join("subdirectory");
+    std::fs::create_dir(&subdirectory).unwrap();
+    let linked_subdirectory = other.join("linked-subdirectory");
+    symlink(subdirectory, &linked_subdirectory).unwrap();
+    present(&linked_subdirectory);
 
     // A linked worktree reads the shared configuration through `commondir`.
     let primary = checkout("primary");

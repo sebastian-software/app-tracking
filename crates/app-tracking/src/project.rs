@@ -54,14 +54,14 @@ const GIT_ORIGIN_BUDGET: Duration = Duration::from_millis(200);
 /// Windows the installed Git answers within a 200 ms budget.
 pub fn git_origin(directory: &Path) -> Origin {
     #[cfg(unix)]
-    let origin =
-        std::path::absolute(directory)
-            .ok()
-            .and_then(|directory| match find_git_root(&directory) {
-                Ok(Some(root)) => git_config::origin(&root),
-                // Outside a checkout Git cannot answer either.
-                Ok(None) | Err(()) => None,
-            });
+    let origin = fs::canonicalize(directory)
+        .ok()
+        .filter(|directory| directory.is_dir())
+        .and_then(|directory| match find_git_root(&directory) {
+            Ok(Some(root)) => git_config::origin(&root),
+            // Outside a checkout Git cannot answer either.
+            Ok(None) | Err(()) => None,
+        });
     #[cfg(not(unix))]
     let origin = read_git_origin(directory, Instant::now() + GIT_ORIGIN_BUDGET);
     origin.unwrap_or(Origin::Unavailable)

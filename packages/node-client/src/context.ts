@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, stat } from "node:fs/promises";
+import { lstat, open, realpath, stat } from "node:fs/promises";
 import * as os from "node:os";
 import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import type { ProjectContext } from "./types.ts";
@@ -504,9 +504,15 @@ async function gitOriginFromFiles(root: string): Promise<ProjectContext["origin"
  *  `undefined`. On Windows the installed Git answers within a 200 ms budget. */
 export async function gitOrigin(directory: string): Promise<ProjectContext["origin"]> {
   if (process.platform === "win32") return gitOriginFromProcess(directory);
-  const root = await findGitRoot(resolvePath(directory));
-  // Outside a checkout Git cannot answer either.
-  return root ? gitOriginFromFiles(root) : undefined;
+  try {
+    const physicalDirectory = await realpath(directory);
+    if (!(await stat(physicalDirectory)).isDirectory()) return undefined;
+    const root = await findGitRoot(physicalDirectory);
+    // Outside a checkout Git cannot answer either.
+    return root ? gitOriginFromFiles(root) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 async function findGitRoot(directory: string): Promise<string | null | undefined> {

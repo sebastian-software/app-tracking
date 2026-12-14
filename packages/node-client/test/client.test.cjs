@@ -2736,6 +2736,10 @@ test("Git origin lookup returns a single raw local origin or distinguishes absen
   git("config", "--local", "remote.origin.url", raw);
   git("config", "--local", "url.https://example.com/.insteadOf", "alias:");
   assert.equal(await gitOrigin(root), raw);
+  assert.equal(await gitOrigin(join(root, "missing")), undefined);
+  const regularFile = join(root, "regular-file");
+  await fs.writeFile(regularFile, "");
+  assert.equal(await gitOrigin(regularFile), undefined);
   git("config", "--local", "--add", "remote.origin.url", "alias:example/other.git");
   assert.equal(await gitOrigin(root), undefined);
 });
@@ -2844,6 +2848,18 @@ test(
     const absolute = await checkout("absolute");
     await fs.writeFile(join(absolute, ".git"), `gitdir: ${separate}\r\n`);
     await present(absolute);
+
+    const other = await checkout("other");
+    await bareGitDir(join(other, ".git"));
+    await fs.writeFile(
+      join(other, ".git", "config"),
+      '[remote "origin"]\n\turl = https://example.com/other.git\n',
+    );
+    const subdirectory = join(absolute, "subdirectory");
+    await fs.mkdir(subdirectory);
+    const linkedSubdirectory = join(other, "linked-subdirectory");
+    await fs.symlink(subdirectory, linkedSubdirectory);
+    await present(linkedSubdirectory);
 
     // No Git program is needed, or started.
     const previous = process.env.PATH;
