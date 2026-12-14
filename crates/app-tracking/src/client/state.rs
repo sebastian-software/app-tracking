@@ -504,7 +504,7 @@ pub(super) struct Store {
     /// the file does not exist.
     persisted: Option<Vec<u8>>,
     /// The state that `state.json` plus the count log already hold, serialized.
-    recoverable: Vec<u8>,
+    recoverable: Option<Vec<u8>>,
     log_present: bool,
     log_lines: usize,
     /// False once the log is stale, damaged, or foreign. Nothing is appended
@@ -589,16 +589,18 @@ impl Store {
         }
         // A changed disclosure cannot submit old optional batches or become
         // unusable because an earlier metric no longer exists in the catalog.
-        if state.opt_in_scope.as_ref() != Some(&client.opt_in_scope) {
+        let current_scope = state.opt_in_scope.as_ref() == Some(&client.opt_in_scope);
+        let before = state.open.len() + state.batches.len();
+        if !current_scope {
             state.retain(Collection::OptOut);
         }
+        let discarded = before != state.open.len() + state.batches.len();
         state.validate(client)?;
-        let current_scope = state.opt_in_scope.as_ref() == Some(&client.opt_in_scope);
         let mut store = Self {
             _lock: guard,
             directory: directory.clone(),
             persisted,
-            recoverable: Vec::new(),
+            recoverable: None,
             log_present: false,
             log_lines: 0,
             log_usable: true,
@@ -606,7 +608,9 @@ impl Store {
             state,
         };
         store.replay(client, current_scope)?;
-        store.recoverable = serde_json::to_vec(&store.state).map_err(|_| Error::State)?;
+        if !discarded {
+            store.recoverable = Some(serde_json::to_vec(&store.state).map_err(|_| Error::State)?);
+        }
         Ok(Some(store))
     }
 
@@ -648,7 +652,8 @@ impl Store {
         // Only complete lines count. A torn tail ends the usable part.
         let complete = lines.ends_with('\n') || lines.is_empty();
         let mut intact = complete;
-        for line in lines.lines() {
+        let complete_lines = lines.rsplit_once('\n').map_or("", |(head, _)| head);
+        for line in complete_lines.lines() {
             let row = serde_json::from_str::<Row>(line).ok().filter(|row| {
                 row.count == 1
                     && valid_row(client, row)
@@ -670,7 +675,8 @@ impl Store {
     /// True while the in-memory state is exactly what disk already holds.
     pub fn unchanged(&self) -> bool {
         self.persisted.is_some()
-            && serde_json::to_vec(&self.state).is_ok_and(|bytes| bytes == self.recoverable)
+            && serde_json::to_vec(&self.state)
+                .is_ok_and(|bytes| self.recoverable.as_ref() == Some(&bytes))
     }
 
     /// Persist one counted observation that is already applied to `state`.
@@ -708,7 +714,7 @@ impl Store {
         COUNT_APPENDS.with(|appends| appends.set(appends.get() + 1));
         self.log_present = true;
         self.log_lines += 1;
-        self.recoverable = bytes;
+        self.recoverable = Some(bytes);
         Ok(())
     }
 
@@ -782,7 +788,7 @@ impl Store {
         }
         // Inspection and policy probes usually change nothing. Leaving
         // identical files alone spares them the durable write and its syncs.
-        if self.persisted.is_some() && bytes == self.recoverable {
+        if self.persisted.is_some() && self.recoverable.as_ref() == Some(&bytes) {
             return Ok(());
         }
         if self.persisted.as_deref() == Some(bytes.as_slice()) {
@@ -790,7 +796,7 @@ impl Store {
             // queue that only the log held. The logged counts must not come
             // back after a power loss, so their removal is synced.
             self.remove_log(true)?;
-            self.recoverable = bytes;
+            self.recoverable = Some(bytes);
             return Ok(());
         }
         self.write_file("state.json", &bytes)?;
@@ -799,7 +805,7 @@ impl Store {
         // The new file already contains every logged count, and its changed
         // bytes void the old log even if this removal is lost.
         self.persisted = Some(bytes.clone());
-        self.recoverable = bytes;
+        self.recoverable = Some(bytes);
         self.remove_log(false)
     }
 

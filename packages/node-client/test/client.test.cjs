@@ -264,6 +264,20 @@ test("status, preview, and repeated vetoes leave unchanged state files alone", a
   assert.equal(await written(), saved);
 });
 
+test(
+  "a veto discards a temporarily unreadable count log",
+  { skip: process.platform === "win32" },
+  async () => {
+    const { stateRoot, c, log, exists, counted } = await logFixture();
+    await c.record("language.use", dimensions);
+    await fs.chmod(log, 0o644);
+    const vetoed = await client({ stateRoot, policy: { offline: true, hostDisabled: true } });
+    assert.equal((await vetoed.status()).openDimensions, 0);
+    assert.equal(await exists(log), false);
+    assert.equal(await counted(), 0);
+  },
+);
+
 test("counts append to a log and fold into the next durable save", async () => {
   const { stateRoot, c, log, written, exists, counted } = await logFixture();
   const saved = await written();
@@ -976,6 +990,7 @@ test("changed metric scope discards old data before validation and requires anot
     { mode: 0o600 },
   );
   assert.equal((await c.status()).collectOptIn, false);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, "utf8")).open, {});
   await assert.rejects(fs.access(log));
   assert.equal(await c.requestOptIn("Explain the new scope."), "unavailable");
   assert.equal(await c.record("language.use", dimensions), "suppressed");

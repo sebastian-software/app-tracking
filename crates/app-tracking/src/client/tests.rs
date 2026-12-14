@@ -946,11 +946,25 @@ fn a_damaged_log_keeps_its_complete_lines_and_is_replaced_by_the_next_count() {
 }
 
 #[test]
+fn baseline_counts_survive_reopening_without_an_opt_in_grant() {
+    let directory = tempfile::tempdir().unwrap();
+    let c = client(directory.path());
+    for _ in 0..2 {
+        assert_eq!(
+            c.record("basic", Dimensions::new).unwrap(),
+            Recorded::Counted
+        );
+    }
+    assert_eq!(open_count(&client(directory.path())), 2);
+}
+
+#[test]
 fn a_changed_catalog_discards_the_log_with_the_other_optional_data() {
     let directory = tempfile::tempdir().unwrap();
     let c = client(directory.path());
     c.set_opt_in(true).unwrap();
     c.record("rich", values).unwrap();
+    c.set_disabled(false).unwrap();
     c.record("rich", values).unwrap();
     let log = c.directory.join(super::state::COUNT_LOG);
     assert!(log.exists());
