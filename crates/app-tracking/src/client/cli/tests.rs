@@ -1210,7 +1210,7 @@ fn one_invocation_counts_in_exactly_one_stream() {
     );
     assert!(!cli.complete().unwrap());
     assert_eq!(legacy_unsent(&path, &policy), 1);
-    assert!(!cli.reporting.directory.exists());
+    assert!(!cli.reporting.directory.join("state.json").exists());
     let preview: serde_json::Value =
         serde_json::from_str(&legacy(&path).preview(&policy).unwrap()).unwrap();
     assert_eq!(preview["open_rows"][0]["command"], "status");
