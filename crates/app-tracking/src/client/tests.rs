@@ -917,6 +917,8 @@ fn a_damaged_log_keeps_its_complete_lines_and_is_replaced_by_the_next_count() {
     let log = c.directory.join(super::state::COUNT_LOG);
 
     for damage in [
+        // A complete blank line also ends replay.
+        "\n",
         // A crash in the middle of an append.
         "{\"day\":1,\"met",
         // A complete line that is not a registered row.
@@ -963,6 +965,7 @@ fn a_changed_catalog_discards_the_log_with_the_other_optional_data() {
     let directory = tempfile::tempdir().unwrap();
     let c = client(directory.path());
     c.set_opt_in(true).unwrap();
+    c.record("basic", Dimensions::new).unwrap();
     c.record("rich", values).unwrap();
     c.set_disabled(false).unwrap();
     c.record("rich", values).unwrap();
@@ -986,8 +989,8 @@ fn a_changed_catalog_discards_the_log_with_the_other_optional_data() {
         ],
     )
     .unwrap();
-    assert_eq!(open_count(&changed), 0);
+    assert_eq!(open_count(&changed), 1);
     assert!(!changed.status().unwrap().collect_opt_in);
     assert!(!log.exists());
-    assert_eq!(open_count(&c), 0);
+    assert_eq!(open_count(&c), 1);
 }
