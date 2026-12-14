@@ -1179,7 +1179,12 @@ fn one_invocation_counts_in_exactly_one_stream() {
         suppressed
     );
     assert!(!cli.complete().unwrap());
-    assert!(!path.exists());
+    assert!(
+        !reporting(&path, policy.clone())
+            .directory
+            .join("state.json")
+            .exists()
+    );
 
     // A legacy grant alone counts in the legacy stream, with the project
     // context the reporting client was given, and creates no reporting state.
