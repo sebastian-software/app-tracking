@@ -377,7 +377,13 @@ pub(crate) fn cached_identify(cache_dir: &Path, directory: &Path) -> Option<Proj
     }
 
     // Cache miss: fall back to real Git and bounded package.json discovery.
-    let identity = identify(true, || discover_repository_context(directory));
+    // Do not cache transient `Origin::Unavailable` lookups (for example a timeout under load).
+    let ctx = discover_repository_context(directory);
+    let cacheable = !matches!(ctx.origin, super::Origin::Unavailable);
+    let identity = identify(true, || ctx);
+    if !cacheable {
+        return identity;
+    }
     let project_id = identity.as_ref().map(|id| id.hash().to_owned());
 
     let mut cache = cache.take().or_else(|| {

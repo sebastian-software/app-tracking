@@ -516,7 +516,9 @@ export async function cachedProjectIdentity(
         : undefined;
     }
   }
-  const id = projectIdentity(await discoverRepositoryContext(directory));
+  const ctx = await discoverRepositoryContext(directory);
+  const id = projectIdentity(ctx);
+  if (ctx.origin === undefined) return id;
   const cache: ProjectCacheFile = loaded ?? {
     schema_version: 1,
     salt: randomBytes(32).toString("hex"),
