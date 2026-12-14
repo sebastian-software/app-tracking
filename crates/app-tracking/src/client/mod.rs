@@ -701,9 +701,8 @@ impl Client {
         };
         let key = serde_json::to_string(&row).map_err(|_| Error::State)?;
         // Expiry, a changed catalog, or a capacity drop go to `state.json`.
-        // A plain count on an otherwise unchanged state goes to the log.
-        let otherwise_unchanged =
-            store.state.opt_in_scope.as_ref() == Some(&self.opt_in_scope) && store.unchanged();
+        // Baseline counts stay independent of the optional catalog's log.
+        let otherwise_unchanged = definition.collection == Collection::OptIn && store.unchanged();
         let outcome = store.state.count(key.clone(), row);
         if outcome == Recorded::CapacityReached {
             store.state.dropped = store.state.dropped.saturating_add(1);

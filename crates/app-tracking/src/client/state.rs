@@ -652,8 +652,10 @@ impl Store {
         // Only complete lines count. A torn tail ends the usable part.
         let complete = lines.ends_with('\n') || lines.is_empty();
         let mut intact = complete;
-        let complete_lines = lines.rsplit_once('\n').map_or("", |(head, _)| head);
-        for line in complete_lines.lines() {
+        for line in lines
+            .split_inclusive('\n')
+            .filter_map(|line| line.strip_suffix('\n'))
+        {
             let row = serde_json::from_str::<Row>(line).ok().filter(|row| {
                 row.count == 1
                     && valid_row(client, row)
