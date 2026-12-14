@@ -1298,6 +1298,24 @@ fn deletion_vetoes_and_contention_never_move_an_invocation_to_the_wrong_stream()
 }
 
 #[test]
+fn legacy_delivery_and_reporting_disable_share_a_guard_even_without_saved_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("private");
+    let policy = Policy::default();
+    let cli = with_legacy(&path, &policy);
+    let controls = reporting(&path, policy);
+    let (active, guard) = cli.guarded_legacy_policy(false).unwrap();
+    assert!(!active.host_disabled);
+    assert!(!cli.reporting.directory.join("state.json").exists());
+    assert!(matches!(controls.set_disabled(true), Err(Error::Busy)));
+    drop(guard);
+
+    controls.set_disabled(true).unwrap();
+    let (vetoed, _guard) = cli.guarded_legacy_policy(false).unwrap();
+    assert!(vetoed.host_disabled);
+}
+
+#[test]
 fn legacy_worker_factory_is_only_called_for_its_reserved_entry() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("private");
@@ -1336,5 +1354,10 @@ fn legacy_worker_factory_is_only_called_for_its_reserved_entry() {
         ))),
         Some(Ok(true))
     ));
-    assert!(!path.exists());
+    assert!(
+        !reporting(&path, policy)
+            .directory
+            .join("state.json")
+            .exists()
+    );
 }

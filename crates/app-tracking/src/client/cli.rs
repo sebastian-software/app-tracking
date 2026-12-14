@@ -5,6 +5,7 @@
 mod clap_args;
 mod telemetry_command;
 
+use super::state::{Guard, Store};
 use super::{
     BACKGROUND_WORKER_ARGUMENT, Client, Dimensions, Error, OptInDecision, Recorded, Status,
 };
@@ -534,15 +535,26 @@ impl CliClient {
         policy
     }
 
+    fn guarded_legacy_policy(&self, disabled: bool) -> Result<(Policy, Guard), Error> {
+        // Use the same delivery lock as reporting settings, including when
+        // there is no state file yet. An opt-out cannot commit in the gap
+        // between reading consent and using the other stream.
+        let store = Store::open(&self.reporting, true)?.ok_or(Error::State)?;
+        let network = store.network_guard()?;
+        let policy = self.legacy_policy(disabled || store.state.disabled || store.state.deleting);
+        Ok((policy, network))
+    }
+
     fn count_legacy(&mut self, command: &str, disabled: bool) -> Result<Recorded, Error> {
         let Some(legacy) = &self.legacy else {
             return Ok(Recorded::Suppressed);
         };
+        let (policy, _reporting_network) = self.guarded_legacy_policy(disabled)?;
         self.stream = Some(Stream::Legacy);
         let project = self.reporting.take_project_source();
         let counted = legacy
             .run_in_background(
-                &self.legacy_policy(disabled),
+                &policy,
                 Some(crate::telemetry::Invocation {
                     command,
                     tool_version: &self.reporting.version,
@@ -571,12 +583,9 @@ impl CliClient {
     /// reporting state that cannot be read, vetoes the request.
     pub fn run_legacy_worker(&self, token: &str) -> Result<bool, Error> {
         let legacy = self.legacy.as_ref().ok_or(Error::Configuration)?;
-        let disabled = self
-            .reporting
-            .status()
-            .map_or(true, |status| status.disabled);
+        let (policy, _reporting_network) = self.guarded_legacy_policy(false)?;
         legacy
-            .run_background_worker(&self.legacy_policy(disabled), token)
+            .run_background_worker(&policy, token)
             .map(|_| true)
             .map_err(legacy_error)
     }
@@ -610,6 +619,9 @@ impl CliClient {
         };
         if std::mem::replace(&mut self.recorded, true) {
             return Ok(InvocationRecorded::AlreadyRecorded);
+        }
+        if self.reporting.is_background_worker() {
+            return Ok(InvocationRecorded::Reporting(Recorded::Suppressed));
         }
         if self.reporting.veto() {
             // Even in offline mode, apply the process veto to the local queues.
