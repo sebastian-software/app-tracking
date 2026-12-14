@@ -965,9 +965,9 @@ fn a_changed_catalog_discards_the_log_with_the_other_optional_data() {
     let directory = tempfile::tempdir().unwrap();
     let c = client(directory.path());
     c.set_opt_in(true).unwrap();
-    c.record("basic", Dimensions::new).unwrap();
     c.record("rich", values).unwrap();
     c.set_disabled(false).unwrap();
+    c.record("basic", Dimensions::new).unwrap();
     c.record("rich", values).unwrap();
     let log = c.directory.join(super::state::COUNT_LOG);
     assert!(log.exists());
