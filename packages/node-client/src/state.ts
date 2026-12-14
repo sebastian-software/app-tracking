@@ -162,7 +162,7 @@ const MAX_LOG_LINES = 64;
 const MAX_LOG_BYTES = 256 * 1024;
 interface CountLog {
   /** The state that the state file plus the count log already hold. */
-  recoverable: string;
+  recoverable?: string;
   present: boolean;
   lines: number;
   /** False once the log is stale, damaged, or foreign. Nothing is appended to
@@ -222,7 +222,6 @@ async function replay(
   valid: (row: Record<string, unknown>) => boolean,
 ): Promise<CountLog> {
   const log: CountLog = {
-    recoverable: "",
     present: false,
     lines: 0,
     usable: true,
@@ -247,8 +246,10 @@ async function replay(
       const lines = text.slice(header.length);
       // Only complete lines count. A torn tail ends the usable part.
       let intact = lines === "" || lines.endsWith("\n");
-      for (const line of lines.split("\n")) {
-        if (line === "") continue;
+      const completeLines = lines.split("\n");
+      // The final segment is empty or lacks its terminating newline.
+      completeLines.pop();
+      for (const line of completeLines) {
         let row: unknown;
         try {
           row = JSON.parse(line);
@@ -269,7 +270,6 @@ async function replay(
       log.usable = intact;
     }
   }
-  log.recoverable = serialized(state);
   return log;
 }
 
@@ -401,7 +401,11 @@ export async function load(
     // against its changed vocabulary. The saved scope still requires a fresh
     // human grant; an old row cannot make permission/settings unusable.
     const currentScope = state.optInScope === metricScope;
-    if (!currentScope && !state.deleting) clear(state);
+    const discarded =
+      !currentScope &&
+      !state.deleting &&
+      (state.job !== null || Object.keys(state.open).length > 0 || state.batches.length > 0);
+    if (discarded) clear(state);
     const batch = (rows: Record<string, unknown>[]): EventBatch => ({
       schema_version: 1,
       tool_id: tool,
@@ -445,7 +449,9 @@ export async function load(
         return false;
       }
     };
-    logs.set(state, await replay(path, state, text, currentScope, valid));
+    const log = await replay(path, state, text, currentScope, valid);
+    if (!discarded) log.recoverable = serialized(state);
+    logs.set(state, log);
     return state;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty(scope);
@@ -594,6 +600,9 @@ export function prune(state: State, timestamp: number): void {
   state.batches = state.batches.filter((batch) => batch.day >= day - 6 && batch.day <= day);
 }
 export function clear(state: State) {
+  const log = logs.get(state);
+  // A veto also discards counts that could not be read into memory.
+  if (log?.present && !log.usable) log.foreign = true;
   state.open = {};
   state.batches = [];
   state.job = null;

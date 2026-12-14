@@ -276,7 +276,8 @@ impl Store {
         }
         // Only complete lines count. A torn tail ends the usable part.
         let mut intact = lines.ends_with('\n') || lines.is_empty();
-        for line in lines.lines() {
+        let complete_lines = lines.rsplit_once('\n').map_or("", |(head, _)| head);
+        for line in complete_lines.lines() {
             let counted = serde_json::from_str::<Counted>(line)
                 .ok()
                 .filter(|counted| {
