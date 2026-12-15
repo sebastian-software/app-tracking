@@ -1,6 +1,6 @@
 # RFC 0002: Client, consent, and measurement
 
-- Status: Proposed
+- Status: Implemented; see [unified client](../unified-client.md), [client consent](../telemetry-consent.md), [project identity](../project-identity.md), and [service statistics](../service-statistics.md)
 - Date: 2026-10-22
 - Constraints: [ADR 0004](../adr/0004-independent-updates-and-opt-in-telemetry.md),
   [ADR 0005](../adr/0005-repository-derived-project-identity.md)

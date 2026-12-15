@@ -1,6 +1,6 @@
 # RFC 0001: Service, API, and data model
 
-- Status: Proposed
+- Status: Implemented; see [version API](../version-api.md), [telemetry API](../telemetry-api.md), [event batches](../event-batches.md), and [private reporting](../reporting.md)
 - Date: 2026-10-22
 - Constraints: [ADR 0003](../adr/0003-independent-service-and-gradual-adoption.md),
   [ADR 0004](../adr/0004-independent-updates-and-opt-in-telemetry.md),
@@ -58,9 +58,11 @@ freshness. Exact age and retry bounds live in the maintained version contract.
 Production routes use HTTPS. The version and health routes are implemented in
 the [version API contract](../version-api.md), with deployment described in the
 [runbook](../deployment.md). The
-telemetry routes are specified in the maintained [telemetry API](../telemetry-api.md),
-with consent and retention policies linked there. They are not implemented or
-enabled by the contract. The aggregate routes below remain proposals.
+telemetry routes are implemented in the maintained [telemetry API](../telemetry-api.md)
+and [event-batch contract](../event-batches.md), with consent and retention
+policies linked there. Maintainer aggregate routes are implemented in the
+[private reporting contract](../reporting.md); the table below records the
+original v1 route proposal.
 
 | Method and path                                    | Contract                                                 | Cache           |
 | -------------------------------------------------- | -------------------------------------------------------- | --------------- |

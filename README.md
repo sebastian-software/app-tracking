@@ -1,6 +1,6 @@
 # app-tracking
 
-[![Node.js 22, 24, and 26](https://img.shields.io/badge/Node.js-22%20%7C%2024%20%7C%2026-339933?logo=nodedotjs&logoColor=white)](./packages/node-client/README.md#build-and-verify)
+[![Node client: Node.js 22, 24, and 26](https://img.shields.io/badge/Node%20client-22%20%7C%2024%20%7C%2026-339933?logo=nodedotjs&logoColor=white)](./packages/node-client/README.md#build-and-verify)
 
 Useful update notices. Service statistics. Optional detailed usage reporting.
 
@@ -156,10 +156,13 @@ SDK implementation and publication.
 service-statistics path and assessments for broader metrics. The generic
 protocol supports an opt-out route, but the current shipped catalog contains no
 production baseline metrics. Neither that mechanism nor the assessment enables
-default-on client reporting. Durable historical summaries and public
-usage exports have separate explicit client permissions and server activation
-requirements; see [monthly history](docs/monthly-history.md) and
-[public usage](docs/public-usage-consent.md). SDK support does not establish that
+default-on client reporting. Durable historical summaries, public usage exports, and cross-tool profile
+linking have separate explicit client permissions and default-disabled server
+gates; see [monthly history](docs/monthly-history.md),
+[public usage](docs/public-usage-consent.md),
+[profile linking](docs/profile-linking.md), and the
+[current activation state](docs/evidence/2026-10-28-additional-permissions.md)
+(production gates enabled October 28, 2026). SDK support does not establish that
 a consumer has enabled them or that a verified public summary exists.
 
 ## Try the service locally

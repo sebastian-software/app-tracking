@@ -1,6 +1,6 @@
 # RFC 0004: Historical usage summaries
 
-- Status: Design selected in ADR 0011; implementation remains disabled pending disclosure review
+- Status: Implemented (24-month horizon selected in [ADR 0011](../adr/0011-monthly-history-retention.md)); see [monthly history](../monthly-history.md), [public usage](../public-usage-consent.md), and the [current activation state](../evidence/2026-10-28-additional-permissions.md)
 - Date: 2026-10-27
 - Related issue: #13
 
@@ -9,15 +9,17 @@
 Preserve useful invocation, command, and version trends after the exact rolling
 90-day attributable window expires. The implemented
 [private reporting API](../reporting.md) deliberately recomputes retained data;
-it cannot reconstruct expired history. The existing policy stays effective
-until a replacement is implemented and its disclosure is reconciled.
+it cannot reconstruct expired history. Detailed usage remains bounded to 90 days.
 
 The selected horizon is **24 months after occurrence month end**, replacing
-this RFC's original five-year proposal. [ADR 0011](../adr/0011-monthly-history-retention.md)
-and the [implemented contract](../monthly-history.md) define additional
-permission, screening, deletion, and default-disabled activation. The concrete
-disclosure/publication review remains open; no deployed default changes merely
-because the schema is available.
+this RFC's original five-year proposal. [ADR 0011](../adr/0011-monthly-history-retention.md),
+the [monthly-history contract](../monthly-history.md), and the
+[public-usage contract](../public-usage-consent.md) define additional
+permission, screening, deletion, and default-disabled activation. Production
+persistence and publication gates were enabled on October 28, 2026 (coverage
+starting November 1, 2026; no backfill of earlier usage or ordinary grants); see
+the [current activation state](../evidence/2026-10-28-additional-permissions.md)
+for released notices and remaining first complete-month evidence (#13 and #14).
 
 ## Candidate output
 

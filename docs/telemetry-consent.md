@@ -126,7 +126,7 @@ Pending offline deletion retains only minimal credentials/status, without usage
 or project hashes. Retry only while the tool is used or explicitly asked to
 delete; no permanent worker. Keep it until acknowledged, until an explicit
 local-forget decision, or until 90 days after withdrawal, whichever comes first.
-After that bound show `deletion_unverified` rather than claiming remote deletion.
+After that bound show `unverified` rather than claiming remote deletion.
 New opt-in while deletion is pending requires resolving it or an explicit
 lost-credential/local-forget acknowledgement; it never quietly discards the
 pending request. Store state in a private per-origin/tool/context directory
@@ -243,14 +243,18 @@ version check from using its independent public cache.
 This ordinary usage notice does not grant longer retention. The separate
 [monthly-history contract](monthly-history.md) defines the additional library
 explanation, affirmative choice, acknowledgement, future-only eligibility, and
-withdrawal. History remains disabled pending released notices and its concrete
-review. Do not silently add this scope to existing installations or treat a
-client upgrade as consent.
+withdrawal. The persistence and publication gates are disabled by default and
+were enabled in production on October 28, 2026 (see the
+[current activation state](evidence/2026-10-28-additional-permissions.md)). Do
+not silently add this scope to existing installations or treat a client upgrade
+as consent.
 
 ## Additional profile-linking permission
 
 Ordinary reporting and monthly-history consent do not permit cross-tool profile
 linking. The [separate profile notice and controls](profile-linking.md) cover its
 future-only eligibility, local random state, tool-scoped unlinking, shared reset,
-and unchanged 90-day detail horizon. Keep enrollment disabled until its released
-notice and concrete assessment cover this scope.
+and unchanged 90-day detail horizon. The server gate is disabled by default and
+was enabled in production on October 28, 2026 (see the
+[current activation state](evidence/2026-10-28-additional-permissions.md));
+enrollment still requires separate per-tool consent.
