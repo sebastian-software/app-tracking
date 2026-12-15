@@ -405,3 +405,138 @@ test("edge cache hits count each request's validated agent through the generaliz
     globalThis.fetch = original;
   }
 });
+
+test("out-of-bounds update versions route to the base route counter without storage errors", async () => {
+  const calls: { query: string; params: (string | null)[] }[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    calls.push(JSON.parse(String(init?.body)));
+    return Response.json({
+      fields: [{ name: "result", dataTypeID: 3802 }],
+      rows: [[JSON.stringify({ status: "counted" })]],
+      rowCount: 1,
+      command: "SELECT",
+      rowAsArray: true,
+    });
+  };
+  try {
+    const pending: Promise<unknown>[] = [];
+    let failures = 0;
+    const storage = createStorage(
+      "postgresql://synthetic:synthetic@fixture.pg.psdb.cloud/postgres",
+    );
+    const observer = createServiceMetrics(
+      () => storage,
+      (work) => {
+        pending.push(work);
+      },
+      () => {
+        failures++;
+      },
+    );
+    const handle = createHandler(
+      { now: () => NOW, fetch: async () => Response.json(metricsDocument()) },
+      observer,
+    );
+    const pair = "ab".repeat(32);
+    const requests: Record<string, string>[] = [
+      {
+        "User-Agent": "Dalo/0.0.0 (macos/15.5; ci=0)",
+        "App-Tracking-Repository-Device": pair,
+      },
+      { "User-Agent": "Dalo/100.0.0" },
+      { "User-Agent": "Dalo/1.100.0 (macos/15.5; ci=1; nodejs/24)" },
+      { "User-Agent": "Dalo/1.0.1000" },
+      { "User-Agent": "Dalo/0.0.1" },
+      {
+        "User-Agent": "Dalo/99.99.999 (macos/15.5; ci=0)",
+        "App-Tracking-Repository-Device": pair,
+      },
+      { "User-Agent": "Dalo/100.0.0", DNT: "1" },
+      { "User-Agent": "Dalo/100.0.0", "Sec-GPC": "1" },
+      { "User-Agent": "Dalo/99.99.999", DNT: "1" },
+      { "User-Agent": "Dalo/99.99.999", "Sec-GPC": "1" },
+    ];
+    for (const headers of requests) {
+      assert.equal((await handle(request(path, { headers }))).status, 200);
+    }
+    await Promise.all(pending);
+    assert.equal(failures, 0);
+    const baseCall = {
+      query: "SELECT app_tracking.count_version_request_v1($1,$2,$3,$4) AS result",
+      params: ["dalo", "npm", "stable", "200"],
+    };
+    assert.deepEqual(calls, [
+      baseCall,
+      baseCall,
+      baseCall,
+      baseCall,
+      {
+        query:
+          "SELECT app_tracking.count_tool_service_request_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result",
+        params: ["dalo", "npm", "stable", "200", "0.0.1", null, null, null, null],
+      },
+      {
+        query:
+          "SELECT app_tracking.count_tool_service_request_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result",
+        params: ["dalo", "npm", "stable", "200", "99.99.999", "macos/15.5", "false", null, pair],
+      },
+    ]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("storage adapter filters out-of-bounds client versions before choosing count_tool_service_request_v1", async () => {
+  const calls: { query: string; params: (string | null)[] }[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    calls.push(JSON.parse(String(init?.body)));
+    return Response.json({
+      fields: [{ name: "result", dataTypeID: 3802 }],
+      rows: [[JSON.stringify({ status: "counted" })]],
+      rowCount: 1,
+      command: "SELECT",
+      rowAsArray: true,
+    });
+  };
+  try {
+    const storage = createStorage(
+      "postgresql://synthetic:synthetic@fixture.pg.psdb.cloud/postgres",
+    );
+    const pair = "cd".repeat(32);
+    for (const clientVersion of ["0.0.0", "100.0.0", "1.100.0", "1.0.1000", "99.99.999"]) {
+      await storage.countVersionRequest(
+        {
+          tool: "dalo",
+          distribution: "npm",
+          channel: "stable",
+          status: 200,
+          clientVersion,
+          platform: "macos/15.5",
+          ci: false,
+          nodeMajor: 24,
+          repositoryDevice: pair,
+        },
+        AbortSignal.timeout(1000),
+      );
+    }
+    const baseCall = {
+      query: "SELECT app_tracking.count_version_request_v1($1,$2,$3,$4) AS result",
+      params: ["dalo", "npm", "stable", "200"],
+    };
+    assert.deepEqual(calls, [
+      baseCall,
+      baseCall,
+      baseCall,
+      baseCall,
+      {
+        query:
+          "SELECT app_tracking.count_tool_service_request_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result",
+        params: ["dalo", "npm", "stable", "200", "99.99.999", "macos/15.5", "false", "24", pair],
+      },
+    ]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

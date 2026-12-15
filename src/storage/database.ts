@@ -1,6 +1,7 @@
 import { neon, neonConfig } from "@neondatabase/serverless";
 import type { EventBatch } from "../telemetry/events.ts";
 import type { VersionObservation } from "../service-metrics.ts";
+import { isReportableVersion } from "../update-agent.ts";
 
 // PlanetScale's documented HTTP endpoint; no WebSocket/TCP dependency at the edge.
 neonConfig.fetchEndpoint = (host) => `https://${host}/sql`;
@@ -96,28 +97,27 @@ export function createStorage(url: string) {
         nodeMajor,
         repositoryDevice,
       } = observation;
-      const counted =
-        clientVersion !== undefined
-          ? await query(
-              "SELECT app_tracking.count_tool_service_request_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result",
-              [
-                tool,
-                distribution,
-                channel,
-                status,
-                clientVersion,
-                platform ?? null,
-                ci ?? null,
-                nodeMajor ?? null,
-                repositoryDevice ?? null,
-              ],
-              signal,
-            )
-          : await query(
-              "SELECT app_tracking.count_version_request_v1($1,$2,$3,$4) AS result",
-              [tool, distribution, channel, status],
-              signal,
-            );
+      const counted = isReportableVersion(clientVersion)
+        ? await query(
+            "SELECT app_tracking.count_tool_service_request_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result",
+            [
+              tool,
+              distribution,
+              channel,
+              status,
+              clientVersion,
+              platform ?? null,
+              ci ?? null,
+              nodeMajor ?? null,
+              repositoryDevice ?? null,
+            ],
+            signal,
+          )
+        : await query(
+            "SELECT app_tracking.count_version_request_v1($1,$2,$3,$4) AS result",
+            [tool, distribution, channel, status],
+            signal,
+          );
       if (counted.result?.status !== "counted") throw new StorageError("unavailable");
     },
     setProfileLink(
