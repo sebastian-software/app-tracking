@@ -574,6 +574,11 @@ export async function loadForPrivacyControl(
     } catch {
       /* corrupt JSON: fall back to fresh state */
     }
+    persisted.set(recovered, {
+      durableDropped: 0,
+      stateHadEmbeddedOpen: false,
+      queueFilePresent: true,
+    });
     return recovered;
   }
 }

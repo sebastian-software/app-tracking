@@ -655,6 +655,11 @@ impl Store {
     /// keeping only a valid matching-scope identity and bumped generation so
     /// users can always opt out or request deletion.
     pub fn open_for_privacy_control(client: &Client) -> Result<Self, Error> {
+        match Self::open(client, true) {
+            Ok(Some(store)) => return Ok(store),
+            Err(Error::Busy) => return Err(Error::Busy),
+            Ok(None) | Err(_) => {}
+        }
         let directory = &client.directory;
         match fs::symlink_metadata(directory) {
             Ok(meta) => {
@@ -682,6 +687,7 @@ impl Store {
             Err(_) => return Err(Error::State),
         }
         let guard = lock(&directory.join("state.lock"))?;
+        let queue_file_present = fs::symlink_metadata(directory.join("queue.json")).is_ok();
         let path = directory.join("state.json");
         let bytes = match fs::symlink_metadata(&path) {
             Ok(_) => {
@@ -698,41 +704,12 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => return Err(Error::State),
         };
-        let Some(bytes) = bytes else {
-            return Ok(Self {
-                _lock: guard,
-                directory: directory.clone(),
-                persisted: None,
-                state: State::new(client.scope()),
-            });
-        };
-        if let Ok(mut state) = serde_json::from_slice::<State>(&bytes)
-            && state.schema_version == 1
-            && state.scope == client.scope()
-            && state.open.len() <= 4096
-            && state.batches.len() <= 64
-            && !(state.opt_in == Some(true) && state.identity.is_none())
-            && !state
-                .batches
-                .iter()
-                .any(|b| b.body.len() > 60_000 || hash(b.body.as_bytes()) != b.sha256)
-        {
-            if state.opt_in_scope.as_ref() != Some(&client.opt_in_scope) {
-                state.retain(Collection::OptOut);
-            }
-            if state.validate(client).is_ok() {
-                return Ok(Self {
-                    _lock: guard,
-                    directory: directory.clone(),
-                    persisted: Some(bytes),
-                    state,
-                });
-            }
-        }
         // Strict validation failed: salvage only a valid matching-scope identity
         // and bumped generation so opt-out and remote deletion remain possible.
         let mut recovered = State::new(client.scope());
-        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+        if let Some(bytes) = bytes
+            && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        {
             if let Some(gen_value) = value.get("generation").and_then(serde_json::Value::as_u64) {
                 recovered.generation = gen_value.saturating_add(1);
             }
@@ -758,7 +735,11 @@ impl Store {
         Ok(Self {
             _lock: guard,
             directory: directory.clone(),
-            persisted: None,
+            persisted_state: None,
+            persisted_queue: None,
+            durable_dropped: 0,
+            state_had_embedded_open: false,
+            queue_file_present,
             state: recovered,
         })
     }

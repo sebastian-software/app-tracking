@@ -975,12 +975,14 @@ fn invalid_open_rows_are_dropped_and_privacy_controls_recover_corrupt_state() {
     c.set_opt_in(true).unwrap();
     assert_eq!(c.record("rich", values).unwrap(), Recorded::Counted);
     let state_file = c.directory.join("state.json");
+    let queue_file = c.directory.join("queue.json");
 
     // 1. An invalid open row is dropped on load (count added to dropped) instead of breaking load.
-    let mut json: serde_json::Value =
-        serde_json::from_slice(&fs::read(&state_file).unwrap()).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(&state_file).unwrap()).unwrap();
     let saved_id = json["identity"]["id"].as_str().unwrap().to_owned();
-    let mut bad_row = json["open"]
+    let mut queue_json: serde_json::Value =
+        serde_json::from_slice(&fs::read(&queue_file).unwrap()).unwrap();
+    let mut bad_row = queue_json["open"]
         .as_object()
         .unwrap()
         .values()
@@ -989,11 +991,11 @@ fn invalid_open_rows_are_dropped_and_privacy_controls_recover_corrupt_state() {
         .clone();
     bad_row["metric"] = serde_json::json!("obsolete.metric");
     bad_row["count"] = serde_json::json!(5);
-    json["open"]
+    queue_json["open"]
         .as_object_mut()
         .unwrap()
         .insert("obsolete-key".into(), bad_row);
-    fs::write(&state_file, serde_json::to_vec(&json).unwrap()).unwrap();
+    fs::write(&queue_file, serde_json::to_vec(&queue_json).unwrap()).unwrap();
     let after_drop = c.status().unwrap();
     assert_eq!(after_drop.open_dimensions, 1);
     assert_eq!(after_drop.dropped, 5);

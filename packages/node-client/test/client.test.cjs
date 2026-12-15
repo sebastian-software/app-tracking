@@ -3767,16 +3767,17 @@ test("invalid open rows are dropped on load and privacy controls recover corrupt
   });
   await c.setOptIn(true);
   await c.record("language.use", { language: "rust", source: "explicit" });
-  const stateFile = join(
+  const stateDir = join(
     root,
     createHash("sha256").update(origin).digest("hex"),
     "ferriki",
     "node-events-v1",
-    "state.json",
   );
+  const stateFile = join(stateDir, "state.json");
+  const queueFile = join(stateDir, "queue.json");
 
   // 1. An invalid open row is dropped instead of breaking load/status.
-  const withBadRow = JSON.parse(await fs.readFile(stateFile, "utf8"));
+  const withBadRow = JSON.parse(await fs.readFile(queueFile, "utf8"));
   withBadRow.open["stale-row-key"] = {
     day: Math.floor(Date.now() / 86_400_000),
     metric: "unknown.metric",
@@ -3785,7 +3786,7 @@ test("invalid open rows are dropped on load and privacy controls recover corrupt
     dimensions: { kind: "obsolete" },
     count: 7,
   };
-  await fs.writeFile(stateFile, JSON.stringify(withBadRow), { mode: 0o600 });
+  await fs.writeFile(queueFile, JSON.stringify(withBadRow), { mode: 0o600 });
   const afterDrop = await c.status();
   assert.equal(afterDrop.openDimensions, 1);
   assert.equal(afterDrop.dropped, 7);
