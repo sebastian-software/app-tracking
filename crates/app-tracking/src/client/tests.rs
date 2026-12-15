@@ -1026,3 +1026,21 @@ fn invalid_open_rows_are_dropped_and_privacy_controls_recover_corrupt_state() {
     c.set_opt_in(false).unwrap();
     assert_eq!(c.status().unwrap().decision, OptInDecision::Declined);
 }
+
+#[cfg(unix)]
+#[test]
+fn unsticky_world_writable_parent_directory_is_rejected() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let shared = dir.path().join("shared-world-writable");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let state_root = shared.join("private");
+    let c = client(&state_root);
+    assert!(matches!(c.set_opt_in(true), Err(Error::State)));
+    assert!(!state_root.exists());
+    // Setting the sticky bit (like /tmp) makes a shared parent acceptable.
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).unwrap();
+    c.set_opt_in(true).unwrap();
+    assert!(c.status().unwrap().opt_in);
+}

@@ -37,47 +37,59 @@ export class VerifiedDownload implements AsyncDisposable {
 
 const digestPattern = /^[a-f0-9]{64}$/;
 
-function downloadLimits(
-  resource: Pick<SignedResource, "id" | "bytes" | "sha256">,
+function validateResourceFields(resource: Pick<SignedResource, "id" | "bytes" | "sha256">) {
+  if (
+    !resource ||
+    typeof resource.id !== "string" ||
+    !/^[a-z0-9][a-z0-9._-]{0,127}$/.test(resource.id) ||
+    typeof resource.sha256 !== "string" ||
+    !digestPattern.test(resource.sha256) ||
+    (resource.bytes !== undefined && (!Number.isSafeInteger(resource.bytes) || resource.bytes < 0))
+  )
+    fail("Configuration");
+}
+
+function downloadOptions(
+  bytes: number | undefined,
   options: DownloadOptions,
-  offline: boolean,
-) {
+): { maxBytes: number; timeoutMs: number } {
+  if (options.signal?.aborted) fail("Cancelled");
   const maxBytes = options.maxBytes ?? 128 * 1024 * 1024;
   const timeoutMs = options.timeoutMs ?? 60_000;
   if (
-    !/^[a-z0-9][a-z0-9._-]{0,127}$/.test(resource.id) ||
-    !digestPattern.test(resource.sha256) ||
     ![maxBytes, timeoutMs].every((value) => Number.isSafeInteger(value) && value >= 0) ||
     timeoutMs === 0 ||
     timeoutMs > 600_000 ||
-    (resource.bytes !== undefined &&
-      (!Number.isSafeInteger(resource.bytes) || resource.bytes < 0 || resource.bytes > maxBytes))
+    (bytes !== undefined && bytes > maxBytes)
   )
     fail("Configuration");
-  if (offline) fail("Offline");
-  if (options.signal?.aborted) fail("Cancelled");
   return { maxBytes, timeoutMs };
 }
 
 export function download(resource: Resource, options: DownloadOptions, offline: boolean) {
+  if (!resource) fail("Configuration");
   const url = endpoint(resource.url, false);
   if (resource.bytes === undefined) fail("Configuration");
-  const { maxBytes, timeoutMs } = downloadLimits(resource, options, offline);
+  validateResourceFields(resource);
+  if (offline) fail("Offline");
+  const { maxBytes, timeoutMs } = downloadOptions(resource.bytes, options);
   return transfer(resource, url, maxBytes, timeoutMs, options.signal);
 }
 
-export async function downloadSigned(
+/** @internal */
+export async function downloadSignedWithOffline(
   resource: SignedResource,
   buildToken: string,
   options: DownloadOptions = {},
+  offline = false,
 ) {
+  if (!resource) fail("Configuration");
   const issuer = endpoint(resource.issuerUrl, false);
   const cdn = endpoint(resource.cdnOrigin, true);
   const path = resource.path;
+  validateResourceFields(resource);
   if (
     issuer.pathname !== "/v1/downloads" ||
-    typeof buildToken !== "string" ||
-    !digestPattern.test(buildToken) ||
     typeof path !== "string" ||
     path.length > 240 ||
     !path.startsWith("/") ||
@@ -87,7 +99,9 @@ export async function downloadSigned(
       .every((part) => /^[A-Za-z0-9._-]+$/.test(part) && part !== "." && part !== "..")
   )
     fail("Configuration");
-  const { maxBytes, timeoutMs } = downloadLimits(resource, options, false);
+  if (offline) fail("Offline");
+  if (typeof buildToken !== "string" || !digestPattern.test(buildToken)) fail("Configuration");
+  const { maxBytes, timeoutMs } = downloadOptions(resource.bytes, options);
   const started = performance.now();
   const body = JSON.stringify({ path, sha256: resource.sha256 });
   const connection = await request(
@@ -107,7 +121,7 @@ export async function downloadSigned(
   let grant: Partial<Resource>;
   try {
     const { response } = connection;
-    if (response.statusCode !== 200) fail("HttpStatus");
+    if (response.statusCode !== 200) fail("HttpStatus", response.statusCode);
     if (response.headers["content-encoding"] && response.headers["content-encoding"] !== "identity")
       fail("Integrity");
     let candidate: unknown;
@@ -157,6 +171,14 @@ export async function downloadSigned(
   );
 }
 
+export function downloadSigned(
+  resource: SignedResource,
+  buildToken: string,
+  options: DownloadOptions = {},
+) {
+  return downloadSignedWithOffline(resource, buildToken, options, false);
+}
+
 async function transfer(
   resource: Resource,
   url: URL,
@@ -176,7 +198,7 @@ async function transfer(
   let file;
   try {
     const { response } = connection;
-    if (response.statusCode !== 200) fail("HttpStatus");
+    if (response.statusCode !== 200) fail("HttpStatus", response.statusCode);
     if (response.headers["content-encoding"] && response.headers["content-encoding"] !== "identity")
       fail("Integrity");
     if (

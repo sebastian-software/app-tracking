@@ -367,6 +367,8 @@ impl HostedCliConfig {
 
     /// Resolve effective service-statistics and repository–device eligibility,
     /// always checking personal saved `disabled` state even during CI runs.
+    /// Uses a read-only state probe so update checks and status probes never
+    /// rewrite or prune local state files.
     pub fn service_statistics_policy(&self) -> ServiceStatisticsPolicy {
         let mut policy = ServiceStatisticsPolicy::from_environment(
             self.host_telemetry_vetoed(),
@@ -374,7 +376,7 @@ impl HostedCliConfig {
         );
         match self
             .personal_status_client()
-            .and_then(|client| client.status())
+            .and_then(|client| client.status_read_only())
         {
             Ok(personal_status) => {
                 policy = policy.with_personal_status(&personal_status);
@@ -386,7 +388,7 @@ impl HostedCliConfig {
         if is_ci_environment()
             && let Ok(ci_client) = self.ci_client()
         {
-            match ci_client.status() {
+            match ci_client.status_read_only() {
                 Ok(ci_status) => {
                     policy = policy.with_status(&ci_status);
                 }
@@ -478,8 +480,16 @@ struct SnapshotView {
     profile_lock_busy: bool,
 }
 
-fn build_snapshot(config: &HostedCliConfig, client: &Client) -> Result<SnapshotView, Error> {
-    let usage = client.status()?;
+fn build_snapshot(
+    config: &HostedCliConfig,
+    client: &Client,
+    read_only: bool,
+) -> Result<SnapshotView, Error> {
+    let usage = if read_only {
+        client.status_read_only()?
+    } else {
+        client.status()?
+    };
     let history = client.history_status()?;
     let publication = client.public_usage_status()?;
     let (profile, profile_reset_pending, profile_lock_busy) = if is_ci_environment() {
@@ -593,6 +603,7 @@ pub(super) fn format_json(value: &impl Serialize) -> Result<String, TelemetryCom
 }
 
 /// JSON body printed for `--dry-run` on a mutating action.
+#[cfg(any(feature = "clap", test))]
 pub(super) fn dry_run_json(tool: &str, action: &str) -> serde_json::Value {
     serde_json::json!({
         "dry_run": true,
@@ -623,13 +634,22 @@ pub fn execute_telemetry(
     action: TelemetryAction,
     output_mode: OutputMode,
 ) -> Result<String, TelemetryCommandError> {
+    execute_telemetry_with_dry_run(config, action, output_mode, false)
+}
+
+pub(super) fn execute_telemetry_with_dry_run(
+    config: &HostedCliConfig,
+    action: TelemetryAction,
+    output_mode: OutputMode,
+    dry_run: bool,
+) -> Result<String, TelemetryCommandError> {
     if config.purpose.trim().is_empty() || config.command_name.trim().is_empty() {
         return Err(Error::Configuration.into());
     }
     match action {
         TelemetryAction::Status => {
             let client = config.reporting_client()?;
-            let view = build_snapshot(config, &client)?;
+            let view = build_snapshot(config, &client, dry_run)?;
             match output_mode {
                 OutputMode::Json => format_json(&view.snapshot),
                 OutputMode::Human => Ok(format_status_human(&view, &config.command_name)),
@@ -637,7 +657,11 @@ pub fn execute_telemetry(
         }
         TelemetryAction::Preview => {
             let client = config.reporting_client()?;
-            let raw = client.preview()?;
+            let raw = if dry_run {
+                client.preview_read_only()?
+            } else {
+                client.preview()?
+            };
             let parsed: serde_json::Value =
                 serde_json::from_str(&raw).map_err(|_| TelemetryCommandError::Serialization)?;
             match output_mode {
@@ -673,7 +697,7 @@ pub fn execute_telemetry(
                 match client.request_opt_in_in_settings(&disclosure)? {
                     PermissionOutcome::Granted => {}
                     PermissionOutcome::Declined => {
-                        let view = build_snapshot(config, &client)?;
+                        let view = build_snapshot(config, &client, false)?;
                         return match output_mode {
                             OutputMode::Json => format_json(&view.snapshot),
                             OutputMode::Human => Ok(format!(
@@ -690,7 +714,7 @@ pub fn execute_telemetry(
                     }
                 }
             }
-            let view = build_snapshot(config, &client)?;
+            let view = build_snapshot(config, &client, false)?;
             match output_mode {
                 OutputMode::Json => format_json(&view.snapshot),
                 OutputMode::Human => Ok(format!(
@@ -710,7 +734,7 @@ pub fn execute_telemetry(
                 ))
             })?;
             client.enable_ci_reporting(CiConsent::Informed)?;
-            let view = build_snapshot(config, &client)?;
+            let view = build_snapshot(config, &client, false)?;
             match output_mode {
                 OutputMode::Json => format_json(&view.snapshot),
                 OutputMode::Human => Ok(format!(
@@ -723,7 +747,7 @@ pub fn execute_telemetry(
             let client = config.withdrawal_client()?;
             client.set_disabled(true)?;
             best_effort_sync_withdrawals(config, &client);
-            let view = build_snapshot(config, &client)?;
+            let view = build_snapshot(config, &client, false)?;
             match output_mode {
                 OutputMode::Json => format_json(&view.snapshot),
                 OutputMode::Human => Ok(format!(
@@ -735,7 +759,7 @@ pub fn execute_telemetry(
         TelemetryAction::Delete => {
             let client = config.withdrawal_client()?;
             client.delete()?;
-            let view = build_snapshot(config, &client)?;
+            let view = build_snapshot(config, &client, false)?;
             let handed_off = if config.offline {
                 false
             } else {
@@ -795,7 +819,7 @@ pub fn execute_telemetry(
                 (linked, reset)
             };
             let worker_handed_off = client.flush_in_background()?;
-            let view = build_snapshot(config, &client)?;
+            let view = build_snapshot(config, &client, false)?;
             match output_mode {
                 OutputMode::Json => format_json(&serde_json::json!({
                     "history_synced": history_synced,

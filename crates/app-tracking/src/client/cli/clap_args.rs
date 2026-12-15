@@ -3,8 +3,8 @@
 
 use super::{
     HostedCliConfig, OutputMode, ProfileAction, ScopeAction, TelemetryAction,
-    TelemetryCommandError, execute_telemetry,
-    telemetry_command::{dry_run_json, format_json},
+    TelemetryCommandError,
+    telemetry_command::{dry_run_json, execute_telemetry_with_dry_run, format_json},
 };
 use clap::{Args, Subcommand};
 
@@ -194,7 +194,7 @@ fn action_label(action: TelemetryAction) -> &'static str {
     }
 }
 
-/// Execute a parsed [`TelemetryCommand`] using [`execute_telemetry`].
+/// Execute a parsed [`TelemetryCommand`] using [`super::execute_telemetry`].
 /// When `dry_run` is true, mutating actions describe their planned effect
 /// without writing local state or performing network I/O.
 pub fn run_telemetry(
@@ -219,5 +219,5 @@ pub fn run_telemetry(
             config.command_name, config.tool
         ));
     }
-    execute_telemetry(config, action, mode)
+    execute_telemetry_with_dry_run(config, action, mode, dry_run)
 }

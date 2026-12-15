@@ -713,6 +713,14 @@ async function writePrivateText(path: string, body: string, sync: boolean): Prom
     await file.close();
     file = undefined;
     await renameWithRetry(temporary, path);
+    if (sync && process.platform !== "win32") {
+      const dir = await open(dirname(path), constants.O_RDONLY);
+      try {
+        await dir.sync();
+      } finally {
+        await dir.close();
+      }
+    }
   } catch {
     fail("State");
   } finally {

@@ -82,7 +82,7 @@ const installedFixture = (async () => {
   const typeConsumer = join(fixture, "consumer.mts");
   await fs.writeFile(
     typeConsumer,
-    `import { Client, TrackingError, UpdateClient, CliClient, gitOrigin, discoverGitOrigin, discoverRepositoryContext, policyFromEnvironment, isCiEnvironment, defaultReportingStateRoot, defaultSharedProfileRoot, defaultCacheRoot, serviceStatisticsPolicy, runTelemetryCommand, offerHostedOptInReminder, HOSTED_REPORTING_NOTICE, HOSTED_REPORTING_REMINDER_TEMPLATE, hostedReportingReminderMessage, downloadSigned, type SignedResource, type Update, type CliStatus, type Status, type VerifiedDownload, hostedReportingClient, hostedCiReportingClient, type OnceRecorded, type HostedCliConfig, type TelemetryCommandResult, type ServiceStatisticsEvaluation } from '@sebastian-software/app-tracking';\nconst c = new Client({origin:'https://example.com',stateRoot:'/synthetic/private',tool:'ferriki',version:'1.2.3'});\nconst hosted = hostedReportingClient({tool:'ferriki',version:'1.2.3',offline:true});\nconst ci: Promise<Client> = hostedCiReportingClient({tool:'ferriki',version:'1.2.3',stateRoot:'/synthetic/job'});\nconst record: Promise<OnceRecorded> = hosted.recordOnce('resource.download', {kind:'grammar'});\nconst s: Promise<Status> = c.status();\nconst d: Promise<VerifiedDownload> = c.download({id:'grammar',url:'https://example.com/grammar',bytes:0,sha256:'0'.repeat(64)});\nconst signed: SignedResource = {id:'theme',issuerUrl:'https://example.com/v1/downloads',cdnOrigin:'https://cdn.example.com',path:'/asset',sha256:'0'.repeat(64)};\nconst signedArtifact: Promise<VerifiedDownload> = downloadSigned(signed, '7'.repeat(64));\nconst code: string = new TrackingError('Busy').code;\nconst updates = new UpdateClient({origin:'https://example.com',cacheRoot:'/synthetic/cache',tool:'ardo',version:'1.0.0',distribution:'github'});\nconst update: Promise<Update | undefined> = updates.check('enabled');\nconst cli = new CliClient({origin:'https://example.com',stateRoot:'/synthetic/private',tool:'ardo',version:'1.0.0',invocation:{metric:'cli.invocation',categories:{build:{command:'build'}}}});\nconst status: Promise<CliStatus> = cli.status();\nconst raw: Promise<string | null | undefined> = gitOrigin('.');\nconst discovered: Promise<string | null | undefined> = discoverGitOrigin('.');\nconst ctx = discoverRepositoryContext('.');\nconst isCi: boolean = isCiEnvironment();\nconst stateRoot: string | undefined = defaultReportingStateRoot('dalo');\nconst profileRoot: string | undefined = defaultSharedProfileRoot();\nconst cacheRoot: string | undefined = defaultCacheRoot('dalo');\nconst statsPolicy: ServiceStatisticsEvaluation = serviceStatisticsPolicy();\nconst policy = policyFromEnvironment({offline: true});\nconst notice: string = HOSTED_REPORTING_NOTICE;\nconst tpl: string = HOSTED_REPORTING_REMINDER_TEMPLATE;\nconst msg: string = hostedReportingReminderMessage('Help', 'dalo telemetry');\nconst cfg: HostedCliConfig = {tool:'dalo',version:'1.4.2',commandName:'dalo telemetry',purpose:'Help',offline:true,interactive:false};\nconst cmdRes: Promise<TelemetryCommandResult> = runTelemetryCommand(cfg, ['status', '--json']);\nconst remRes: Promise<'granted' | 'declined' | 'unavailable'> = offerHostedOptInReminder(cfg);\nconst choice: Promise<'granted' | 'declined' | 'unavailable'> = cli.requestReportingOptInInSettings(notice);\nvoid [ctx, discovered, isCi, stateRoot, profileRoot, cacheRoot, statsPolicy, policy, tpl, msg, cmdRes, remRes, choice, record, s, d, signedArtifact, code, update, status, raw, ci];\n`,
+    `import { Client, TrackingError, UpdateClient, CliClient, gitOrigin, discoverGitOrigin, discoverRepositoryContext, policyFromEnvironment, isCiEnvironment, defaultReportingStateRoot, defaultSharedProfileRoot, defaultCacheRoot, serviceStatisticsPolicy, runTelemetryCommand, offerHostedOptInReminder, HOSTED_REPORTING_NOTICE, HOSTED_REPORTING_REMINDER_TEMPLATE, hostedReportingReminderMessage, downloadSigned, type SignedResource, type Update, type CliStatus, type Status, type VerifiedDownload, hostedReportingClient, hostedCiReportingClient, type OnceRecorded, type HostedCliConfig, type TelemetryCommandResult, type ServiceStatisticsEvaluation } from '@sebastian-software/app-tracking';\nconst c = new Client({origin:'https://example.com',stateRoot:'/synthetic/private',tool:'ferriki',version:'1.2.3'});\nconst hosted = hostedReportingClient({tool:'ferriki',version:'1.2.3',offline:true});\nconst ci: Promise<Client> = hostedCiReportingClient({tool:'ferriki',version:'1.2.3',stateRoot:'/synthetic/job'});\nconst record: Promise<OnceRecorded> = hosted.recordOnce('resource.download', {kind:'grammar'});\nconst s: Promise<Status> = c.status();\nconst d: Promise<VerifiedDownload> = c.download({id:'grammar',url:'https://example.com/grammar',bytes:0,sha256:'0'.repeat(64)});\nconst signed: SignedResource = {id:'theme',issuerUrl:'https://example.com/v1/downloads',cdnOrigin:'https://cdn.example.com',path:'/asset',sha256:'0'.repeat(64)};\nconst signedArtifact: Promise<VerifiedDownload> = downloadSigned(signed, '7'.repeat(64));\nconst httpErr = new TrackingError('HttpStatus', 404);\nconst code: string = httpErr.code;\nconst httpStatus: number | undefined = httpErr.status;\nconst updates = new UpdateClient({origin:'https://example.com',cacheRoot:'/synthetic/cache',tool:'ardo',version:'1.0.0',distribution:'github'});\nconst update: Promise<Update | undefined> = updates.check('enabled');\nconst cli = new CliClient({origin:'https://example.com',stateRoot:'/synthetic/private',tool:'ardo',version:'1.0.0',invocation:{metric:'cli.invocation',categories:{build:{command:'build'}}}});\nconst status: Promise<CliStatus> = cli.status();\nconst raw: Promise<string | null | undefined> = gitOrigin('.');\nconst discovered: Promise<string | null | undefined> = discoverGitOrigin('.');\nconst ctx = discoverRepositoryContext('.');\nconst isCi: boolean = isCiEnvironment();\nconst stateRoot: string | undefined = defaultReportingStateRoot('dalo');\nconst profileRoot: string | undefined = defaultSharedProfileRoot();\nconst cacheRoot: string | undefined = defaultCacheRoot('dalo');\nconst statsPolicy: ServiceStatisticsEvaluation = serviceStatisticsPolicy();\nconst policy = policyFromEnvironment({offline: true});\nconst notice: string = HOSTED_REPORTING_NOTICE;\nconst tpl: string = HOSTED_REPORTING_REMINDER_TEMPLATE;\nconst msg: string = hostedReportingReminderMessage('Help', 'dalo telemetry');\nconst cfg: HostedCliConfig = {tool:'dalo',version:'1.4.2',commandName:'dalo telemetry',purpose:'Help',offline:true,interactive:false};\nconst cmdRes: Promise<TelemetryCommandResult> = runTelemetryCommand(cfg, ['status', '--json']);\nconst remRes: Promise<'granted' | 'declined' | 'unavailable'> = offerHostedOptInReminder(cfg);\nconst hostedRem: Promise<'granted' | 'declined' | 'unavailable'> = hosted.requestHostedOptInReminder('Help', 'dalo telemetry');\nconst choice: Promise<'granted' | 'declined' | 'unavailable'> = cli.requestReportingOptInInSettings(notice);\nvoid [ctx, discovered, isCi, stateRoot, profileRoot, cacheRoot, statsPolicy, policy, tpl, msg, cmdRes, remRes, hostedRem, choice, record, s, d, signedArtifact, code, httpStatus, update, status, raw, ci];\n`,
   );
   const root = resolve(__dirname, "../../..");
   execFileSync(
@@ -3967,4 +3967,302 @@ test("split queue voids stale counts on withdrawal, heals truncation, and caches
   const afterCorruption = await c2.status();
   assert.equal(afterCorruption.optIn, true);
   assert.equal(afterCorruption.openDimensions, 0);
+});
+
+test("CJS and ESM share error classes (no dual-package hazard) and strip @internal declarations", async () => {
+  const imported = await import(pathToFileURL(join(installed, "dist/index.mjs")).href);
+  assert.equal(imported.Client, Client);
+  assert.equal(imported.TrackingError, TrackingError);
+  assert.equal(imported.UpdateError, UpdateError);
+
+  assert.throws(
+    () =>
+      new Client({
+        origin: "http://127.1:8787",
+        stateRoot: "/synthetic/private",
+        tool: "ferriki",
+        version: "1.2.3",
+      }),
+    (err) => err instanceof TrackingError && err instanceof imported.TrackingError,
+  );
+  assert.throws(
+    () =>
+      new imported.Client({
+        origin: "http://127.1:8787",
+        stateRoot: "/synthetic/private",
+        tool: "ferriki",
+        version: "1.2.3",
+      }),
+    (err) => err instanceof TrackingError && err instanceof imported.TrackingError,
+  );
+  assert.throws(
+    () =>
+      new UpdateClient({
+        origin: "http://127.1:8787",
+        cacheRoot: "/synthetic/cache",
+        tool: "dalo",
+        version: "1.0.0",
+        distribution: "npm",
+      }),
+    (err) => err instanceof UpdateError && err instanceof imported.UpdateError,
+  );
+  assert.throws(
+    () =>
+      new imported.UpdateClient({
+        origin: "http://127.1:8787",
+        cacheRoot: "/synthetic/cache",
+        tool: "dalo",
+        version: "1.0.0",
+        distribution: "npm",
+      }),
+    (err) => err instanceof UpdateError && err instanceof imported.UpdateError,
+  );
+
+  const clientDts = await fs.readFile(join(installed, "dist/types/client.d.ts"), "utf8");
+  for (const internalName of [
+    "runBackgroundWorker",
+    "buildWorkerEnvironment",
+    "observedFlushDue",
+    "personalStateClient",
+    "inspectPersonalStatus",
+    "inspectClientStatusReadOnly",
+    "inspectClientPreviewReadOnly",
+  ]) {
+    assert.ok(!clientDts.includes(internalName), `public client.d.ts leaked ${internalName}`);
+  }
+  assert.ok(clientDts.includes("requestHostedOptInReminder"));
+});
+
+test("dry-run status and preview never mutate, prune, or discard local state under veto or expiry", async () => {
+  const { runTelemetryCommand } = require(installed);
+  const root = await fs.mkdtemp(join(fixture, "dry-run-ro-"));
+  const stateRoot = join(root, "state");
+  const c = new Client({
+    origin: "http://127.0.0.1:1",
+    stateRoot,
+    tool: "dalo",
+    version: "1.4.2",
+    interaction: "never",
+    policy: { offline: true },
+  });
+  await c.setOptIn(true);
+  assert.equal(await c.record("cli.invocation", { command: "status" }), "counted");
+
+  const sFile = (await fs.readdir(stateRoot, { recursive: true }))
+    .map((name) => join(stateRoot, name))
+    .find((name) => name.endsWith("state.json"));
+  const dir = resolve(sFile, "..");
+  const qFile = join(dir, "queue.json");
+  const pFile = join(dir, "project-cache.json");
+
+  // Inject an expired row into queue.json and a private project-cache.json file.
+  const queueJson = JSON.parse(await fs.readFile(qFile, "utf8"));
+  const existingRow = Object.values(queueJson.open)[0];
+  const expiredRow = { ...existingRow, day: 1 };
+  queueJson.open["expired-key"] = expiredRow;
+  await fs.writeFile(qFile, JSON.stringify(queueJson), { mode: 0o600 });
+  await fs.writeFile(
+    pFile,
+    JSON.stringify({ schema_version: 1, salt: "0".repeat(64), entries: {} }),
+    { mode: 0o600 },
+  );
+
+  const stateBefore = await fs.readFile(sFile, "utf8");
+  const queueBefore = await fs.readFile(qFile, "utf8");
+  const cacheBefore = await fs.readFile(pFile, "utf8");
+
+  const cfg = {
+    tool: "dalo",
+    version: "1.4.2",
+    commandName: "dalo telemetry",
+    purpose: "Help prioritize Dalo commands.",
+    origin: "http://127.0.0.1:1",
+    stateRoot,
+    sharedProfileRoot: join(root, "profile"),
+    offline: true,
+    hostTelemetryDisabled: true,
+    interactive: false,
+  };
+
+  process.env.DO_NOT_TRACK = "1";
+  try {
+    const statusRes = await runTelemetryCommand(cfg, ["--dry-run", "status", "--json"]);
+    assert.equal(JSON.parse(statusRes.output).usage.open_dimensions, 0);
+    assert.equal(await fs.readFile(sFile, "utf8"), stateBefore);
+    assert.equal(await fs.readFile(qFile, "utf8"), queueBefore);
+    assert.equal(await fs.readFile(pFile, "utf8"), cacheBefore);
+
+    const previewRes = await runTelemetryCommand(cfg, ["--dry-run", "preview", "--json"]);
+    assert.deepEqual(JSON.parse(previewRes.output).open, []);
+    assert.equal(await fs.readFile(sFile, "utf8"), stateBefore);
+    assert.equal(await fs.readFile(qFile, "utf8"), queueBefore);
+    assert.equal(await fs.readFile(pFile, "utf8"), cacheBefore);
+
+    const optDryRun = await runTelemetryCommand(cfg, ["status", "--json"], { dryRun: true });
+    assert.equal(JSON.parse(optDryRun.output).usage.open_dimensions, 0);
+    assert.equal(await fs.readFile(sFile, "utf8"), stateBefore);
+    assert.equal(await fs.readFile(qFile, "utf8"), queueBefore);
+    assert.equal(await fs.readFile(pFile, "utf8"), cacheBefore);
+  } finally {
+    delete process.env.DO_NOT_TRACK;
+  }
+});
+
+test("parity hardening: endpoints, C1 controls, telemetry CLI parsing, download errors, hosted reminder, and case-insensitive DNT", async () => {
+  const { runTelemetryCommand } = require(installed);
+
+  // 1. Shortened/encoded IPv4 loopback forms are rejected everywhere.
+  for (const badOrigin of [
+    "http://127.1:8787",
+    "http://0177.0.0.1:8787",
+    "http://2130706433:8787",
+    "http://localhost:8787",
+  ]) {
+    assert.throws(
+      () =>
+        new Client({
+          origin: badOrigin,
+          stateRoot: "/synthetic/private",
+          tool: "ferriki",
+          version: "1.2.3",
+        }),
+      { code: "Configuration" },
+    );
+  }
+
+  // 2. C1 control characters (U+0080-U+009F) are rejected in permission reasons.
+  const c = await client({ policy: { offline: true } });
+  for (const bad of ["Help\u0080improve", "Help\u0085improve", "Help\u009fimprove"]) {
+    await assert.rejects(c.requestOptIn(bad), { code: "Configuration" });
+    await assert.rejects(c.requestOptInReminder(bad), { code: "Configuration" });
+    await assert.rejects(c.requestHistoryOptIn(bad), { code: "Configuration" });
+    await assert.rejects(c.requestPublicUsageOptIn(bad), { code: "Configuration" });
+    await assert.rejects(c.requestProfileLinking(bad), { code: "Configuration" });
+  }
+
+  // 3. Client.requestHostedOptInReminder validates origin and non-empty inputs.
+  await assert.rejects(c.requestHostedOptInReminder("Help improve.", "dalo telemetry"), {
+    code: "Configuration",
+  });
+  const hosted = hostedReportingClient({
+    tool: "dalo",
+    version: "1.4.2",
+    stateRoot: join(await fs.mkdtemp(join(fixture, "hosted-rem-")), "private"),
+    offline: true,
+    interaction: "never",
+  });
+  await assert.rejects(hosted.requestHostedOptInReminder("   ", "dalo telemetry"), {
+    code: "Configuration",
+  });
+  await assert.rejects(hosted.requestHostedOptInReminder("Help improve.", "   "), {
+    code: "Configuration",
+  });
+  assert.equal(
+    await hosted.requestHostedOptInReminder("Help improve.", "dalo telemetry"),
+    "unavailable",
+  );
+
+  // 4. runTelemetryCommand rejects unknown flags, misplaced flags, extra positionals, and invalid commands with --dry-run.
+  const cfg = {
+    tool: "dalo",
+    version: "1.4.2",
+    commandName: "dalo telemetry",
+    purpose: "Help prioritize Dalo commands.",
+    origin: "http://127.0.0.1:1",
+    stateRoot: join(await fs.mkdtemp(join(fixture, "cmd-parse-")), "private"),
+    offline: true,
+    interactive: false,
+  };
+  for (const badArgs of [
+    ["status", "--unknown"],
+    ["status", "--accept"],
+    ["status", "--all-tools"],
+    ["disable", "--accept"],
+    ["profile", "disable", "--all-tools"],
+    ["status", "extra"],
+    ["preview", "extra"],
+    ["history", "status", "extra"],
+    ["profile", "reset", "--all-tools", "extra"],
+    ["bogus", "--dry-run"],
+    ["history", "bogus", "--dry-run"],
+  ]) {
+    await assert.rejects(runTelemetryCommand(cfg, badArgs), Error, JSON.stringify(badArgs));
+  }
+
+  // 5. Download HttpStatus carries numeric status and aligns resource-vs-offline-vs-options order.
+  const s = await server((_req, res) => {
+    res.writeHead(404);
+    res.end("missing");
+  });
+  try {
+    const online = await client();
+    const offline = await client({ policy: { offline: true } });
+    await assert.rejects(online.download(resource(s.origin)), (err) => {
+      assert.ok(err instanceof TrackingError);
+      assert.equal(err.code, "HttpStatus");
+      assert.equal(err.status, 404);
+      return true;
+    });
+    // Invalid resource fails with Configuration even when offline.
+    await assert.rejects(offline.download({ ...resource(s.origin), id: "../bad" }), {
+      code: "Configuration",
+    });
+    // Valid resource with invalid options fails with Offline when offline (matching Rust).
+    await assert.rejects(offline.download(resource(s.origin), { timeoutMs: 0 }), {
+      code: "Offline",
+    });
+    // Shortened IPv4 download URL is rejected.
+    await assert.rejects(online.download({ ...resource(s.origin), url: "http://127.1:8787/res" }), {
+      code: "Configuration",
+    });
+  } finally {
+    await s.close();
+  }
+
+  // 6. UpdateClient parses DO_NOT_TRACK case-insensitively.
+  const versionBody = JSON.stringify({
+    schema_version: 1,
+    tool_id: "dalo",
+    distribution: "npm",
+    channel: "stable",
+    latest_version: "2.0.0",
+    published_at: new Date().toISOString(),
+    release_url: "https://example.com/releases/v2.0.0",
+    checked_at: new Date().toISOString(),
+    stale: false,
+  });
+  let seenHeaders;
+  const updateServer = await server((req, res) => {
+    seenHeaders = req.headers;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(versionBody);
+  });
+  try {
+    process.env.DO_NOT_TRACK = "FALSE";
+    const allowUpdates = new UpdateClient({
+      origin: updateServer.origin,
+      cacheRoot: await fs.mkdtemp(join(fixture, "dnt-false-")),
+      tool: "dalo",
+      version: "1.0.0",
+      distribution: "npm",
+    });
+    await allowUpdates.check("enabled");
+    assert.equal(seenHeaders.dnt, undefined);
+    assert.match(seenHeaders["user-agent"], /^Dalo\/1\.0\.0 /);
+
+    process.env.DO_NOT_TRACK = "TRUE";
+    const blockUpdates = new UpdateClient({
+      origin: updateServer.origin,
+      cacheRoot: await fs.mkdtemp(join(fixture, "dnt-true-")),
+      tool: "dalo",
+      version: "1.0.0",
+      distribution: "npm",
+    });
+    await blockUpdates.check("enabled");
+    assert.equal(seenHeaders.dnt, "1");
+    assert.equal(seenHeaders["user-agent"], "app-tracking-update-client");
+  } finally {
+    delete process.env.DO_NOT_TRACK;
+    await updateServer.close();
+  }
 });

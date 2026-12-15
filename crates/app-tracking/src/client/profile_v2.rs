@@ -64,6 +64,8 @@ impl ProfileFile {
         let directory = root
             .join("profiles-v2")
             .join(hash(client.origin.as_bytes()));
+        #[cfg(unix)]
+        super::state::check_parent_safety(&directory)?;
         match fs::symlink_metadata(&directory) {
             Ok(meta) => {
                 if !meta.is_dir() || meta.file_type().is_symlink() {
@@ -71,8 +73,10 @@ impl ProfileFile {
                 }
                 #[cfg(unix)]
                 {
-                    use std::os::unix::fs::PermissionsExt;
-                    if meta.permissions().mode() & 0o077 != 0 {
+                    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                    if meta.permissions().mode() & 0o077 != 0
+                        || meta.uid() != rustix::process::geteuid().as_raw()
+                    {
                         return Err(Error::State);
                     }
                 }
@@ -201,6 +205,13 @@ fn settings_request(
         .ok()?;
     Some((status, body))
 }
+fn deserialize_present_option<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)
+}
+
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct LinkReceipt {
@@ -208,6 +219,7 @@ struct LinkReceipt {
     revision: String,
     enabled: bool,
     changed_at: u64,
+    #[serde(deserialize_with = "deserialize_present_option")]
     profile_id: Option<String>,
 }
 #[derive(Deserialize, PartialEq, Eq)]
@@ -947,5 +959,28 @@ mod tests {
             })
             .unwrap()
         );
+    }
+    #[test]
+    fn unlink_receipt_must_include_explicit_null_profile_id() {
+        let root = tempfile::tempdir().unwrap();
+        let shared = root.path().join("shared");
+        let c = client(&root.path().join("tool"), &shared, "dalo");
+        c.set_opt_in(true).unwrap();
+        c.set_profile_linking_v2(true).unwrap();
+        c.set_profile_linking_v2(false).unwrap();
+        // Omitting profile_id entirely must be rejected.
+        assert!(
+            !c.sync_profile_with_v2(|_, _, body| {
+                let mut value: serde_json::Value = serde_json::from_str(body).unwrap();
+                value.as_object_mut().unwrap().remove("profile_token");
+                value.as_object_mut().unwrap().remove("profile_id");
+                Some((200, value.to_string()))
+            })
+            .unwrap()
+        );
+        assert!(c.profile_status_v2().unwrap().pending);
+        // Explicit "profile_id": null is accepted.
+        assert!(c.sync_profile_with_v2(acknowledge).unwrap());
+        assert!(!c.profile_status_v2().unwrap().pending);
     }
 }

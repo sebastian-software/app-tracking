@@ -556,7 +556,10 @@ export function projectIdentity(context: ProjectContext): string | undefined {
   if (input === null) {
     if (!context.packageJson || Buffer.byteLength(context.packageJson) > 1_048_576) return;
     try {
-      const repository = JSON.parse(context.packageJson).repository;
+      const rawPackage = context.packageJson.startsWith("\uFEFF")
+        ? context.packageJson.slice(1)
+        : context.packageJson;
+      const repository = JSON.parse(rawPackage).repository;
       if (typeof repository === "string") input = repository;
       else if (
         repository &&
@@ -707,6 +710,17 @@ export async function updatePlatform(signal?: AbortSignal): Promise<string> {
   return label + "/" + numericVersion(version).split(".").slice(0, 3).join(".");
 }
 
+/** @internal */
+export function cpuFamily(raw: string): string {
+  const model = raw.trim();
+  const apple = /^Apple M([1-9])(?: (?:Pro|Max|Ultra))?$/.exec(model);
+  if (apple) return `apple_m${apple[1]}`;
+  if (model.includes("Intel") || model === "GenuineIntel") return "intel";
+  if (model.includes("AMD") || model === "AuthenticAMD") return "amd";
+  if (!model || model.toLowerCase() === "unknown") return "unknown";
+  return "other";
+}
+
 export async function systemContext(profile: string): Promise<Record<string, unknown> | undefined> {
   if (profile === "none") return;
   const platform = os.platform();
@@ -723,17 +737,7 @@ export async function systemContext(profile: string): Promise<Record<string, unk
     cpu_family: "unknown",
   };
   if (profile !== "full") return result;
-  const model = os.cpus()[0]?.model.trim() ?? "";
-  const apple = /^Apple M([1-9])(?: (?:Pro|Max|Ultra))?$/.exec(model);
-  result.cpu_family = apple
-    ? `apple_m${apple[1]}`
-    : model.includes("Intel") || model === "GenuineIntel"
-      ? "intel"
-      : model.includes("AMD") || model === "AuthenticAMD"
-        ? "amd"
-        : model
-          ? "other"
-          : "unknown";
+  result.cpu_family = cpuFamily(os.cpus()[0]?.model ?? "");
   // Node exposes the macOS kernel release, not the product version; keep that
   // product value unknown rather than labeling Darwin as a macOS version.
   if (platform === "win32") result.os_version = numericVersion(os.release());

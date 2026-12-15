@@ -418,3 +418,25 @@ fn project_cache_reuses_hashed_identity_invalidates_on_change_and_redacts_paths(
     cache::remove_cache(&cache_dir);
     assert!(!cache_file.exists());
 }
+
+#[test]
+fn package_json_with_utf8_bom_yields_the_same_project_identity() {
+    let plain_json = r#"{"name":"example","repository":"github:example-org/bom-repo"}"#;
+    let bom_json = format!("\u{feff}{plain_json}");
+    let plain = identify(true, || RepositoryContext {
+        origin: Origin::Absent,
+        package_json: Some(plain_json.into()),
+    })
+    .unwrap();
+    let from_bom = identify(true, || RepositoryContext {
+        origin: Origin::Absent,
+        package_json: Some(bom_json.clone()),
+    })
+    .unwrap();
+    assert_eq!(plain, from_bom);
+
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("package.json"), bom_json.as_bytes()).unwrap();
+    let ctx = discover_repository_context(temp.path());
+    assert_eq!(identify(true, || ctx).unwrap(), plain);
+}

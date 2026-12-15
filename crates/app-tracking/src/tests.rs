@@ -726,3 +726,25 @@ fn slow_repository_origin_callback_counts_toward_the_200ms_update_budget() {
     assert!(matches!(result, Err(Error::Network)));
     assert!(start.elapsed() < Duration::from_secs(1));
 }
+
+#[test]
+fn release_url_rejects_backslashes_bidi_controls_and_non_ascii() {
+    let at = now();
+    let t = tool("1.0.0");
+    for bad_url in [
+        "https://example.com/releases\\v2",
+        "https://example.com/releases/\u{202E}v2",
+        "https://example.com/releases/v2\u{0085}",
+        "https://example.com/releases/caf\u{00E9}",
+        "https://example.com/releases/with space",
+        "https:///missing-host",
+    ] {
+        let mut value = fixture();
+        value["release_url"] = json!(bad_url);
+        let release: wire::Release = serde_json::from_value(value).unwrap();
+        assert!(
+            matches!(release.validate(&t, at), Err(Error::InvalidResponse)),
+            "expected InvalidResponse for {bad_url:?}"
+        );
+    }
+}

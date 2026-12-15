@@ -105,7 +105,12 @@ impl Store {
         let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|_| Error::Cache)?;
         serde_json::to_writer(&mut temp, state).map_err(|_| Error::Cache)?;
         temp.flush().map_err(|_| Error::Cache)?;
+        temp.as_file().sync_all().map_err(|_| Error::Cache)?;
         temp.persist(&self.path).map_err(|_| Error::Cache)?;
+        #[cfg(unix)]
+        File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|_| Error::Cache)?;
         Ok(())
     }
 }

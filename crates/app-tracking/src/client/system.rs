@@ -57,7 +57,7 @@ pub(super) fn cpu_family(raw: &str) -> String {
         "intel".into()
     } else if raw.contains("AMD") || raw == "AuthenticAMD" {
         "amd".into()
-    } else if raw.is_empty() {
+    } else if raw.is_empty() || raw.eq_ignore_ascii_case("unknown") {
         "unknown".into()
     } else {
         "other".into()
@@ -333,5 +333,8 @@ mod tests {
         assert_eq!(cpu_family("Intel(R) Core(TM) i7"), "intel");
         assert_eq!(cpu_family("AMD Ryzen 9"), "amd");
         assert_eq!(cpu_family(""), "unknown");
+        assert_eq!(cpu_family("unknown"), "unknown");
+        assert_eq!(cpu_family("Unknown"), "unknown");
+        assert_eq!(cpu_family("ARM Neoverse N1"), "other");
     }
 }

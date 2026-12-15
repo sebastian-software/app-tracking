@@ -70,8 +70,10 @@ fn regular_private(path: &Path) -> Result<(), Error> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o077 != 0 {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.permissions().mode() & 0o077 != 0
+            || meta.uid() != rustix::process::geteuid().as_raw()
+        {
             return Err(Error::State);
         }
     }
@@ -171,6 +173,8 @@ impl Store {
         }
     }
     pub fn claim(dir: &Path, create: bool) -> Result<Option<Self>, Error> {
+        #[cfg(unix)]
+        crate::client::check_parent_safety(dir).map_err(|_| Error::State)?;
         if !create
             && !dir
                 .join("state.json")
@@ -198,8 +202,10 @@ impl Store {
         }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            if meta.permissions().mode() & 0o077 != 0 {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            if meta.permissions().mode() & 0o077 != 0
+                || meta.uid() != rustix::process::geteuid().as_raw()
+            {
                 return Err(Error::State);
             }
         }

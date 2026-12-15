@@ -71,7 +71,7 @@ export class UpdateClient {
         // Check the original host too: WHATWG URL normalizes shortened/encoded IPv4.
         if (!isIP(host)) throw new UpdateError("Configuration");
       }
-      const dnt = process.env.DO_NOT_TRACK;
+      const dnt = process.env.DO_NOT_TRACK?.toLowerCase();
       this.#options = {
         ...options,
         origin,
@@ -232,6 +232,14 @@ export class UpdateClient {
       cancelled(signal);
       lease.check();
       await renameWithRetry(temporary, this.#path);
+      if (process.platform !== "win32") {
+        const dir = await open(this.#directory, constants.O_RDONLY);
+        try {
+          await dir.sync();
+        } finally {
+          await dir.close();
+        }
+      }
     } finally {
       await file?.close();
       await rm(temporary, { force: true });
