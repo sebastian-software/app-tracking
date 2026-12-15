@@ -652,8 +652,8 @@ async function boundedFile(path: string): Promise<string> {
     return "";
   }
 }
-async function linuxRelease() {
-  const release = await boundedFile("/etc/os-release");
+/** @internal */
+export function parseLinuxRelease(release: string): { distribution: string; version: string } {
   const field = (name: string) =>
     new RegExp("^" + name + "=(.*)$", "m")
       .exec(release)?.[1]
@@ -681,14 +681,39 @@ async function linuxRelease() {
   return { distribution, version: numericVersion(field("VERSION_ID")) };
 }
 
+async function linuxRelease() {
+  return parseLinuxRelease(await boundedFile("/etc/os-release"));
+}
+
+/** @internal */
+export function formatUpdatePlatform(
+  osName: string,
+  version: string,
+  linuxDistribution?: string,
+): string {
+  let label = "other",
+    rawVersion = "";
+  if (osName === "macos") {
+    label = "macos";
+    rawVersion = version;
+  } else if (osName === "windows") {
+    label = "windows";
+    rawVersion = version;
+  } else if (osName === "linux") {
+    label = "linux";
+    if (linuxDistribution && linuxDistribution !== "other" && linuxDistribution !== "unknown") {
+      label += "-" + linuxDistribution;
+      rawVersion = version;
+    }
+  }
+  return label + "/" + numericVersion(rawVersion).split(".").slice(0, 3).join(".");
+}
+
 /** Read the product release only when an eligible update request is due. */
 export async function updatePlatform(signal?: AbortSignal): Promise<string> {
   const platform = os.platform();
-  let label = "other",
-    version = "";
   if (platform === "darwin") {
-    label = "macos";
-    version = await new Promise<string>((resolve) => {
+    const version = await new Promise<string>((resolve) => {
       execFile(
         "/usr/bin/sw_vers",
         ["-productVersion"],
@@ -696,18 +721,16 @@ export async function updatePlatform(signal?: AbortSignal): Promise<string> {
         (error, stdout) => resolve(error ? "" : stdout),
       );
     });
-  } else if (platform === "win32") {
-    label = "windows";
-    version = os.release();
-  } else if (platform === "linux") {
-    label = "linux";
-    const release = await linuxRelease();
-    if (release.distribution !== "other" && release.distribution !== "unknown") {
-      label += "-" + release.distribution;
-      version = release.version;
-    }
+    return formatUpdatePlatform("macos", version);
   }
-  return label + "/" + numericVersion(version).split(".").slice(0, 3).join(".");
+  if (platform === "win32") {
+    return formatUpdatePlatform("windows", os.release());
+  }
+  if (platform === "linux") {
+    const release = await linuxRelease();
+    return formatUpdatePlatform("linux", release.version, release.distribution);
+  }
+  return formatUpdatePlatform("other", "");
 }
 
 /** @internal */

@@ -870,4 +870,74 @@ mod tests {
             id
         );
     }
+
+    #[test]
+    fn profile_policy_contract_matches_client_constants_and_defaults() {
+        let policy: serde_json::Value =
+            serde_json::from_str(include_str!("../../fixtures/profile-policy.json")).unwrap();
+        assert_eq!(
+            PROFILE_CONSENT_REVISION,
+            policy["revision"].as_str().unwrap()
+        );
+        assert_eq!(policy["default_enabled"], false);
+        assert_eq!(policy["contexts"], serde_json::json!(["local"]));
+        assert_eq!(policy["ordinary_report_ids_unchanged"], true);
+        assert_eq!(policy["public_profile_export"], false);
+
+        let root = tempfile::tempdir().unwrap();
+        let shared = root.path().join("shared");
+        let local = client(&root.path().join("local"), &shared, "dalo");
+        assert_eq!(
+            local.profile_status().unwrap().decision,
+            OptInDecision::Undecided
+        );
+        local.set_opt_in(true).unwrap();
+        local.set_profile_linking(true).unwrap();
+        local
+            .record("cli.invocation", || {
+                [("command".into(), "status".into())].into()
+            })
+            .unwrap();
+        let preview = local.preview().unwrap();
+        assert!(!preview.contains("profile_id"));
+        assert!(!preview.contains("profile_token"));
+
+        let mut saw_payload = false;
+        assert!(
+            local
+                .sync_profile_with(|url, token, body| {
+                    assert!(url.contains("/v1/profile-links/events/"));
+                    assert!(!body.contains(token));
+                    let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+                    assert_eq!(payload["schema_version"], policy["schema_version"]);
+                    assert_eq!(payload["revision"], policy["revision"]);
+                    assert_eq!(payload["enabled"], true);
+                    saw_payload = true;
+                    acknowledge(url, token, body)
+                })
+                .unwrap()
+        );
+        assert!(saw_payload);
+
+        let ci = Client::registered(
+            "https://example.test",
+            root.path().join("ci"),
+            "dalo",
+            "1.0.0",
+        )
+        .unwrap()
+        .with_shared_profile(&shared)
+        .with_interaction(Interaction::Never)
+        .with_policy(crate::telemetry::Policy {
+            ci: true,
+            ci_revision: Some("telemetry-v1".into()),
+            isolated_ci_state: true,
+            ..Default::default()
+        });
+        ci.set_opt_in(true).unwrap();
+        assert!(matches!(
+            ci.set_profile_linking(true),
+            Err(Error::AdditionalPermission)
+        ));
+    }
 }

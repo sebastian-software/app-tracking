@@ -447,3 +447,172 @@ fn transfer(
         sha256: actual,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::telemetry::Policy;
+
+    fn error_name(error: &Error) -> &'static str {
+        match error {
+            Error::Configuration => "Configuration",
+            Error::Offline => "Offline",
+            Error::Cancelled => "Cancelled",
+            Error::Integrity => "Integrity",
+            Error::Network => "Network",
+            Error::HttpStatus(_) => "HttpStatus",
+            Error::DownloadStorage => "DownloadStorage",
+            Error::State => "State",
+            Error::Busy => "Busy",
+            Error::Clock => "Clock",
+            Error::Randomness => "Randomness",
+            Error::Interaction => "Interaction",
+            Error::Background => "Background",
+            Error::PreviousIdentity => "PreviousIdentity",
+            Error::AdditionalPermission => "AdditionalPermission",
+        }
+    }
+
+    #[test]
+    fn shared_endpoints_contract_fixtures() {
+        let contract: serde_json::Value =
+            serde_json::from_str(include_str!("../../fixtures/endpoints.json")).unwrap();
+        let valid_digest = "a".repeat(64);
+        let valid_token = "7".repeat(64);
+        let valid_signature = "A".repeat(43);
+        let root = tempfile::tempdir().unwrap();
+
+        for case in contract["endpoints"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let url = case["url"].as_str().unwrap();
+            let origin_only = case["origin_only"].as_bool().unwrap();
+            let valid = case["valid"].as_bool().unwrap();
+            assert_eq!(endpoint(url, origin_only), valid, "endpoint: {name}");
+            if origin_only {
+                let result = Client::registered(url, root.path(), "ardo", "1.0.0");
+                assert_eq!(result.is_ok(), valid, "Client::registered: {name}");
+                if !valid {
+                    assert!(matches!(result, Err(Error::Configuration)));
+                }
+            } else {
+                let result = Resource::new("theme.nord", url, 10, &valid_digest);
+                assert_eq!(result.is_ok(), valid, "Resource::new: {name}");
+                if !valid {
+                    assert!(matches!(result, Err(Error::Configuration)));
+                }
+            }
+        }
+
+        for case in contract["signed_issuer_urls"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let url = case["url"].as_str().unwrap();
+            let valid = case["valid"].as_bool().unwrap();
+            let result = SignedResource::new(
+                "theme.nord",
+                url,
+                "https://cdn.example",
+                "/themes/nord/abcdef01",
+                Some(10),
+                &valid_digest,
+            );
+            assert_eq!(result.is_ok(), valid, "signed_issuer_urls: {name}");
+            if !valid {
+                assert!(matches!(result, Err(Error::Configuration)));
+            }
+        }
+
+        for case in contract["signed_paths"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let path = case["path"].as_str().unwrap();
+            let valid = case["valid"].as_bool().unwrap();
+            let result = SignedResource::new(
+                "theme.nord",
+                "https://api.example/v1/downloads",
+                "https://cdn.example",
+                path,
+                Some(10),
+                &valid_digest,
+            );
+            assert_eq!(result.is_ok(), valid, "signed_paths: {name}");
+            if !valid {
+                assert!(matches!(result, Err(Error::Configuration)));
+            }
+        }
+
+        for case in contract["signed_download_urls"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let prefix = case["prefix"].as_str().unwrap();
+            let url = case["url"]
+                .as_str()
+                .unwrap()
+                .replace("{signature}", &valid_signature);
+            let valid = case["valid"].as_bool().unwrap();
+            assert_eq!(
+                valid_signed_url(&url, prefix),
+                valid,
+                "signed_download_urls: {name}"
+            );
+        }
+
+        for case in contract["download_error_precedence"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let kind = case["kind"].as_str().unwrap();
+            let offline = case["offline"].as_bool().unwrap();
+            let valid_resource = case["valid_resource"].as_bool().unwrap();
+            let cancelled = case["cancelled"].as_bool().unwrap();
+            let timeout_ms = case["timeout_ms"].as_u64().unwrap();
+            let max_bytes = case["max_bytes"].as_u64().unwrap();
+            let bytes = case["bytes"].as_u64().unwrap();
+            let expected = case["expected_error"].as_str().unwrap();
+
+            let client = Client::registered("https://api.example", root.path(), "ardo", "1.0.0")
+                .unwrap()
+                .with_policy(Policy {
+                    offline,
+                    ..Policy::default()
+                });
+            let cancellation = Cancellation::default();
+            if cancelled {
+                cancellation.cancel();
+            }
+            let options = DownloadOptions {
+                timeout: Duration::from_millis(timeout_ms),
+                max_bytes,
+                cancellation,
+            };
+
+            let err = if kind == "direct" {
+                let url = if valid_resource {
+                    "https://cdn.example/themes/nord"
+                } else {
+                    "http://cdn.example/themes/nord"
+                };
+                Resource::new("theme.nord", url, bytes, &valid_digest)
+                    .and_then(|resource| client.download(&resource, &options))
+                    .unwrap_err()
+            } else {
+                let path = if valid_resource {
+                    "/themes/nord/abcdef01"
+                } else {
+                    "/themes/../nord/abcdef01"
+                };
+                let token = if case["valid_build_token"].as_bool().unwrap_or(true) {
+                    valid_token.as_str()
+                } else {
+                    "not-a-digest"
+                };
+                SignedResource::new(
+                    "theme.nord",
+                    "https://api.example/v1/downloads",
+                    "https://cdn.example",
+                    path,
+                    Some(bytes),
+                    &valid_digest,
+                )
+                .and_then(|resource| client.download_signed(&resource, token, &options))
+                .unwrap_err()
+            };
+            assert_eq!(error_name(&err), expected, "precedence: {name}");
+        }
+    }
+}

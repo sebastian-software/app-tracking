@@ -1,0 +1,101 @@
+{
+  "description": "Machine-readable output of the delegated `<tool> telemetry ... --json` subcommand. Rust (`cli::execute_telemetry` / `cli::run_telemetry`) and Node.js (`runTelemetryCommand`) must print JSON with exactly these keys. Keys use snake_case. Key order is not part of the contract. A field value naming another shape is a nested object with exactly that shape's keys; `boolean`, `integer`, `string`, and `decision` are scalar types.",
+  "decisions": ["undecided", "granted", "declined"],
+  "shapes": {
+    "usage": {
+      "opt_in": "boolean",
+      "decision": "decision",
+      "collect_opt_in": "boolean",
+      "disabled": "boolean",
+      "deletion_pending": "boolean",
+      "open_dimensions": "integer",
+      "queued_batches": "integer",
+      "dropped": "integer"
+    },
+    "scope": {
+      "decision": "decision",
+      "pending": "boolean"
+    },
+    "profile": {
+      "decision": "decision",
+      "pending": "boolean",
+      "reset_pending": "boolean"
+    },
+    "status": {
+      "tool": "string",
+      "ci": "boolean",
+      "usage": "usage",
+      "history": "scope",
+      "publication": "scope",
+      "profile": "profile",
+      "profile_reset_pending": "boolean",
+      "service_statistics_allowed": "boolean",
+      "repository_device_statistics_allowed": "boolean"
+    },
+    "delete": {
+      "deletion_pending": "boolean",
+      "handed_off": "boolean",
+      "status": "status"
+    },
+    "sync": {
+      "history_synced": "boolean",
+      "publication_synced": "boolean",
+      "profile_synced": "boolean",
+      "profile_reset_synced": "boolean",
+      "worker_handed_off": "boolean",
+      "status": "status"
+    },
+    "history_sync": {
+      "synced": "boolean",
+      "history": "scope"
+    },
+    "publication_sync": {
+      "synced": "boolean",
+      "publication": "scope"
+    },
+    "profile_status": {
+      "profile": "profile",
+      "profile_reset_pending": "boolean"
+    },
+    "profile_sync": {
+      "synced": "boolean",
+      "reset_synced": "boolean",
+      "profile": "profile",
+      "profile_reset_pending": "boolean"
+    },
+    "profile_reset": {
+      "reset_synced": "boolean",
+      "profile_reset_pending": "boolean"
+    },
+    "dry_run": {
+      "dry_run": "boolean",
+      "tool": "string",
+      "action": "string"
+    }
+  },
+  "notes": [
+    "`preview --json` prints the locally queued wire rows and batches unchanged (`open` and `batches` arrays), so its inner keys follow the telemetry wire contract instead of this file.",
+    "`enable-ci` prints the `status` shape and needs a CI environment with an isolated state directory, so the local scenario below omits it."
+  ],
+  "scenario": [
+    { "argv": ["sync"], "online": true, "shape": "sync" },
+    { "argv": ["history", "sync"], "online": true, "shape": "history_sync" },
+    { "argv": ["publication", "sync"], "online": true, "shape": "publication_sync" },
+    { "argv": ["profile", "sync"], "online": true, "shape": "profile_sync" },
+    { "argv": ["status"], "shape": "status" },
+    { "argv": ["enable", "--accept", "--dry-run"], "shape": "dry_run" },
+    { "argv": ["enable", "--accept"], "shape": "status" },
+    { "argv": ["history", "status"], "shape": "scope" },
+    { "argv": ["history", "enable", "--accept"], "shape": "scope" },
+    { "argv": ["publication", "status"], "shape": "scope" },
+    { "argv": ["publication", "enable", "--accept"], "shape": "scope" },
+    { "argv": ["profile", "status"], "shape": "profile_status" },
+    { "argv": ["profile", "enable", "--accept"], "shape": "profile" },
+    { "argv": ["profile", "reset", "--all-tools"], "shape": "profile_reset" },
+    { "argv": ["profile", "disable"], "shape": "profile" },
+    { "argv": ["publication", "disable"], "shape": "scope" },
+    { "argv": ["history", "disable"], "shape": "scope" },
+    { "argv": ["disable"], "shape": "status" },
+    { "argv": ["delete"], "shape": "delete" }
+  ]
+}

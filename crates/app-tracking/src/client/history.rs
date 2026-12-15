@@ -521,4 +521,46 @@ mod tests {
                 .unwrap()
         );
     }
+
+    #[test]
+    fn history_policy_contract_matches_client_constants_and_defaults() {
+        let policy: serde_json::Value =
+            serde_json::from_str(include_str!("../../fixtures/history-policy.json")).unwrap();
+        assert_eq!(
+            HISTORY_CONSENT_REVISION,
+            policy["revision"].as_str().unwrap()
+        );
+        assert_eq!(policy["default_enabled"], false);
+        assert_eq!(policy["default_public_enabled"], false);
+
+        let root = tempfile::tempdir().unwrap();
+        let client = Client::registered("https://example.test", root.path(), "dalo", "1.0.0")
+            .unwrap()
+            .with_interaction(Interaction::Never);
+        assert_eq!(
+            client.history_status().unwrap().decision,
+            OptInDecision::Undecided
+        );
+        assert_eq!(
+            client.public_usage_status().unwrap().decision,
+            OptInDecision::Undecided
+        );
+
+        client.set_opt_in(true).unwrap();
+        client.set_history_opt_in(true).unwrap();
+        let mut saw_payload = false;
+        assert!(
+            client
+                .sync_history_with(|_, _, body| {
+                    let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+                    assert_eq!(payload["schema_version"], policy["schema_version"]);
+                    assert_eq!(payload["revision"], policy["revision"]);
+                    assert_eq!(payload["enabled"], true);
+                    saw_payload = true;
+                    Some(body.into())
+                })
+                .unwrap()
+        );
+        assert!(saw_payload);
+    }
 }

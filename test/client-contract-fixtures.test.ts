@@ -9,6 +9,11 @@ for (const name of [
   "signed-download-urls",
   "worker-retry",
   "consent-prompts",
+  "telemetry-command",
+  "system-context",
+  "endpoints",
+  "history-policy",
+  "profile-policy",
 ]) {
   test(`${name} fixtures are included unchanged in the Rust crate`, async () => {
     assert.equal(

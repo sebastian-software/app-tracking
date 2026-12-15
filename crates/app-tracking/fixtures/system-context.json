@@ -1,0 +1,294 @@
+{
+  "numeric_version": [
+    { "name": "plain semver", "input": "15.4.1", "expected": "15.4.1" },
+    {
+      "name": "kernel suffix stripped",
+      "input": "6.12.3-private-host-build",
+      "expected": "6.12.3"
+    },
+    { "name": "trimmed with leading zeros", "input": "  00026.01 LTS  ", "expected": "26.1" },
+    { "name": "all zeros preserved", "input": "0.0.0", "expected": "0.0.0" },
+    { "name": "four component cap", "input": "10.0.22631.4317.99", "expected": "10.0.22631.4317" },
+    { "name": "trailing dot stripped", "input": "1.2.", "expected": "1.2" },
+    { "name": "five digit parts allowed", "input": "12345.67890", "expected": "12345.67890" },
+    { "name": "six digit part rejected", "input": "123456.1", "expected": "unknown" },
+    { "name": "double dot rejected", "input": "1..2", "expected": "unknown" },
+    { "name": "leading dot rejected", "input": ".1.2", "expected": "unknown" },
+    { "name": "non-numeric text", "input": "private-host", "expected": "unknown" },
+    { "name": "v-prefixed string", "input": "v1.2.3", "expected": "unknown" },
+    { "name": "empty string", "input": "", "expected": "unknown" },
+    { "name": "whitespace only", "input": "   ", "expected": "unknown" },
+    { "name": "dots only", "input": "...", "expected": "unknown" }
+  ],
+  "cpu_family": [
+    { "name": "Apple M1 base", "input": "Apple M1", "expected": "apple_m1" },
+    { "name": "Apple M1 Pro", "input": "Apple M1 Pro", "expected": "apple_m1" },
+    { "name": "Apple M1 Max", "input": "Apple M1 Max", "expected": "apple_m1" },
+    { "name": "Apple M1 Ultra", "input": "Apple M1 Ultra", "expected": "apple_m1" },
+    { "name": "Apple M2", "input": "Apple M2", "expected": "apple_m2" },
+    { "name": "Apple M3 Pro", "input": "Apple M3 Pro", "expected": "apple_m3" },
+    { "name": "Apple M4 Max", "input": "Apple M4 Max", "expected": "apple_m4" },
+    { "name": "Apple M5", "input": "Apple M5", "expected": "apple_m5" },
+    { "name": "Apple M6", "input": "Apple M6", "expected": "apple_m6" },
+    { "name": "Apple M7", "input": "Apple M7", "expected": "apple_m7" },
+    { "name": "Apple M8", "input": "Apple M8", "expected": "apple_m8" },
+    { "name": "Apple M9 Ultra", "input": "Apple M9 Ultra", "expected": "apple_m9" },
+    { "name": "Apple M3 trimmed", "input": "  Apple M3 Max  ", "expected": "apple_m3" },
+    { "name": "Apple M0 out of range", "input": "Apple M0", "expected": "other" },
+    { "name": "Apple M10 out of range", "input": "Apple M10", "expected": "other" },
+    { "name": "Apple private suffix", "input": "Apple M4 private-serial", "expected": "other" },
+    { "name": "Apple double tier", "input": "Apple M4 Pro Max", "expected": "other" },
+    { "name": "Intel brand string", "input": "Intel(R) Core(TM) i7-13700K", "expected": "intel" },
+    { "name": "Intel Linux vendor_id", "input": "GenuineIntel", "expected": "intel" },
+    { "name": "AMD brand string", "input": "AMD Ryzen 9 7950X", "expected": "amd" },
+    { "name": "AMD Linux vendor_id", "input": "AuthenticAMD", "expected": "amd" },
+    { "name": "ARM64 Linux Neoverse", "input": "ARM Neoverse N1", "expected": "other" },
+    { "name": "ARM64 Linux Cortex", "input": "Cortex-A76", "expected": "other" },
+    { "name": "unknown literal lowercase", "input": "unknown", "expected": "unknown" },
+    { "name": "unknown literal titlecase", "input": "Unknown", "expected": "unknown" },
+    { "name": "unknown literal uppercase", "input": "UNKNOWN", "expected": "unknown" },
+    { "name": "empty string", "input": "", "expected": "unknown" },
+    { "name": "whitespace only", "input": "   ", "expected": "unknown" }
+  ],
+  "os_release": [
+    {
+      "name": "ubuntu double quoted with private pretty name",
+      "content": "ID=ubuntu\nVERSION_ID=\"24.04\"\nPRETTY_NAME=private-host\n",
+      "kernel": "6.12.3-private-host",
+      "expected": {
+        "distribution": "ubuntu",
+        "distribution_version": "24.4",
+        "kernel_version": "6.12.3"
+      }
+    },
+    {
+      "name": "debian single quoted version",
+      "content": "NAME=\"Debian GNU/Linux\"\nID=debian\nVERSION_ID='12'\n",
+      "kernel": "6.1.0-25-amd64",
+      "expected": {
+        "distribution": "debian",
+        "distribution_version": "12",
+        "kernel_version": "6.1.0"
+      }
+    },
+    {
+      "name": "fedora",
+      "content": "ID=fedora\nVERSION_ID=41\n",
+      "kernel": "6.11.4-301.fc41.x86_64",
+      "expected": {
+        "distribution": "fedora",
+        "distribution_version": "41",
+        "kernel_version": "6.11.4"
+      }
+    },
+    {
+      "name": "arch rolling without version",
+      "content": "NAME=\"Arch Linux\"\nID=arch\n",
+      "kernel": "6.12.1-arch1-1",
+      "expected": {
+        "distribution": "arch",
+        "distribution_version": "unknown",
+        "kernel_version": "6.12.1"
+      }
+    },
+    {
+      "name": "alpine",
+      "content": "ID=alpine\nVERSION_ID=3.20.1-r0\n",
+      "kernel": "6.6.32-0-virt",
+      "expected": {
+        "distribution": "alpine",
+        "distribution_version": "3.20.1",
+        "kernel_version": "6.6.32"
+      }
+    },
+    {
+      "name": "nixos",
+      "content": "ID=nixos\nVERSION_ID=\"24.11\"\n",
+      "kernel": "6.6.58",
+      "expected": {
+        "distribution": "nixos",
+        "distribution_version": "24.11",
+        "kernel_version": "6.6.58"
+      }
+    },
+    {
+      "name": "rhel",
+      "content": "ID=\"rhel\"\nVERSION_ID=\"9.4\"\n",
+      "kernel": "5.14.0-427.el9.x86_64",
+      "expected": {
+        "distribution": "rhel",
+        "distribution_version": "9.4",
+        "kernel_version": "5.14.0"
+      }
+    },
+    {
+      "name": "centos",
+      "content": "ID=\"centos\"\nVERSION_ID=\"9\"\n",
+      "kernel": "5.14.0",
+      "expected": {
+        "distribution": "centos",
+        "distribution_version": "9",
+        "kernel_version": "5.14.0"
+      }
+    },
+    {
+      "name": "rocky",
+      "content": "ID=\"rocky\"\nVERSION_ID=\"9.4\"\n",
+      "kernel": "5.14.0",
+      "expected": {
+        "distribution": "rocky",
+        "distribution_version": "9.4",
+        "kernel_version": "5.14.0"
+      }
+    },
+    {
+      "name": "opensuse",
+      "content": "ID=opensuse\nVERSION_ID=\"15.6\"\n",
+      "kernel": "6.4.0",
+      "expected": {
+        "distribution": "opensuse",
+        "distribution_version": "15.6",
+        "kernel_version": "6.4.0"
+      }
+    },
+    {
+      "name": "linuxmint",
+      "content": "ID=linuxmint\nVERSION_ID=\"22\"\n",
+      "kernel": "6.8.0",
+      "expected": {
+        "distribution": "linuxmint",
+        "distribution_version": "22",
+        "kernel_version": "6.8.0"
+      }
+    },
+    {
+      "name": "pop",
+      "content": "ID=pop\nVERSION_ID=\"22.04\"\n",
+      "kernel": "6.9.3",
+      "expected": {
+        "distribution": "pop",
+        "distribution_version": "22.4",
+        "kernel_version": "6.9.3"
+      }
+    },
+    {
+      "name": "private distribution maps to other",
+      "content": "ID=private-distro\nVERSION_ID=\"1.2.3\"\n",
+      "kernel": "6.10.0",
+      "expected": {
+        "distribution": "other",
+        "distribution_version": "1.2.3",
+        "kernel_version": "6.10.0"
+      }
+    },
+    {
+      "name": "uppercase distribution maps to other",
+      "content": "ID=Ubuntu\nVERSION_ID=\"24.04\"\n",
+      "kernel": "6.8.0",
+      "expected": {
+        "distribution": "other",
+        "distribution_version": "24.4",
+        "kernel_version": "6.8.0"
+      }
+    },
+    {
+      "name": "missing ID maps to unknown",
+      "content": "VERSION_ID=\"24.04\"\n",
+      "kernel": "6.8.0",
+      "expected": {
+        "distribution": "unknown",
+        "distribution_version": "24.4",
+        "kernel_version": "6.8.0"
+      }
+    },
+    {
+      "name": "empty os-release and kernel",
+      "content": "",
+      "kernel": "",
+      "expected": {
+        "distribution": "unknown",
+        "distribution_version": "unknown",
+        "kernel_version": "unknown"
+      }
+    }
+  ],
+  "update_platform": [
+    {
+      "name": "macos product version",
+      "os": "macos",
+      "version": "15.4.1\n",
+      "linux_distribution": null,
+      "expected": "macos/15.4.1"
+    },
+    {
+      "name": "macos four-part truncated to three",
+      "os": "macos",
+      "version": "15.4.1.2",
+      "linux_distribution": null,
+      "expected": "macos/15.4.1"
+    },
+    {
+      "name": "macos empty version",
+      "os": "macos",
+      "version": "",
+      "linux_distribution": null,
+      "expected": "macos/unknown"
+    },
+    {
+      "name": "windows four-part truncated to three",
+      "os": "windows",
+      "version": "10.0.22631.4317",
+      "linux_distribution": null,
+      "expected": "windows/10.0.22631"
+    },
+    {
+      "name": "windows three-part",
+      "os": "windows",
+      "version": "10.0.22631",
+      "linux_distribution": null,
+      "expected": "windows/10.0.22631"
+    },
+    {
+      "name": "linux known distribution",
+      "os": "linux",
+      "version": "24.04",
+      "linux_distribution": "ubuntu",
+      "expected": "linux-ubuntu/24.4"
+    },
+    {
+      "name": "linux rolling distribution without version",
+      "os": "linux",
+      "version": "unknown",
+      "linux_distribution": "arch",
+      "expected": "linux-arch/unknown"
+    },
+    {
+      "name": "linux four-part version truncated to three",
+      "os": "linux",
+      "version": "3.20.1.9",
+      "linux_distribution": "alpine",
+      "expected": "linux-alpine/3.20.1"
+    },
+    {
+      "name": "linux other distribution omits version",
+      "os": "linux",
+      "version": "1.2.3",
+      "linux_distribution": "other",
+      "expected": "linux/unknown"
+    },
+    {
+      "name": "linux unknown distribution omits version",
+      "os": "linux",
+      "version": "24.04",
+      "linux_distribution": "unknown",
+      "expected": "linux/unknown"
+    },
+    {
+      "name": "other os omits version",
+      "os": "other",
+      "version": "9.9.9",
+      "linux_distribution": null,
+      "expected": "other/unknown"
+    }
+  ]
+}
