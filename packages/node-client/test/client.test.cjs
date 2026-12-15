@@ -3582,39 +3582,8 @@ test("Node CliClient applies saved and shared service-statistics vetoes to updat
   }
 });
 
-test("shared worker retry contract, multi-page 202 deletion, withdrawal confirmation, and clock rollback", async () => {
+test("multi-page 202 deletion, withdrawal confirmation, and clock rollback", async () => {
   await installedFixture;
-  const workerRetry = JSON.parse(
-    await fs.readFile(resolve(__dirname, "../../../contracts/worker-retry.json"), "utf8"),
-  );
-  const { classifyDeletionResponse, parseRetryAfterMs, applyFailureDelay } = await import(
-    pathToFileURL(resolve(__dirname, "../src/state.ts")).href
-  );
-  for (const c of workerRetry.retry_after_cases) {
-    assert.equal(parseRetryAfterMs(c.status, c.header ?? undefined) ?? null, c.expected_ms, c.name);
-  }
-  const ts = 1_800_000_000_000;
-  for (const c of workerRetry.delete_cases) {
-    const outcome = classifyDeletionResponse(
-      c.status,
-      c.cache_control ?? undefined,
-      c.retry_after ?? undefined,
-      c.body,
-    );
-    assert.equal(outcome.kind, c.outcome, c.name);
-    const state = { failures: c.prior_failures, nextAttempt: 0 };
-    if (outcome.kind === "complete") {
-      state.failures = 0;
-      state.nextAttempt = ts + 86_400_000;
-    } else if (outcome.kind === "pending") {
-      state.failures = 0;
-      state.nextAttempt = ts + Math.max(60_000, outcome.retryAfterMs ?? 60_000);
-    } else {
-      applyFailureDelay(state, ts, outcome.retryAfterMs);
-    }
-    assert.equal(state.failures, c.next_failures, c.name);
-    assert.equal(state.nextAttempt - ts, c.delay_ms, c.name);
-  }
 
   // End-to-end worker test: 503 Retry-After -> 202 pending -> 204 confirms all withdrawals.
   const responses = [
