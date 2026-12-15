@@ -148,13 +148,7 @@ fn read_bounded_package_json(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-fn run_git_config(
-    directory: &Path,
-    args: &[&str],
-    deadline: Instant,
-) -> Option<(std::process::ExitStatus, Vec<u8>, u64)> {
-    let mut output = tempfile::tempfile().ok()?;
-    let stderr = tempfile::tempfile().ok()?;
+fn build_git_config_command(directory: &Path, args: &[&str]) -> Option<Command> {
     // Git never starts inside the inspected repository: a program planted there
     // must not shadow Git through a relative PATH entry. `-C` selects the
     // repository instead. Windows already excludes the working directory from
@@ -165,23 +159,41 @@ fn run_git_config(
     #[cfg(unix)]
     command.current_dir("/");
     command
+        .env_clear()
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .stdin(Stdio::null())
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .stdin(Stdio::null());
+    // Forward only the minimal process-execution environment. Clearing HOME and
+    // ambient Git/XDG variables prevents global config leakage and avoids a
+    // macOS per-HOME Git shim initialization pause (~110-230 ms) when tests or
+    // callers run with an isolated temporary HOME.
+    #[cfg(windows)]
+    let preserved_env = ["PATH", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT"];
+    #[cfg(not(windows))]
+    let preserved_env = ["PATH"];
+    for key in preserved_env {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    Some(command)
+}
+
+fn run_git_config(
+    directory: &Path,
+    args: &[&str],
+    deadline: Instant,
+) -> Option<(std::process::ExitStatus, Vec<u8>, u64)> {
+    let mut output = tempfile::tempfile().ok()?;
+    let stderr = tempfile::tempfile().ok()?;
+    let mut command = build_git_config_command(directory, args)?;
+    command
         .stdout(Stdio::from(output.try_clone().ok()?))
         .stderr(Stdio::from(stderr.try_clone().ok()?));
-    for key in [
-        "GIT_DIR",
-        "GIT_COMMON_DIR",
-        "GIT_WORK_TREE",
-        "GIT_CONFIG",
-        "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_GLOBAL",
-        "GIT_CONFIG_SYSTEM",
-    ] {
-        command.env_remove(key);
-    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

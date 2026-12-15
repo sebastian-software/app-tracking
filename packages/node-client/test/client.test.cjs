@@ -3178,6 +3178,35 @@ test(
   },
 );
 
+test("Node git origin discovery isolates git from ambient HOME and global config", async () => {
+  const { discoverGitOrigin } = require(installed);
+  const repo = await fs.mkdtemp(join(fixture, "isolated-home-repo-"));
+  const freshHome = await fs.mkdtemp(join(fixture, "isolated-home-"));
+  await fs.writeFile(
+    join(freshHome, ".gitconfig"),
+    '[remote "origin"]\n\turl = https://github.com/example-org/global-override.git\n',
+  );
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1" };
+  execFileSync("git", ["init", "-q"], { cwd: repo, stdio: "pipe", env });
+  execFileSync(
+    "git",
+    ["config", "--local", "remote.origin.url", "https://github.com/example-org/local-only.git"],
+    { cwd: repo, stdio: "pipe", env },
+  );
+  const previousHome = process.env.HOME;
+  const previousGlobal = process.env.GIT_CONFIG_GLOBAL;
+  process.env.HOME = freshHome;
+  process.env.GIT_CONFIG_GLOBAL = join(freshHome, ".gitconfig");
+  try {
+    assert.equal(await discoverGitOrigin(repo), "https://github.com/example-org/local-only.git");
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = previousGlobal;
+  }
+});
+
 test("Node discoverGitOrigin and discoverRepositoryContext handle worktreeConfig and safe package.json fallback", async () => {
   const { discoverGitOrigin, discoverRepositoryContext } = require(installed);
   const base = await fs.mkdtemp(join(fixture, "discover-repo-"));
