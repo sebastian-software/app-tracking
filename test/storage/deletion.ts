@@ -298,6 +298,27 @@ export async function deletionIntegration(admin: string, runtime: string) {
       "0",
     );
     checks++;
+    phase = "set_wise_maintenance";
+    // Expired daily quotas and rate-limit arrays clean set-wise across installations in one page (#178).
+    const setWiseItems = [await fresh(), await fresh(), await fresh()];
+    for (const item of setWiseItems) {
+      await sql(`INSERT INTO app_tracking.daily_quotas VALUES('dalo',${q(item.id)},current_date-8,1);
+        UPDATE app_tracking.reporting_installations SET upload_attempts=ARRAY[clock_timestamp()-interval '61 seconds'] WHERE installation_id=${q(item.id)};`);
+    }
+    const setWiseResult = await runMaintenance(admin, 1, 1000);
+    assert.equal(setWiseResult.complete, true);
+    assert.equal(setWiseResult.pages, 1);
+    assert.ok(setWiseResult.quotas_deleted >= 3);
+    for (const item of setWiseItems) {
+      assert.equal(await count("daily_quotas", item), "0");
+      assert.equal(
+        await sql(
+          `SELECT cardinality(upload_attempts) FROM app_tracking.reporting_installations WHERE installation_id=${q(item.id)}`,
+        ),
+        "0",
+      );
+    }
+    checks += 4;
     phase = "reader_timezone";
     const timezone = await fresh();
     await expect(await post(timezone), 200);
@@ -314,6 +335,7 @@ export async function deletionIntegration(admin: string, runtime: string) {
     phase = "permissions";
     for (const forbidden of [
       "SELECT app_tracking.maintain_v1(1)",
+      "SELECT app_tracking.operations_health_v1()",
       `SELECT app_tracking.purge_step_v1('dalo',${q(b.id)},1)`,
       "SELECT * FROM app_tracking.reporting_usage_v1",
       "SELECT * FROM app_tracking.maintenance_state",
@@ -325,7 +347,8 @@ export async function deletionIntegration(admin: string, runtime: string) {
       await sql("SELECT last_completed_at IS NOT NULL FROM app_tracking.maintenance_state"),
       "t",
     );
-    checks++;
+    assert.equal(await sql("SELECT app_tracking.operations_health_v1()"), "t");
+    checks += 2;
     return {
       checks,
       fixture_rows: 32768,

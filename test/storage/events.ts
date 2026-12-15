@@ -15,6 +15,7 @@ import {
 } from "../../src/telemetry/events.ts";
 import { canonical } from "../../src/telemetry/contract.ts";
 import { hash } from "./fixture.ts";
+import { withEventInstallationLock } from "./lock.ts";
 
 export async function eventIntegration(admin: string, runtime: string) {
   const run = (sql: string) => psql(runtime, sql);
@@ -116,7 +117,32 @@ export async function eventIntegration(admin: string, runtime: string) {
       ),
       "0",
     );
-    checks += 4;
+    // Exhausted tool-wide baseline quota drops silently instead of returning count_limit (#187).
+    await sql(
+      "UPDATE app_tracking.event_quotas_v1 SET count=10000000 WHERE tool_id='test-events' AND principal='baseline:local'",
+    );
+    const droppedBatch: EventBatch = { ...baselineValue, batch_id: hex() };
+    const droppedResponse = await basicHandler(
+      new Request("https://fixture.example/v1/event-batches", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(droppedBatch),
+      }),
+    );
+    assert.equal(droppedResponse.status, 200);
+    const droppedDirectBatch: EventBatch = { ...baselineValue, batch_id: hex() };
+    const droppedDirect = await storage.submitEvents(
+      droppedDirectBatch,
+      hash(canonical(droppedDirectBatch)),
+      null,
+      AbortSignal.timeout(3000),
+    );
+    assert.deepEqual(droppedDirect.result, { status: "accepted", dropped: true });
+    assert.equal(
+      await sql("SELECT sum(count) FROM app_tracking.event_counts_v1 WHERE tool_id='test-events'"),
+      "2",
+    );
+    checks += 7;
     phase = "catalog";
     const catalog = JSON.parse(await readFile("contracts/event-catalog.json", "utf8"));
     for (const [tool, metrics] of Object.entries(catalog.tools)) {
@@ -410,6 +436,45 @@ export async function eventIntegration(admin: string, runtime: string) {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await rm(directory, { recursive: true, force: true });
     }
+    phase = "rate_limit_and_row_cap";
+    const limitedId = hex();
+    identities.add(limitedId);
+    const limitedBatch: EventBatch = { ...value, installation_id: limitedId, batch_id: hex() };
+    for (let i = 0; i < 10; i++) assert.equal((await handle(request(limitedBatch))).status, 200);
+    const throttled = await handle(request(limitedBatch));
+    assert.equal(throttled.status, 429);
+    assert.equal(throttled.headers.get("retry-after"), "60");
+    await sql(
+      `UPDATE app_tracking.event_installations_v1 SET upload_attempts=ARRAY[clock_timestamp()-interval '61 seconds'] WHERE tool_id='ferriki' AND installation_id=${q(limitedId)}`,
+    );
+    assert.equal((await handle(request(limitedBatch))).status, 200);
+    await sql(
+      `UPDATE app_tracking.event_installations_v1 SET upload_attempts=ARRAY[clock_timestamp()-interval '61 seconds'] WHERE tool_id='ferriki' AND installation_id=${q(limitedId)}`,
+    );
+    await sql("SELECT app_tracking.maintain_events_v1(100)");
+    assert.equal(
+      await sql(
+        `SELECT cardinality(upload_attempts) FROM app_tracking.event_installations_v1 WHERE tool_id='ferriki' AND installation_id=${q(limitedId)}`,
+      ),
+      "0",
+    );
+    // Per-installation daily row cap rejects further rows with count_limit (#176).
+    await sql(
+      `UPDATE app_tracking.event_quotas_v1 SET row_count=1024 WHERE tool_id='ferriki' AND principal=${q(limitedId)} AND day=${today}`,
+    );
+    const overRows = await handle(request({ ...limitedBatch, batch_id: hex() }));
+    assert.equal(overRows.status, 400);
+    assert.deepEqual(await overRows.json(), { schema_version: 1, error: { code: "count_limit" } });
+    // Locking one installation must not serialize a different installation for the same tool.
+    const siblingId = hex();
+    identities.add(siblingId);
+    await withEventInstallationLock(admin, "ferriki", limitedId, async () => {
+      assert.equal(
+        (await handle(request({ ...value, installation_id: siblingId, batch_id: hex() }))).status,
+        200,
+      );
+    });
+    checks += 7;
     return { checks, status: "passed" };
   } catch {
     console.error(JSON.stringify({ event_test_phase: phase, completed_checks: checks }));

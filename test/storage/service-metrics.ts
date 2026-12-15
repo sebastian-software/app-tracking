@@ -4,6 +4,7 @@ import {
   checkedServiceRequests,
   type ServiceRequestResult,
 } from "../../src/reporting/service-requests.ts";
+import { withServicePairLock } from "./lock.ts";
 
 // Every counter mutation is rolled back, including when the test fails. No
 // synthetic request is added to a real service-demand series by running this.
@@ -106,7 +107,7 @@ export async function serviceMetricsIntegration(admin: string, runtime: string, 
     SELECT count(*) FROM app_tracking.tool_platform_requests_v1 WHERE day='1900-01-01';
     SELECT count(*) FROM app_tracking.tool_context_requests_v1 WHERE day='1900-01-01';
     SELECT count(*) FROM app_tracking.tool_repository_devices_v1 WHERE day=CURRENT_DATE-30;
-    SELECT count(app_tracking.count_tool_service_request_v1('ardo','github','stable',200,'1234.0.'||n,'macos/1234.'||n,false,NULL,NULL))
+    SELECT count(app_tracking.count_tool_service_request_v1('ardo','github','stable',200,'99.0.'||n,'macos/1234.'||n,false,NULL,NULL))
       FROM generate_series(1,130) n;
     SELECT count(*) FROM app_tracking.tool_version_requests_v1 WHERE tool_id='ardo' AND day=CURRENT_DATE;
     SELECT count(*) FROM app_tracking.tool_platform_requests_v1 WHERE tool_id='ardo' AND day=CURRENT_DATE;
@@ -159,6 +160,45 @@ export async function serviceMetricsIntegration(admin: string, runtime: string, 
   assert.equal(generalized[17], "128");
   assert.equal(JSON.parse(generalized[18]!).status, "counted");
   assert.equal(generalized[19], "4096");
+
+  // Reject implausible versions before they can consume daily version buckets (#181).
+  const implausible = (
+    await psql(
+      admin,
+      `BEGIN; SET LOCAL ROLE "${owner}";
+      SELECT app_tracking.count_tool_service_request_v1('dalo','npm','stable',200,'0.0.0','macos/15.5',false,NULL,NULL);
+      SELECT app_tracking.count_tool_service_request_v1('dalo','npm','stable',200,'100.0.0','macos/15.5',false,NULL,NULL);
+      SELECT app_tracking.count_tool_service_request_v1('dalo','npm','stable',200,'1234.0.1','macos/15.5',false,NULL,NULL);
+      SELECT app_tracking.count_tool_service_request_v1('dalo','npm','stable',200,'1.100.0','macos/15.5',false,NULL,NULL);
+      SELECT app_tracking.count_tool_service_request_v1('dalo','npm','stable',200,'1.0.1000','macos/15.5',false,NULL,NULL);
+      ROLLBACK;`,
+    )
+  ).split("\n");
+  for (const line of implausible) assert.equal(JSON.parse(line).error, "invalid_request");
+
+  // Breakdown lock contention must not roll back the base route count, and existing
+  // repository-device pairs must bypass the per-tool lock via EXISTS (#181).
+  await withServicePairLock(admin, "ardo", async () => {
+    const isolated = (
+      await psql(
+        admin,
+        `BEGIN; SET LOCAL ROLE "${owner}"; SET LOCAL lock_timeout='50ms';
+        SELECT app_tracking.admin_service_requests_v1(CURRENT_DATE,CURRENT_DATE+1,'ardo');
+        SELECT app_tracking.count_tool_service_request_v1('ardo','github','stable',200,'1.2.3','macos/15.5',false,NULL,repeat('de',32));
+        SELECT app_tracking.admin_service_requests_v1(CURRENT_DATE,CURRENT_DATE+1,'ardo');
+        SELECT count(*) FROM app_tracking.tool_repository_devices_v1 WHERE tool_id='ardo' AND day=CURRENT_DATE AND pair_hash=decode(repeat('de',32),'hex');
+        INSERT INTO app_tracking.tool_repository_devices_v1 VALUES('ardo',CURRENT_DATE,decode(repeat('ef',32),'hex')) ON CONFLICT DO NOTHING;
+        SELECT app_tracking.count_tool_service_request_v1('ardo','github','stable',200,'1.2.3','macos/15.5',false,NULL,repeat('ef',32));
+        ROLLBACK;`,
+      )
+    ).split("\n");
+    const ardoBefore = JSON.parse(isolated[0]!) as ServiceRequestResult;
+    assert.equal(JSON.parse(isolated[1]!).status, "counted");
+    const ardoAfter = JSON.parse(isolated[2]!) as ServiceRequestResult;
+    assert.equal(sum(ardoAfter) - sum(ardoBefore), 1n);
+    assert.equal(isolated[3], "0");
+    assert.equal(JSON.parse(isolated[4]!).status, "counted");
+  });
 
   const reported = JSON.parse(
     await psql(

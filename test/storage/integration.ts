@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { migrate } from "../../scripts/storage/migrate.ts";
-import { grantRuntime } from "../../scripts/storage/grant-runtime.ts";
+import { grantProof, grantRuntime, revokeProof } from "../../scripts/storage/grant-runtime.ts";
 import { psql, quote as q } from "../../scripts/storage/psql.ts";
 import { withInstallationLock } from "./lock.ts";
 import { identity, uuid7, maxRows, hash } from "./fixture.ts";
@@ -15,6 +15,18 @@ export async function storageIntegration(admin: string, runtime: string, role: s
   await migrate(admin);
   checks += 2;
   await grantRuntime(admin, role);
+  // Production runtime must not have EXECUTE on superseded v0, maintenance, or config functions.
+  for (const forbidden of [
+    `SELECT app_tracking.register_installation('dalo',${q(uuid7())},${q("0".repeat(64))},'telemetry-v1',clock_timestamp(),'local')`,
+    `SELECT app_tracking.accept_batch('dalo',${q(uuid7())},${q("0".repeat(64))},${q(uuid7())},${q("0".repeat(64))},'[]'::jsonb)`,
+    `SELECT app_tracking.revoke_installation('dalo',${q(uuid7())},${q("0".repeat(64))})`,
+    "SELECT app_tracking.maintain_v1(1)",
+    "SELECT app_tracking.operations_health_v1()",
+    "SELECT app_tracking.configure_history_v1(false,false,'')",
+  ]) {
+    await assert.rejects(run(forbidden));
+    checks++;
+  }
   if (process.env.MIGRATION_OWNER_ROLE && process.env.MIGRATION_OWNER_ROLE !== "postgres") {
     assert.equal(
       await sql(
@@ -35,6 +47,8 @@ export async function storageIntegration(admin: string, runtime: string, role: s
   }
   let phase = "registration";
   try {
+    // Temporarily grant legacy proof functions only for the synthetic v0 storage proof checks.
+    await grantProof(admin, role);
     const a = await registration();
     const batch = uuid7(),
       rows = maxRows();
@@ -161,6 +175,7 @@ export async function storageIntegration(admin: string, runtime: string, role: s
     );
     throw error;
   } finally {
+    await revokeProof(admin, role);
     for (const id of ids)
       await sql(
         `DELETE FROM app_tracking.reporting_installations WHERE installation_id=${q(id)} AND tool_id='dalo'`,
