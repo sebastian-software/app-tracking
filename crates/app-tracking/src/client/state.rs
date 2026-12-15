@@ -213,6 +213,11 @@ impl State {
                 || body.collection != batch.collection
                 || body.rows.is_empty()
                 || body.rows.len() > 64
+                || body
+                    .rows
+                    .iter()
+                    .try_fold(0u64, |sum, row| sum.checked_add(u64::from(row.count)))
+                    .is_none_or(|total| total > 10_000_000)
                 || body.mode != if client.policy.ci { "ci" } else { "local" }
                 || body
                     .rows
@@ -324,6 +329,7 @@ impl State {
         let collection = self.open.values().next().ok_or(Error::State)?.collection;
         let mut rows = Vec::new();
         let mut keys = Vec::new();
+        let mut total: u64 = 0;
         let id = super::random()?;
         for (key, row) in self
             .open
@@ -331,12 +337,16 @@ impl State {
             .filter(|(_, r)| r.collection == collection)
             .take(64)
         {
+            if total.saturating_add(u64::from(row.count)) > 10_000_000 {
+                break;
+            }
             rows.push(row.clone());
             let body = encode(client, self, &id, collection, &rows)?;
             if body.len() > 60_000 {
                 rows.pop();
                 break;
             }
+            total = total.saturating_add(u64::from(row.count));
             keys.push(key.clone());
         }
         if rows.is_empty() {

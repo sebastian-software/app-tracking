@@ -3581,3 +3581,120 @@ test("Node CliClient applies saved and shared service-statistics vetoes to updat
     await s.close();
   }
 });
+
+test("multi-page 202 deletion, withdrawal confirmation, and clock rollback", async () => {
+  await installedFixture;
+
+  // End-to-end worker test: 503 Retry-After -> 202 pending -> 204 confirms all withdrawals.
+  const responses = [
+    {
+      status: 503,
+      headers: { "Cache-Control": "no-store", "Retry-After": "600" },
+      body: JSON.stringify({ error: { code: "service_unavailable" } }),
+    },
+    {
+      status: 202,
+      headers: { "Cache-Control": "no-store" },
+      body: JSON.stringify({ status: "pending" }),
+    },
+    {
+      status: 204,
+      headers: { "Cache-Control": "no-store" },
+      body: "",
+    },
+  ];
+  let callIndex = 0;
+  const s = await server((req, res) => {
+    assert.equal(req.method, "DELETE");
+    const next = responses[callIndex++] ?? responses.at(-1);
+    res.writeHead(next.status, next.headers);
+    res.end(next.body);
+  });
+  try {
+    const root = await fs.mkdtemp(join(fixture, "delete-retry-"));
+    const profileRoot = await fs.mkdtemp(join(fixture, "delete-profile-"));
+    const c = new Client({
+      origin: s.origin,
+      stateRoot: root,
+      sharedProfileRoot: profileRoot,
+      tool: "ferriki",
+      version: "1.0.0",
+    });
+    await c.setOptIn(true);
+    await c.setHistoryOptIn(true);
+    await c.setPublicUsageOptIn(true);
+    await c.setProfileLinking(true);
+
+    // Verify clock rollback keeps future consentedAt grant effective and clamps nextAttempt.
+    const stateFile = join(
+      root,
+      createHash("sha256").update(s.origin).digest("hex"),
+      "ferriki",
+      "node-events-v1",
+      "state.json",
+    );
+    const future = Date.now() + 10 * 86_400_000;
+    const saved = JSON.parse(await fs.readFile(stateFile, "utf8"));
+    saved.identity.consentedAt = future;
+    saved.nextAttempt = future;
+    await fs.writeFile(stateFile, JSON.stringify(saved));
+    const rolledBackStatus = await c.status();
+    assert.equal(rolledBackStatus.optIn, true);
+    assert.equal(rolledBackStatus.collectOptIn, true);
+    assert.equal(
+      await c.record("language.use", { language: "rust", source: "explicit" }),
+      "counted",
+    );
+    const beforeClamp = Date.now();
+    assert.equal(await c.flushInBackground(), false);
+    const clamped = JSON.parse(await fs.readFile(stateFile, "utf8"));
+    assert.ok(clamped.nextAttempt <= beforeClamp + 86_400_000 + 5_000);
+    assert.ok(clamped.nextAttempt >= beforeClamp + 86_400_000 - 5_000);
+
+    // Queue deletion and verify all three additional choices start pending sync.
+    await c.delete();
+    assert.equal((await c.historyStatus()).pending, true);
+    assert.equal((await c.publicUsageStatus()).pending, true);
+    assert.equal((await c.profileStatus()).pending, true);
+
+    const runStep = async () => {
+      const current = JSON.parse(await fs.readFile(stateFile, "utf8"));
+      current.nextAttempt = 0;
+      await fs.writeFile(stateFile, JSON.stringify(current));
+      const nonce = createHash("sha256").update(`step-${callIndex}`).digest("hex");
+      const withJob = JSON.parse(await fs.readFile(stateFile, "utf8"));
+      withJob.job = {
+        nonce,
+        generation: withJob.generation,
+        created: Date.now(),
+        batch: "delete",
+      };
+      await fs.writeFile(stateFile, JSON.stringify(withJob));
+      return c.runBackgroundWorker(nonce);
+    };
+
+    // 1. 503 with Retry-After: 600 increments failures and honors 600s.
+    const before503 = Date.now();
+    assert.equal(await runStep(), false);
+    const after503 = JSON.parse(await fs.readFile(stateFile, "utf8"));
+    assert.equal(after503.failures, 1);
+    assert.ok(after503.nextAttempt >= before503 + 600_000);
+
+    // 2. 202 pending resets failures and schedules ~60s.
+    const before202 = Date.now();
+    assert.equal(await runStep(), false);
+    const after202 = JSON.parse(await fs.readFile(stateFile, "utf8"));
+    assert.equal(after202.failures, 0);
+    assert.ok(after202.nextAttempt >= before202 + 60_000);
+    assert.ok(after202.nextAttempt <= before202 + 120_000);
+
+    // 3. 204 completes deletion and clears pending on history, publicUsage, and profile.
+    assert.equal(await runStep(), true);
+    assert.equal((await c.status()).deletionPending, false);
+    assert.equal((await c.historyStatus()).pending, false);
+    assert.equal((await c.publicUsageStatus()).pending, false);
+    assert.equal((await c.profileStatus()).pending, false);
+  } finally {
+    await s.close();
+  }
+});

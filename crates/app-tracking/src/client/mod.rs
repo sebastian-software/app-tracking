@@ -426,8 +426,8 @@ impl Client {
                     && state.opt_in_scope.as_ref() == Some(&self.opt_in_scope)
                     && state.identity.as_ref().is_some_and(|id| {
                         now().is_ok_and(|at| {
-                            let activity = id.consented_at.max(id.last_accepted_at);
-                            at >= activity && at - activity < 7_776_000_000
+                            let activity = id.consented_at.max(id.last_accepted_at).min(at);
+                            at - activity < 7_776_000_000
                         })
                     })))
     }

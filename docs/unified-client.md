@@ -252,14 +252,24 @@ Counters aggregate by UTC day and complete dimensions, including tool version
 and selected system context. Local state is capped at 4 MiB and 4,096 open
 dimensions. Counts cap at one million per dimension. Old open rows are dropped
 if needed to preserve the byte bound; the dropped count is inspectable. Queued
-data expires after seven UTC dates. Immutable batches carry up to 64 rows and
-60,000 bytes. A lost acknowledgement retries identical bytes and a stable
-batch ID. Receipts must match both batch ID and payload hash.
+data expires after seven UTC dates. Immutable batches carry up to 64 rows,
+10,000,000 total counts, and 60,000 bytes. A lost acknowledgement retries
+identical bytes and a stable batch ID. Receipts must match both batch ID and
+payload hash.
 
-Attempts are at least one minute apart; failed attempts back off through 1, 5,
-30, 60, 360, and 1,440 minutes. Backlog drains with the minimum interval;
-otherwise successful delivery defers the next upload for a day. No daemon is
-installed. Short-lived hosts must wire the worker entry for delivery to work.
+Attempts are at least one minute apart; failed upload and deletion attempts back
+off through 1, 5, 30, 60, 360, and 1,440 minutes, combined with any valid integer
+`Retry-After` header on 429/503 (clamped to `[60, 86400]` seconds) using the
+later deadline. Multi-page deletion (`202` with `Cache-Control: no-store` and
+`{"status":"pending"}`) resets failure backoff and schedules the next page after
+at least one minute (or a larger bounded `Retry-After`). A completed deletion
+(`204` or `404 installation_not_found` with `Cache-Control: no-store`) also
+confirms pending history, publication, and profile withdrawals. Forward-skewed
+`next_attempt` values are clamped to at most one day ahead on clock rollback, and
+future identity activity timestamps are treated as current so active grants do
+not silently stall. Backlog drains with the minimum interval; otherwise
+successful delivery defers the next upload for a day. No daemon is installed.
+Short-lived hosts must wire the worker entry for delivery to work.
 
 Apply [migration 0008](../db/migrations/0008-generic-events.sql) and the updated
 runtime function grants before adopting the new endpoint. New generic counters

@@ -23,6 +23,8 @@ import {
 } from "./permissions.ts";
 import { endpoint, readBody, request } from "./transport.ts";
 import {
+  applyFailureDelay,
+  classifyDeletionResponse,
   clear,
   closeBatch,
   DAY,
@@ -32,11 +34,13 @@ import {
   load,
   loadPermissionReminder,
   now,
+  parseRetryAfterMs,
   prune,
   random,
   save,
   savePermissionReminder,
   statePath,
+  type DeletionOutcome,
   type Job,
   type Lease,
   type State,
@@ -153,8 +157,7 @@ export class Client {
       state.optIn === true &&
       state.optInScope === this.#metricScope &&
       id !== null &&
-      at >= Math.max(id.consentedAt, id.lastAcceptedAt) &&
-      at - Math.max(id.consentedAt, id.lastAcceptedAt) < 90 * DAY
+      at - Math.min(Math.max(id.consentedAt, id.lastAcceptedAt), at) < 90 * DAY
     );
   }
   #queue<T>(operation: () => Promise<T>): Promise<T> {
@@ -1241,6 +1244,7 @@ ${HOSTED_REPORTING_NOTICE}`);
           if (!state) return;
           const timestamp = now();
           prune(state, timestamp);
+          if (state.nextAttempt > timestamp + DAY) state.nextAttempt = timestamp + DAY;
           if (timestamp < state.nextAttempt) return;
           if (!state.deleting) {
             if (!this.#allowed(state)) {
@@ -1330,9 +1334,11 @@ ${HOSTED_REPORTING_NOTICE}`);
         if (!prepared) return false;
         check();
         const { identity, batch, job, timestamp } = prepared;
+        const deleting = job.batch === "delete";
         let accepted = false;
+        let deletionOutcome: DeletionOutcome = { kind: "failed" };
+        let uploadRetryAfterMs: number | undefined;
         try {
-          const deleting = job.batch === "delete";
           const path = deleting ? `/v1/event-installations/${identity.id}` : "/v1/event-batches";
           const connection = await request(
             new URL(path, this.#options.origin),
@@ -1350,13 +1356,20 @@ ${HOSTED_REPORTING_NOTICE}`);
           try {
             const response = connection.response;
             const text = await readBody(response, 2048);
-            if (response.headers["cache-control"] === "no-store") {
-              if (deleting)
-                accepted =
-                  (response.statusCode === 204 && text === "") ||
-                  (response.statusCode === 404 &&
-                    JSON.parse(text)?.error?.code === "installation_not_found");
-              else if (response.statusCode === 200) {
+            if (deleting) {
+              deletionOutcome = classifyDeletionResponse(
+                response.statusCode,
+                response.headers["cache-control"],
+                response.headers["retry-after"],
+                text,
+              );
+              accepted = deletionOutcome.kind === "complete";
+            } else {
+              uploadRetryAfterMs = parseRetryAfterMs(
+                response.statusCode,
+                response.headers["retry-after"],
+              );
+              if (response.headers["cache-control"] === "no-store" && response.statusCode === 200) {
                 const receipt = JSON.parse(text);
                 accepted =
                   object(receipt) &&
@@ -1374,22 +1387,41 @@ ${HOSTED_REPORTING_NOTICE}`);
         check();
         await this.#state(false, (state) => {
           if (!state || state.generation !== job.generation) return;
-          if (accepted) {
-            state.failures = 0;
-            if (job.batch === "delete") {
+          if (deleting) {
+            if (deletionOutcome.kind === "complete") {
+              state.failures = 0;
               state.identity = null;
               state.deleting = false;
+              if (state.profile) {
+                state.profile.enabled = false;
+                state.profile.profileId = null;
+                state.profile.confirmed = true;
+              }
+              if (state.publicUsage) {
+                state.publicUsage.enabled = false;
+                state.publicUsage.confirmed = true;
+              }
+              if (state.history) {
+                state.history.enabled = false;
+                state.history.confirmed = true;
+              }
+              state.nextAttempt =
+                timestamp + (state.batches.length || Object.keys(state.open).length ? 60_000 : DAY);
+            } else if (deletionOutcome.kind === "pending") {
+              state.failures = 0;
+              state.nextAttempt =
+                timestamp + Math.max(60_000, deletionOutcome.retryAfterMs ?? 60_000);
             } else {
-              state.batches = state.batches.filter((pending) => pending.id !== batch!.id);
-              state.identity!.lastAcceptedAt = timestamp;
+              applyFailureDelay(state, timestamp, deletionOutcome.retryAfterMs);
             }
+          } else if (accepted) {
+            state.failures = 0;
+            state.batches = state.batches.filter((pending) => pending.id !== batch!.id);
+            state.identity!.lastAcceptedAt = timestamp;
             state.nextAttempt =
               timestamp + (state.batches.length || Object.keys(state.open).length ? 60_000 : DAY);
           } else {
-            state.failures++;
-            state.nextAttempt =
-              timestamp +
-              [60, 300, 1800, 3600, 21600, 86400][Math.min(state.failures - 1, 5)] * 1000;
+            applyFailureDelay(state, timestamp, uploadRetryAfterMs);
           }
         });
         return accepted;
@@ -1439,8 +1471,7 @@ export async function inspectPersonalStatus(options: ClientOptions): Promise<Sta
       state.optIn === true &&
       state.optInScope === metricScope &&
       id !== null &&
-      at >= Math.max(id.consentedAt, id.lastAcceptedAt) &&
-      at - Math.max(id.consentedAt, id.lastAcceptedAt) < 90 * DAY;
+      at - Math.min(Math.max(id.consentedAt, id.lastAcceptedAt), at) < 90 * DAY;
     return {
       decision: state.optIn === null ? "undecided" : state.optIn ? "granted" : "declined",
       optIn: state.optIn === true,

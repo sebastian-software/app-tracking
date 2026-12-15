@@ -575,6 +575,9 @@ impl Client {
                 now,
             )?;
         }
+        if state.next_attempt_ms > now.saturating_add(86_400_000) {
+            state.next_attempt_ms = now.saturating_add(86_400_000);
+        }
         let due = (effective.upload || effective.delete)
             && state.terminal_status.is_none()
             && now >= state.next_attempt_ms;
@@ -654,6 +657,9 @@ impl Client {
         now: u64,
     ) -> Result<Option<Request>, Error> {
         let effective = policy::effective(state, policy);
+        if state.next_attempt_ms > now.saturating_add(86_400_000) {
+            state.next_attempt_ms = now.saturating_add(86_400_000);
+        }
         if state.terminal_status.is_some()
             || now < state.next_attempt_ms
             || (!effective.upload && !effective.delete)
