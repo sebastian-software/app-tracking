@@ -34,15 +34,20 @@ function machineCommand(executable: string, args: string[], signal?: AbortSignal
   });
 }
 
+let cachedMachineId: string | undefined;
+let machineIdCached = false;
+
 export async function machineId(signal?: AbortSignal): Promise<string | undefined> {
+  if (machineIdCached) return cachedMachineId;
   if (signal?.aborted) return;
+  let value: string | undefined;
   if (process.platform === "linux") {
     const file = await open("/etc/machine-id", constants.O_RDONLY | constants.O_NONBLOCK);
     try {
       if (!(await file.stat()).isFile()) return;
       const buffer = Buffer.alloc(65);
       const { bytesRead } = await file.read(buffer);
-      if (bytesRead <= 64) return buffer.toString("utf8", 0, bytesRead);
+      if (bytesRead <= 64) value = buffer.toString("utf8", 0, bytesRead);
     } finally {
       await file.close();
     }
@@ -52,7 +57,7 @@ export async function machineId(signal?: AbortSignal): Promise<string | undefine
       ["-rd1", "-c", "IOPlatformExpertDevice"],
       signal,
     );
-    return /"IOPlatformUUID" = "([^"\r\n]+)"/.exec(output ?? "")?.[1];
+    value = /"IOPlatformUUID" = "([^"\r\n]+)"/.exec(output ?? "")?.[1];
   } else if (process.platform === "win32") {
     const root = process.env.SystemRoot;
     if (!root || !isAbsolute(root)) return;
@@ -61,6 +66,11 @@ export async function machineId(signal?: AbortSignal): Promise<string | undefine
       ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid", "/reg:64"],
       signal,
     );
-    return /^\s*MachineGuid[ \t]+REG_SZ[ \t]+([^\s]+)[ \t]*$/im.exec(output ?? "")?.[1];
+    value = /^\s*MachineGuid[ \t]+REG_SZ[ \t]+([^\s]+)[ \t]*$/im.exec(output ?? "")?.[1];
   }
+  if (!signal?.aborted) {
+    cachedMachineId = value;
+    machineIdCached = true;
+  }
+  return value;
 }

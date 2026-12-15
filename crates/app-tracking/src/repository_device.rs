@@ -1,5 +1,6 @@
 use crate::project::{Origin, normalize};
 use sha2::{Digest, Sha256};
+use std::sync::OnceLock;
 
 pub(crate) fn pair(
     tool: &str,
@@ -47,8 +48,14 @@ fn normalize_machine(machine: &str) -> Option<String> {
     .then(|| hex.to_ascii_lowercase())
 }
 
-#[cfg(target_os = "linux")]
+static CACHED_MACHINE_ID: OnceLock<Option<String>> = OnceLock::new();
+
 pub(crate) fn machine_id() -> Option<String> {
+    CACHED_MACHINE_ID.get_or_init(read_machine_id).clone()
+}
+
+#[cfg(target_os = "linux")]
+fn read_machine_id() -> Option<String> {
     use std::{fs::File, io::Read};
     let path = "/etc/machine-id";
     if !std::fs::metadata(path).ok()?.is_file() {
@@ -64,7 +71,7 @@ pub(crate) fn machine_id() -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn machine_id() -> Option<String> {
+fn read_machine_id() -> Option<String> {
     use std::{
         io::{Read, Seek},
         process::{Command, Stdio},
@@ -104,7 +111,7 @@ pub(crate) fn machine_id() -> Option<String> {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn machine_id() -> Option<String> {
+fn read_machine_id() -> Option<String> {
     use winreg::{
         RegKey,
         enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY},
@@ -120,7 +127,7 @@ pub(crate) fn machine_id() -> Option<String> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-pub(crate) fn machine_id() -> Option<String> {
+fn read_machine_id() -> Option<String> {
     None
 }
 

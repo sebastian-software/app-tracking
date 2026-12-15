@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { access } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { createInterface } from "node:readline";
 import { isMainThread } from "node:worker_threads";
 import { setTimeout as delay } from "node:timers/promises";
 import catalog from "../../../contracts/event-catalog.json" with { type: "json" };
@@ -14,14 +13,15 @@ import { hash, projectIdentity, systemContext } from "./context.ts";
 import { download, downloadSigned } from "./download.ts";
 import { withProfile } from "./profile.ts";
 import { reportingVeto, resolvePolicy } from "./policy.ts";
-import { PROFILE_CONSENT_REVISION, PROFILE_NOTICE } from "./permissions.ts";
 import {
+  formatAdditionalPrompt,
+  formatUsageReportingPrompt,
   HOSTED_REPORTING_NOTICE,
   HOSTED_REPORTING_ORIGIN,
   HISTORY_CONSENT_REVISION,
-  HISTORY_NOTICE,
+  PROFILE_CONSENT_REVISION,
+  promptTerminalAnswer,
   PUBLIC_USAGE_CONSENT_REVISION,
-  PUBLIC_USAGE_NOTICE,
 } from "./permissions.ts";
 import { endpoint, readBody, request } from "./transport.ts";
 import {
@@ -512,75 +512,13 @@ ${HOSTED_REPORTING_NOTICE}`);
       saved = claimed;
       reminderDays = claimed.days;
     }
-    const metrics = Object.entries(definitions[this.#options.tool])
-      .map(([id, definition]) => `  ${id} (${Object.keys(definition.dimensions).join(", ")})`)
-      .join("\n");
-    const prompt = `${reminder ? `\nIs ${this.#options.tool} working well for you?\nYou can help shape its next improvements by sharing optional usage statistics.\n` : ""}\nOptional usage reporting for ${this.#options.tool}\n\n${reason.trim()}\n\nData: usage counts, tool version, and a random reporting ID for this tool/profile.\n${metrics}\nAlso: bounded OS/version, executable architecture, and CPU family.\nWhen supplied: SHA-256 of the normalized repository URL, which can be guessed from a known URL.\nYour answer is saved for this tool/profile and can be changed in settings.\n\n${reminderDays !== undefined ? `Your choice does not affect how you use the tool. You can change it in settings.\n\nWould you like to share optional usage statistics?\n  yes    Allow optional usage reporting\n  later  Ask again in ${reminderDays} ${reminderDays === 1 ? "day" : "days"} (default: later)\n  never  Do not ask again\n\nYour choice [later]:` : "Allow optional usage reporting? [y/N]"} `;
-    const answer =
-      reminder || reconsider
-        ? await new Promise<boolean | undefined>((resolve, reject) => {
-            let buffer = Buffer.alloc(0);
-            const finish = (answer: boolean | undefined, invalid = false) => {
-              process.stdin.off("data", onData);
-              process.stdin.off("end", onEnd);
-              process.stdin.pause();
-              if (invalid && reconsider) reject(new TrackingError("Interaction"));
-              else resolve(answer);
-            };
-            const onEnd = () => finish(undefined);
-            const onData = (chunk: Buffer | string) => {
-              buffer = Buffer.concat([buffer, Buffer.from(chunk)]);
-              for (;;) {
-                const newline = buffer.indexOf(10);
-                if (newline < 0) {
-                  if (buffer.length > 256) finish(undefined, true);
-                  return;
-                }
-                if (newline + 1 > 256) {
-                  finish(undefined, true);
-                  return;
-                }
-                const line = buffer.subarray(0, newline);
-                let value: string;
-                try {
-                  value = reconsider
-                    ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(line)
-                    : line.toString("utf8");
-                } catch {
-                  finish(undefined, true);
-                  return;
-                }
-                value = value.trim().toLowerCase();
-                buffer = buffer.subarray(newline + 1);
-                if (value === "y" || value === "yes") return finish(true);
-                if (value === "n" || value === "no" || (reminder && value === "never"))
-                  return finish(false);
-                if (reconsider) return finish(value === "" ? false : undefined);
-                if (value === "" || value === "l" || value === "later") return finish(undefined);
-                process.stderr.write("Please choose yes, later, or never: ");
-              }
-            };
-            process.stdin.on("data", onData);
-            process.stdin.once("end", onEnd);
-            process.stderr.write(prompt);
-            process.stdin.resume();
-          })
-        : await new Promise<boolean | undefined>((resolve) => {
-            const terminal = createInterface({ input: process.stdin, output: process.stderr });
-            terminal.once("close", () => resolve(undefined));
-            terminal.once("SIGINT", () => terminal.close());
-            terminal.question(prompt, (input) => {
-              const value = input.trim().toLowerCase();
-              resolve(
-                value === "y" || value === "yes"
-                  ? true
-                  : value === "" || value === "n" || value === "no"
-                    ? false
-                    : undefined,
-              );
-              terminal.close();
-            });
-          });
+    const prompt = formatUsageReportingPrompt(
+      this.#options.tool,
+      reason,
+      definitions[this.#options.tool],
+      reminderDays,
+    );
+    const answer = await promptTerminalAnswer(prompt, reminder ? "reminder" : "yes_no");
     if (answer === undefined) return "unavailable";
     return this.#queue(() =>
       this.#network(
@@ -749,24 +687,8 @@ ${HOSTED_REPORTING_NOTICE}`);
       !process.stderr.isTTY
     )
       return "unavailable";
-    const notice = kind === "history" ? HISTORY_NOTICE : PUBLIC_USAGE_NOTICE;
-    const prompt = `\nOptional ${kind === "history" ? "monthly summaries" : "public usage totals"} for ${this.#options.tool}\n\n${reason.trim()}\n\n${notice}\n\nAllow? [y/N] `;
-    const answer = await new Promise<boolean | undefined>((resolve) => {
-      const terminal = createInterface({ input: process.stdin, output: process.stderr });
-      terminal.once("close", () => resolve(undefined));
-      terminal.once("SIGINT", () => terminal.close());
-      terminal.question(prompt, (input) => {
-        const value = input.trim().toLowerCase();
-        resolve(
-          value === "y" || value === "yes"
-            ? true
-            : value === "" || value === "n" || value === "no"
-              ? false
-              : undefined,
-        );
-        terminal.close();
-      });
-    });
+    const prompt = formatAdditionalPrompt(kind, this.#options.tool, reason);
+    const answer = await promptTerminalAnswer(prompt, "yes_no");
     if (answer === undefined) return "unavailable";
     return this.#queue(() =>
       this.#network(
@@ -1007,25 +929,10 @@ ${HOSTED_REPORTING_NOTICE}`);
       !process.stderr.isTTY
     )
       return "unavailable";
-    const answer = await new Promise<boolean | undefined>((resolve) => {
-      const terminal = createInterface({ input: process.stdin, output: process.stderr });
-      terminal.once("close", () => resolve(undefined));
-      terminal.once("SIGINT", () => terminal.close());
-      terminal.question(
-        `\nOptional cross-tool profile linking for ${this.#options.tool}\n\n${reason.trim()}\n\n${PROFILE_NOTICE}\n\nAllow profile linking? [y/N] `,
-        (input) => {
-          const v = input.trim().toLowerCase();
-          resolve(
-            v === "y" || v === "yes"
-              ? true
-              : v === "" || v === "n" || v === "no"
-                ? false
-                : undefined,
-          );
-          terminal.close();
-        },
-      );
-    });
+    const answer = await promptTerminalAnswer(
+      formatAdditionalPrompt("profile", this.#options.tool, reason),
+      "yes_no",
+    );
     if (answer === undefined) return "unavailable";
     return this.#queue(() =>
       this.#network(

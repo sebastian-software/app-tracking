@@ -8,6 +8,7 @@ for (const name of [
   "download-resource-ids",
   "signed-download-urls",
   "worker-retry",
+  "consent-prompts",
 ]) {
   test(`${name} fixtures are included unchanged in the Rust crate`, async () => {
     assert.equal(

@@ -713,3 +713,16 @@ fn shared_conditional_response_fixtures() {
         join.join().unwrap();
     }
 }
+
+#[test]
+fn slow_repository_origin_callback_counts_toward_the_200ms_update_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = client("http://127.0.0.1:1", dir.path(), "1.0.0");
+    let start = Instant::now();
+    let result = c.check_at_with_origin(Mode::Enabled, now(), || {
+        thread::sleep(Duration::from_millis(220));
+        project::Origin::Unavailable
+    });
+    assert!(matches!(result, Err(Error::Network)));
+    assert!(start.elapsed() < Duration::from_secs(1));
+}

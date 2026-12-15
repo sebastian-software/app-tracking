@@ -243,50 +243,75 @@ export class UpdateClient {
     signal?: AbortSignal,
     repositoryOrigin?: () => string | null | undefined | Promise<string | null | undefined>,
   ) {
+    const startedAt = performance.now();
+    const budgetController = new AbortController();
+    const onAbort = () => budgetController.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) budgetController.abort();
+    const budgetTimer = setTimeout(onAbort, UPDATE_NETWORK_BUDGET_MS);
+    const raceWithBudget = <T>(promise: Promise<T>): Promise<T | undefined> => {
+      if (budgetController.signal.aborted) return Promise.resolve(undefined);
+      return new Promise<T | undefined>((resolve, reject) => {
+        const stop = () => resolve(undefined);
+        budgetController.signal.addEventListener("abort", stop, { once: true });
+        promise.then(
+          (value) => {
+            budgetController.signal.removeEventListener("abort", stop);
+            resolve(value);
+          },
+          (error) => {
+            budgetController.signal.removeEventListener("abort", stop);
+            reject(error);
+          },
+        );
+      });
+    };
     const headers: Record<string, string> = {
       Accept: "application/json",
       "Accept-Encoding": "identity",
       "User-Agent": "app-tracking-update-client",
     };
-    if (this.#options.serviceMetrics && isStableVersion(this.#options.version)) {
-      const product = canonicalProduct(this.#options.tool);
-      const platform = await updatePlatform(signal);
-      const ci = detectUpdateCI(process.env) ? 1 : 0;
-      const major = process.versions.node?.split(".")[0];
-      const nodejs =
-        !process.versions.bun && !process.versions.deno && isNodeMajor(major)
-          ? "; nodejs/" + major
-          : "";
-      headers["User-Agent"] =
-        product + "/" + this.#options.version + " (" + platform + "; ci=" + ci + nodejs + ")";
-      if (repositoryOrigin && !signal?.aborted) {
-        try {
-          const origin = await repositoryOrigin();
-          const pair = await repositoryDevicePair(this.#options.tool, origin, () =>
-            machineId(signal),
-          );
-          if (pair !== undefined) headers["App-Tracking-Repository-Device"] = pair;
-        } catch {
-          // Optional local metadata must not interfere with the update.
+    try {
+      if (this.#options.serviceMetrics && isStableVersion(this.#options.version)) {
+        const product = canonicalProduct(this.#options.tool);
+        const platform = await updatePlatform(budgetController.signal);
+        const ci = detectUpdateCI(process.env) ? 1 : 0;
+        const major = process.versions.node?.split(".")[0];
+        const nodejs =
+          !process.versions.bun && !process.versions.deno && isNodeMajor(major)
+            ? "; nodejs/" + major
+            : "";
+        headers["User-Agent"] =
+          product + "/" + this.#options.version + " (" + platform + "; ci=" + ci + nodejs + ")";
+        if (repositoryOrigin && !budgetController.signal.aborted) {
+          try {
+            const origin = await raceWithBudget(Promise.resolve().then(() => repositoryOrigin()));
+            const pair = await repositoryDevicePair(this.#options.tool, origin, () =>
+              machineId(budgetController.signal),
+            );
+            if (pair !== undefined) headers["App-Tracking-Repository-Device"] = pair;
+          } catch {
+            // Optional local metadata must not interfere with the update.
+          }
         }
       }
-    }
-    cancelled(signal);
-    if (!this.#options.serviceMetrics) headers.DNT = "1";
-    let cached;
-    try {
-      cached = release(state.release, this.#options, now);
-    } catch {
-      /* No usable conditional representation. */
-    }
-    if (cached && state.etag) headers["If-None-Match"] = state.etag;
-    try {
+      cancelled(signal);
+      const remainingMs = Math.floor(UPDATE_NETWORK_BUDGET_MS - (performance.now() - startedAt));
+      if (remainingMs <= 0) throw new UpdateError("Network");
+      if (!this.#options.serviceMetrics) headers.DNT = "1";
+      let cached;
+      try {
+        cached = release(state.release, this.#options, now);
+      } catch {
+        /* No usable conditional representation. */
+      }
+      if (cached && state.etag) headers["If-None-Match"] = state.etag;
       const connection = await request(
         new URL(this.#resource),
         "GET",
         headers,
         undefined,
-        UPDATE_NETWORK_BUDGET_MS,
+        remainingMs,
         signal,
       );
       try {
@@ -324,6 +349,9 @@ export class UpdateClient {
       cancelled(signal);
       if (e instanceof UpdateError) throw e;
       throw new UpdateError("Network");
+    } finally {
+      clearTimeout(budgetTimer);
+      signal?.removeEventListener("abort", onAbort);
     }
   }
 }
