@@ -94,8 +94,9 @@ Repository maintainers own the workflows, failure notifications, and recovery.
 Enable GitHub Actions notifications for these workflows in the maintainer's
 account. GitHub sends scheduled-run failure notifications to the user who last
 changed the workflow's `cron`, so make sure that is an active maintainer. No
-external alert destination is configured by this repository; see
-[schedule health](#schedule-health) for what that leaves uncovered.
+external alert destination is enabled by default until the optional
+`RETENTION_HEARTBEAT_URL` secret is configured; see
+[schedule health](#schedule-health) for details.
 
 | Signal                                              | Action threshold                                               | Response                                                                                                                                                                       |
 | --------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -133,10 +134,19 @@ warn ahead of the inactivity rule. They cannot report that GitHub Actions
 stopped running both schedules, for example after a manual disable of both or
 an Actions outage. Covering that needs a monitor outside GitHub: a dead-man's
 switch that retention pings after each successful run and that alerts when the
-ping goes missing. That requires an external account and a new repository
-secret, so it is not configured here. If a maintainer adds one, store the ping
-URL as a secret, send it only after `run-retention.ts` succeeds, and set the
-monitor's grace period to about three hours to match the threshold above.
+ping goes missing.
+
+`Telemetry retention` supports this optional external heartbeat via the
+repository Actions secret `RETENTION_HEARTBEAT_URL`:
+
+1. Create a dead-man's-switch monitor with an external provider (1-hour period
+   and about a 3-hour grace period to match the retention freshness threshold
+   above).
+2. Store the monitor's ping URL in the repository Actions secret
+   `RETENTION_HEARTBEAT_URL`.
+3. After `run-retention.ts` succeeds, the workflow pings that URL via
+   `curl -fsS --max-time 10` without echoing the URL to workflow logs. When the
+   secret is unset, the heartbeat step is a no-op.
 
 ## Disable, rollback, and recovery
 
