@@ -147,12 +147,17 @@ export async function lock(path: string): Promise<Lease> {
       acquired = true;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
+      // On Windows NTFS, mkdir on a lock directory concurrently being removed
+      // (STATUS_DELETE_PENDING) or scanned can return EPERM/EACCES/EBUSY
+      // instead of EEXIST. Treat those transient races as retryable Busy.
+      if (process.platform === "win32" && code && TRANSIENT_FS_CODES.has(code)) fail("Busy");
       if (code !== "EEXIST") fail("State");
       let meta;
       try {
         meta = await lstat(lockDir);
       } catch (statError) {
-        if ((statError as NodeJS.ErrnoException).code === "ENOENT" && attempt === 0) continue;
+        const statCode = (statError as NodeJS.ErrnoException).code;
+        if (statCode === "ENOENT" && attempt === 0) continue;
         fail("Busy");
       }
       if (Date.now() - meta.mtimeMs < LOCK_STALE_MS) fail("Busy");
