@@ -23,30 +23,51 @@ import {
 } from "./types.ts";
 import { UpdateClient, UpdateError, type Update, type UpdateMode } from "./update.ts";
 
+/** Configuration for `CliClient`, combining reporting options with command invocation mapping and optional update checks. */
 export interface CliClientOptions extends ClientOptions {
+  /** Mapping from host command categories to a registered counter metric and its dimensions. */
   invocation: {
+    /** Registered metric identifier recorded by `CliClient.recordInvocation`. */
     metric: string;
     /** Host command categories mapped to the registered metric dimensions. */
     categories: Readonly<Record<string, Dimensions>>;
   };
+  /** Optional advisory update-check configuration. */
   updates?: {
+    /** Absolute private update cache root directory. */
     cacheRoot: string;
+    /** Installation distribution slug (for example `"npm"` or `"github"`). */
     distribution: string;
+    /** Release channel slug (defaults to `"stable"`). */
     channel?: string;
+    /** Explicit host update policy (`"enabled"`, `"disabled"`, or `"offline"`). */
     mode: UpdateMode;
+    /** Allow aggregate service statistics on functional version requests. */
     serviceMetrics?: boolean;
   };
 }
+
+/** Combined local status snapshot for core usage reporting and all optional additional permissions. */
 export interface CliStatus {
+  /** Core usage-reporting status. */
   reporting: Status;
+  /** Optional 24-month monthly summary retention status. */
   history: AdditionalPermissionStatus;
+  /** Optional public monthly usage totals status. */
   publicUsage: AdditionalPermissionStatus;
+  /** Optional local cross-tool profile linking status. */
   profile: ProfilePermissionStatus;
 }
+
+/** Non-throwing result wrapper returned by advisory CLI lifecycle operations. */
 export type AdvisoryResult<T> =
   | { ok: true; value: T }
   | { ok: false; error: TrackingError | UpdateError };
+
+/** Outcome of `CliClient.recordInvocation`, including idempotency and lifecycle states. */
 export type InvocationRecorded = Recorded | "alreadyRecorded" | "completed";
+
+/** Result returned by `CliClient.complete()` after cancelling updates and attempting background handoff. */
 export interface CliCompletion {
   /** Local worker handoff only; true never claims delivery or deletion acknowledgement. */
   reporting: AdvisoryResult<boolean>;
@@ -121,22 +142,35 @@ export function defaultCacheRoot(
   return root ? join(root, tool) : undefined;
 }
 
+/** Inputs evaluated by `serviceStatisticsPolicy` to determine update-request statistics eligibility. */
 export interface ServiceStatisticsPolicyOptions {
+  /** Host-level telemetry opt-out flag. */
   hostTelemetryDisabled?: boolean;
+  /** Host-level service-statistics opt-out flag. */
   hostServiceMetricsDisabled?: boolean;
+  /** Saved personal reporting status; a personal `disabled` veto suppresses service statistics everywhere. */
   personalStatus?: Pick<Status, "decision" | "disabled" | "collectOptIn" | "deletionPending">;
+  /** Saved status of the active (personal or CI) reporting client. */
   activeStatus?: Pick<Status, "decision" | "disabled" | "collectOptIn" | "deletionPending">;
+  /** Set `true` when saved reporting state could not be inspected safely (fails closed). */
   stateUnavailable?: boolean;
+  /** Set `true` when a legacy v1 telemetry store vetoes service statistics. */
   legacyBlocksServiceStatistics?: boolean;
+  /** Set `true` when a legacy v1 telemetry store vetoes standard-mode repository–device pair statistics. */
   legacyBlocksRepositoryDevice?: boolean;
+  /** Optional environment map override (defaults to `process.env`). */
   env?: Readonly<Record<string, string | undefined>>;
 }
 
+/** Effective eligibility flags returned by `serviceStatisticsPolicy`. */
 export interface ServiceStatisticsEvaluation {
+  /** Whether functional update requests may include aggregate service statistics. */
   serviceStatisticsAllowed: boolean;
+  /** Whether functional update requests may include standard-mode repository–device pair statistics. */
   repositoryDeviceStatisticsAllowed: boolean;
 }
 
+/** Return `true` when an environment flag string is explicitly disabled (`"0"`, `"false"`, `"off"`, `"no"`, or `"disabled"`). */
 export function envFlagDisabled(value: string | undefined): boolean {
   if (value === undefined) return false;
   return ["0", "false", "off", "no", "disabled"].includes(value.trim().toLowerCase());
@@ -236,8 +270,11 @@ export async function validateCiStateRoot(root: string, personal?: string): Prom
   return canonical;
 }
 
+/** Configuration for `hostedReportingClient` and `hostedCiReportingClient`. */
 export interface HostedReportingOptions {
+  /** Registered tool identifier. */
   tool: string;
+  /** Exact running semantic version string. */
   version: string;
   /** Override the service origin, for example for an isolated test. */
   origin?: string;
@@ -301,7 +338,9 @@ export async function hostedCiReportingClient(
 
 /** Optional one-command lifecycle. No implicit observation, dialog, or process hooks. */
 export class CliClient {
+  /** Underlying `Client` instance for reporting and permission controls. */
   readonly reporting: Client;
+  /** Optional `UpdateClient` instance when `options.updates` is configured. */
   readonly updates?: UpdateClient;
   #metric: string;
   #categories: Readonly<Record<string, Dimensions>>;
@@ -316,6 +355,7 @@ export class CliClient {
   #completion?: Promise<CliCompletion>;
   #closed = false;
 
+  /** Validate CLI client options, invocation categories, and optional update configuration without disk or network I/O. */
   constructor(options: CliClientOptions) {
     this.reporting = new Client(options);
     const definitions: EventCatalog = catalog.tools;
@@ -429,7 +469,10 @@ export class CliClient {
   }
   /** Host decides output eligibility and when to start. No detached update work. */
   checkForUpdates(
-    options: { signal?: AbortSignal } = {},
+    options: {
+      /** Optional `AbortSignal` to cancel the update check before `complete()`. */
+      signal?: AbortSignal;
+    } = {},
   ): Promise<AdvisoryResult<Update | undefined>> {
     if (this.#closed) return Promise.resolve({ ok: false, error: new UpdateError("Cancelled") });
     if (this.#check) return this.#check;
@@ -461,6 +504,7 @@ export class CliClient {
     })();
     return this.#completion;
   }
+  /** Finish the CLI lifecycle by delegating to `complete()`. */
   async [Symbol.asyncDispose](): Promise<void> {
     await this.complete();
   }
@@ -475,6 +519,7 @@ export class CliClient {
       };
     }
   }
+  /** Inspect combined local status for reporting, monthly history, public usage, and profile linking without network I/O. */
   async status(): Promise<CliStatus> {
     return {
       reporting: await this.reporting.status(),
@@ -483,9 +528,11 @@ export class CliClient {
       profile: await this.reporting.profileStatus(),
     };
   }
+  /** Preview locally queued unsent usage payloads without reporting credentials. */
   preview(): ReturnType<Client["preview"]> {
     return this.reporting.preview();
   }
+  /** Prompt for opt-in reporting consent once, or use the progressive reminder schedule when `reminder` is `true`. */
   requestReportingOptIn(reason: string, reminder = false): Promise<PermissionOutcome> {
     if (typeof reminder !== "boolean") fail("Configuration");
     return reminder
@@ -508,11 +555,13 @@ export class CliClient {
     await this.reporting.setDisabled(false);
     return this.status();
   }
+  /** Withdraw opt-in reporting consent locally, discard unsent data, and best-effort sync pending additional-permission withdrawals. */
   async withdrawReporting(): Promise<CliStatus> {
     await this.reporting.setOptIn(false);
     await this.#syncWithdrawals();
     return this.status();
   }
+  /** Disable reporting in saved local state, discard unsent data, and best-effort sync pending additional-permission withdrawals. */
   async disableReporting(): Promise<CliStatus> {
     await this.reporting.setDisabled(true);
     await this.#syncWithdrawals();

@@ -55,13 +55,17 @@ const MAX_SESSION_COUNTS: usize = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Collection {
+    /// Collected by default unless reporting is disabled, vetoed, or pending deletion.
     OptOut,
+    /// Collected only after an active explicit opt-in decision for the current scope.
     OptIn,
 }
 
+/// Level of bounded system metadata attached to a [`Metric`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SystemContext {
+    /// Attach no operating system or hardware metadata.
     #[default]
     None,
     /// OS family and executable architecture.
@@ -81,6 +85,7 @@ pub struct Metric {
 }
 
 impl Metric {
+    /// Create a counter metric definition with a validated identifier and collection route.
     pub fn counter(id: &str, collection: Collection) -> Result<Self, Error> {
         if !label(id, 64) {
             return Err(Error::Configuration);
@@ -115,11 +120,14 @@ impl Metric {
         Ok(self)
     }
 
+    /// Set the bounded [`SystemContext`] level collected for this metric.
     pub fn system_context(mut self, context: SystemContext) -> Self {
         self.system = context;
         self
     }
 
+    /// Enable hashed repository project identity for this opt-in metric.
+    /// Returns [`Error::Configuration`] when `collection` is not [`Collection::OptIn`].
     pub fn project_context(mut self) -> Result<Self, Error> {
         if self.collection != Collection::OptIn {
             return Err(Error::Configuration);
@@ -137,66 +145,99 @@ impl Metric {
     }
 }
 
+/// Errors returned by [`Client`] reporting, consent, and verified download operations.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// Invalid origin URL, tool slug, semantic version, metric definition, or resource descriptor.
     #[error("invalid client, metric, or resource configuration")]
     Configuration,
+    /// Private local state directory or file is unreadable, unsafe, or corrupt.
     #[error("private client state unavailable or invalid")]
     State,
+    /// Another process holds the local client state or profile lock.
     #[error("client state is busy")]
     Busy,
+    /// System clock is outside the supported Unix timestamp range.
     #[error("client clock outside supported range")]
     Clock,
+    /// Operating system cryptographic randomness source failed.
     #[error("secure randomness unavailable")]
     Randomness,
+    /// A previous expired or unconfirmed identity must be deleted before renewing consent.
     #[error("delete the previous reporting identity before renewing an expired grant")]
     PreviousIdentity,
+    /// Detached background reporting worker could not be spawned.
     #[error("background reporting worker unavailable")]
     Background,
+    /// Requested additional permission (history, public usage, or profile) lacks an active prerequisite grant.
     #[error("additional permission requires an active usage-reporting grant")]
     AdditionalPermission,
+    /// Interactive terminal permission dialog could not read input or write output.
     #[error("permission dialog input or output unavailable")]
     Interaction,
+    /// Operation requires network access while offline mode is active.
     #[error("resource unavailable in offline mode")]
     Offline,
+    /// Verified resource download was cancelled via [`Cancellation::cancel`].
     #[error("resource download cancelled")]
     Cancelled,
+    /// Network request failed or exceeded its deadline.
     #[error("resource request failed or exceeded its deadline")]
     Network,
+    /// Remote server returned an unexpected HTTP status code.
     #[error("resource server returned HTTP {0}")]
     HttpStatus(u16),
+    /// Downloaded resource failed byte-length, size-limit, or SHA-256 verification.
     #[error("resource size or SHA-256 verification failed")]
     Integrity,
+    /// Temporary file storage for a verified download could not be created or accessed.
     #[error("temporary resource storage unavailable")]
     DownloadStorage,
 }
 
+/// Outcome of a single counter observation recorded with [`Client::record`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recorded {
+    /// The observation was accepted and incremented in local state.
     Counted,
+    /// The observation was suppressed by saved consent, disable state, or process policy.
     Suppressed,
+    /// Local open-dimension capacity was reached and the observation was accounted as dropped.
     CapacityReached,
 }
 
 /// Result of attempting a counter once per client instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnceRecorded {
+    /// The observation was accepted for the first time in this client instance.
     Counted,
+    /// This metric and dimension combination was already counted by this client instance.
     AlreadyCounted,
+    /// The observation was suppressed by saved consent, disable state, or process policy.
     Suppressed,
+    /// Local open-dimension capacity was reached and the observation was accounted as dropped.
     CapacityReached,
 }
 
+/// Local snapshot of reporting consent, disable flags, and queued unsent data.
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
+    /// Whether the saved opt-in choice is currently enabled (`true`).
     pub opt_in: bool,
+    /// Saved opt-in decision (`undecided`, `granted`, or `declined`).
     pub decision: OptInDecision,
+    /// Whether opt-in metrics can currently be collected under saved state and process policy.
     pub collect_opt_in: bool,
+    /// Whether reporting is disabled in saved local state.
     pub disabled: bool,
+    /// Whether authenticated remote deletion is queued and awaiting confirmation.
     pub deletion_pending: bool,
+    /// Number of distinct open metric-dimension buckets awaiting batching.
     pub open_dimensions: usize,
+    /// Number of sealed event batches queued for background delivery.
     pub queued_batches: usize,
+    /// Total number of observations dropped due to local queue capacity limits.
     pub dropped: u64,
 }
 
@@ -332,6 +373,9 @@ impl Client {
         Self::new(origin, state_root, tool, version, metrics)
     }
 
+    /// Construct a client for a specific service origin, private state directory,
+    /// tool identifier, semantic version, and metric catalog.
+    /// Construction validates inputs and performs no disk or network I/O.
     pub fn new(
         origin: &str,
         state_root: impl Into<PathBuf>,
@@ -589,6 +633,7 @@ impl Client {
         Ok(())
     }
 
+    /// Inspect saved consent, policy eligibility, and local queue counts without network I/O.
     pub fn status(&self) -> Result<Status, Error> {
         let store = self.inspect()?;
         Ok(self.status_of(store.as_ref().map(|s| &s.state)))

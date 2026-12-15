@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::io::IsTerminal;
 use std::time::Duration;
 
+/// Current consent revision identifier for 24-month monthly summary retention.
 pub const HISTORY_CONSENT_REVISION: &str = "monthly-history-v1";
 
 /// The same disclosure is used by terminal dialogs and host settings commands.
@@ -19,8 +20,10 @@ pub(super) struct HistoryChoice {
     pub confirmed: bool,
 }
 
+/// Saved local status for optional 24-month monthly summary retention.
 #[derive(Debug, Clone, Serialize)]
 pub struct HistoryPermissionStatus {
+    /// Current saved opt-in decision for monthly summary retention.
     pub decision: super::OptInDecision,
     /// The saved choice has not received an exact server acknowledgement.
     pub pending: bool,
@@ -151,6 +154,7 @@ impl Client {
         })
     }
 
+    /// Inspect the saved monthly-summary retention permission without network I/O.
     pub fn history_status(&self) -> Result<HistoryPermissionStatus, Error> {
         let store = Store::open(self, false)?;
         Ok(HistoryPermissionStatus {

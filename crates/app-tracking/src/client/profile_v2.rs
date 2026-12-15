@@ -288,6 +288,7 @@ impl Client {
         store.state.job = None;
         store.save()
     }
+    /// Inspect the saved v2 cross-tool profile linking status without network I/O.
     pub fn profile_status_v2(&self) -> Result<ProfilePermissionStatus, Error> {
         if self.policy.ci {
             return Ok(ProfilePermissionStatus {
@@ -505,6 +506,8 @@ impl Client {
         }
         Ok(())
     }
+    /// Synchronize a pending v2 shared-profile reset with the service.
+    /// Returns `Ok(true)` when no reset is pending or the service confirmed deletion.
     pub fn sync_profile_reset_v2(&self) -> Result<bool, Error> {
         self.reset_profile_with_v2(|url, token| {
             settings_request("DELETE", url, token, &self.tool, None)

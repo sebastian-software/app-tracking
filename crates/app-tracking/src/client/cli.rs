@@ -177,17 +177,29 @@ pub fn default_cache_root(tool: &str) -> Option<PathBuf> {
 /// contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceStatisticsPolicy {
+    /// Whether `DO_NOT_TRACK` is active in the environment.
     pub do_not_track: bool,
+    /// Raw `APP_TRACKING_TELEMETRY` environment value when present.
     pub telemetry: Option<String>,
+    /// Whether the host disabled telemetry via its own flag, config, or environment variable.
     pub host_telemetry_disabled: bool,
+    /// Whether service statistics were disabled via host settings or `APP_TRACKING_SERVICE_STATISTICS`.
     pub host_service_metrics_disabled: bool,
+    /// Whether the user's personal state has reporting disabled.
     pub personal_disabled: bool,
+    /// Whether the active (personal or CI) reporting state is disabled.
     pub active_disabled: bool,
+    /// Saved opt-in decision from the inspected reporting status.
     pub decision: OptInDecision,
+    /// Whether opt-in collection is currently active under the inspected status.
     pub collect_opt_in: bool,
+    /// Whether authenticated remote deletion is currently pending.
     pub deletion_pending: bool,
+    /// Whether saved reporting state could not be inspected safely (fail closed).
     pub state_unavailable: bool,
+    /// Whether a legacy v1 telemetry store vetoes service statistics.
     pub legacy_blocks_service_statistics: bool,
+    /// Whether a legacy v1 telemetry store vetoes standard-mode repository–device statistics.
     pub legacy_blocks_repository_device: bool,
 }
 

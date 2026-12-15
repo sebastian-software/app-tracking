@@ -38,18 +38,25 @@ use wire::{Kind, Request, Response};
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// Invalid origin URL, tool slug, or invocation metadata.
     #[error("invalid telemetry configuration or invocation")]
     Configuration,
+    /// Private local telemetry state directory or file is unavailable or corrupt.
     #[error("private telemetry state unavailable or invalid")]
     State,
+    /// Another process currently holds the telemetry state lock.
     #[error("telemetry state is busy")]
     Busy,
+    /// System clock is outside the supported Unix timestamp range.
     #[error("telemetry clock outside supported range")]
     Clock,
+    /// Operating system cryptographic randomness source failed.
     #[error("secure telemetry randomness unavailable")]
     Randomness,
+    /// A previous expired or unverified identity must be resolved before granting fresh consent.
     #[error("resolve the previous identity before a new consent grant")]
     PreviousIdentity,
+    /// Detached background telemetry worker could not be spawned.
     #[error("background telemetry worker unavailable")]
     Background,
 }
@@ -59,25 +66,37 @@ pub enum Error {
 /// neither retry nor import manufactures a fresh grant.
 #[derive(Debug, Clone, Copy)]
 pub enum Control {
+    /// Save an affirmative informed consent grant for [`CONSENT_REVISION`].
     Enable,
+    /// Record an explicit refusal to enable telemetry.
     Decline,
+    /// Withdraw an active grant and discard unsent local data.
     Withdraw,
+    /// Stop collection and schedule authenticated remote deletion of the installation identity.
     Delete,
+    /// Clear the local grant and request remote deletion so a new identity can later be enabled.
     Reset,
     /// Explicitly acknowledge that remote deletion was not verified. This drops
     /// local authority; a later Enable is a separate affirmative decision.
     ForgetUnverified,
 }
 
+/// Remote deletion lifecycle state for the legacy telemetry installation identity.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DeletionStatus {
+    /// No deletion has been requested.
     #[default]
     None,
+    /// Deletion has been requested locally and is awaiting server confirmation.
     Pending,
+    /// The server confirmed deletion of the installation record.
     Confirmed,
+    /// The server reported no active record for the installation identifier.
     NoActiveRecord,
+    /// No remote installation identity had been registered when deletion was requested.
     NoRemoteIdentity,
+    /// Deletion could not be confirmed remotely before local abandonment or timeout.
     Unverified,
 }
 
@@ -85,19 +104,30 @@ pub enum DeletionStatus {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
+    /// Nothing was due to send or execute.
     Idle,
+    /// Collection or delivery was suppressed by consent or process policy.
     Suppressed,
+    /// A new installation identity was registered with the service.
     Registered,
+    /// One or more queued telemetry batches were accepted by the service.
     Accepted,
+    /// Pending remote deletion completed.
     DeletionComplete,
+    /// Delivery failed transiently and a backoff retry timestamp was scheduled.
     RetryScheduled,
+    /// Delivery paused after a terminal HTTP status from the service.
     Paused,
+    /// A detached background worker was launched to handle due network work.
     BackgroundStarted,
 }
 
+/// Outcome returned by running or scheduling a legacy telemetry step.
 #[derive(Debug, Clone, Serialize)]
 pub struct RunResult {
+    /// Whether the supplied [`Invocation`] was counted in local state.
     pub counted: bool,
+    /// Network or lifecycle action performed (or deferred) during the call.
     pub action: Action,
 }
 
@@ -105,7 +135,9 @@ pub struct RunResult {
 /// Unknown categories collapse to `other`; excluded commands should pass None
 /// to run. Never supply arguments, skill names, arbitrary errors, or paths.
 pub struct Invocation<'a> {
+    /// Bounded host-authored command category label.
     pub command: &'a str,
+    /// Exact installed semantic version string of the host tool.
     pub tool_version: &'a str,
 }
 
@@ -147,19 +179,33 @@ impl Row {
 /// Local inspection only. No credential or raw repository metadata is exposed.
 #[derive(Debug, Serialize)]
 pub struct Status {
+    /// Saved human consent decision.
     pub decision: Decision,
+    /// Effective collection, upload, and deletion permissions for the supplied [`Policy`].
     pub effective: EffectivePolicy,
+    /// Source of the active consent grant, if any.
     pub grant_source: Option<GrantSource>,
+    /// Consent revision recorded for the active grant, if any.
     pub consent_revision: Option<String>,
+    /// RFC 3339 UTC timestamp when the active grant was recorded, if any.
     pub consented_at: Option<String>,
+    /// Execution mode derived from [`Policy::ci`] (`"local"` or `"ci"`).
     pub mode: String,
+    /// Random installation identifier registered for this store, if any.
     pub installation_id: Option<String>,
+    /// Current remote deletion lifecycle status.
     pub deletion: DeletionStatus,
+    /// Number of open invocation dimension buckets awaiting batching.
     pub open_dimensions: usize,
+    /// Number of sealed telemetry batches queued for delivery.
     pub queued_batches: usize,
+    /// Total unsent invocation count across open dimensions and queued batches.
     pub unsent_invocations: u64,
+    /// Total invocations dropped due to local queue capacity limits.
     pub dropped_invocations: u64,
+    /// Earliest Unix epoch millisecond timestamp for the next delivery attempt (`0` when immediately eligible).
     pub next_attempt_ms: u64,
+    /// Terminal HTTP status that paused delivery, if any.
     pub terminal_status: Option<u16>,
 }
 

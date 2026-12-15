@@ -26,8 +26,11 @@ pub enum Interaction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OptInDecision {
+    /// No decision has been recorded yet.
     Undecided,
+    /// The user explicitly granted opt-in permission.
     Granted,
+    /// The user explicitly declined or withdrew opt-in permission.
     Declined,
 }
 
@@ -44,7 +47,9 @@ impl From<Option<bool>> for OptInDecision {
 /// An effective answer to an explicit permission request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionOutcome {
+    /// Permission was granted (either newly or from a saved decision).
     Granted,
+    /// Permission was declined (either newly or from a saved refusal).
     Declined,
     /// No eligible saved answer and no dialog, or the dialog ended without one.
     Unavailable,

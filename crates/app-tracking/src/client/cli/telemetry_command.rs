@@ -21,55 +21,97 @@ use std::path::PathBuf;
 /// Output rendering format for [`execute_telemetry`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputMode {
+    /// Human-readable plain text output.
     Human,
+    /// Machine-readable JSON output.
     Json,
 }
 
 /// Actions for optional additional permissions (`history` and `publication`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeAction {
-    Enable { accept: bool },
+    /// Enable the optional permission after disclosure.
+    Enable {
+        /// Confirm informed consent non-interactively instead of prompting.
+        accept: bool,
+    },
+    /// Withdraw the optional permission.
     Disable,
+    /// Inspect the saved permission status without network I/O.
     Status,
+    /// Synchronize a pending permission change with the service.
     Sync,
 }
 
 /// Actions for shared v2 profile linking (`profile`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileAction {
-    Enable { accept: bool },
+    /// Enable local cross-tool profile linking after disclosure.
+    Enable {
+        /// Confirm informed consent non-interactively instead of prompting.
+        accept: bool,
+    },
+    /// Unlink this tool from the shared local profile.
     Disable,
+    /// Inspect the saved profile linking status without network I/O.
     Status,
+    /// Synchronize pending profile linking or reset changes with the service.
     Sync,
-    Reset { all_tools: bool },
+    /// Queue and synchronize a reset of the shared local profile.
+    Reset {
+        /// Confirm resetting the shared profile across all linked tools on this machine.
+        all_tools: bool,
+    },
 }
 
 /// Full `telemetry` subcommand action tree shared across integrating CLIs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TelemetryAction {
+    /// Inspect current usage reporting, additional permissions, and service statistics.
     Status,
+    /// Preview locally queued unsent usage data (credentials omitted).
     Preview,
-    Enable { accept: bool },
+    /// Enable optional usage reporting after reviewing the disclosure.
+    Enable {
+        /// Confirm informed consent non-interactively instead of prompting.
+        accept: bool,
+    },
+    /// Enable CI usage reporting for an isolated per-job CI state directory.
     EnableCi,
+    /// Disable usage reporting, optional scopes, and service statistics.
     Disable,
+    /// Stop collection and request authenticated deletion of retained server data.
     Delete,
+    /// Synchronize pending permission changes and hand off due background work.
     Sync,
+    /// Manage optional 24-month monthly summary retention.
     History(ScopeAction),
+    /// Manage optional public monthly usage totals.
     Publication(ScopeAction),
+    /// Manage optional local cross-tool profile linking.
     Profile(ProfileAction),
 }
 
 /// Structured status snapshot returned by `telemetry status` and mutating actions.
 #[derive(Debug, Clone, Serialize)]
 pub struct TelemetryStatusSnapshot {
+    /// Registered tool identifier.
     pub tool: String,
+    /// Whether the command ran in a detected CI environment.
     pub ci: bool,
+    /// Core usage-reporting status for the active (personal or CI) client.
     pub usage: Status,
+    /// Status of optional 24-month monthly summary retention.
     pub history: HistoryPermissionStatus,
+    /// Status of optional public monthly usage totals.
     pub publication: PublicUsagePermissionStatus,
+    /// Status of optional local cross-tool profile linking.
     pub profile: ProfilePermissionStatus,
+    /// Whether a shared-profile reset is queued locally and awaiting server confirmation.
     pub profile_reset_pending: bool,
+    /// Whether functional update-request service statistics are currently allowed.
     pub service_statistics_allowed: bool,
+    /// Whether standard-mode repository–device pair statistics are currently allowed.
     pub repository_device_statistics_allowed: bool,
 }
 
@@ -77,12 +119,16 @@ pub struct TelemetryStatusSnapshot {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum TelemetryCommandError {
+    /// Caller-actionable usage or precondition error (for example missing `--accept`).
     #[error("{0}")]
     Usage(String),
+    /// A network synchronization action was requested while offline mode is active.
     #[error("offline mode prevents network synchronization")]
     Offline,
+    /// Underlying reporting client failure.
     #[error(transparent)]
     Client(#[from] Error),
+    /// JSON serialization of the command output failed.
     #[error("failed to serialize telemetry output")]
     Serialization,
 }
@@ -153,61 +199,73 @@ impl HostedCliConfig {
         }
     }
 
+    /// Set the update distribution label (for example `"github"`, `"npm"`, or `"standalone"`).
     pub fn with_distribution(mut self, distribution: impl Into<String>) -> Self {
         self.distribution = distribution.into();
         self
     }
 
+    /// Override the reporting and update service origin (defaults to [`hosted_reporting_origin`]).
     pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
         self.origin = Some(origin.into());
         self
     }
 
+    /// Override the personal reporting state root directory.
     pub fn with_state_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.state_root = Some(root.into());
         self
     }
 
+    /// Override the shared v2 profile root directory.
     pub fn with_shared_profile_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.shared_profile_root = Some(root.into());
         self
     }
 
+    /// Override the update cache root directory.
     pub fn with_cache_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.cache_root = Some(root.into());
         self
     }
 
+    /// Configure a host-specific environment variable name that disables telemetry.
     pub fn with_telemetry_env_var(mut self, name: impl Into<String>) -> Self {
         self.telemetry_env_var = Some(name.into());
         self
     }
 
+    /// Configure a host-specific environment variable name that disables service statistics.
     pub fn with_service_metrics_env_var(mut self, name: impl Into<String>) -> Self {
         self.service_metrics_env_var = Some(name.into());
         self
     }
 
+    /// Configure the environment variable name supplying the isolated per-job CI state directory.
     pub fn with_ci_state_dir_env_var(mut self, name: impl Into<String>) -> Self {
         self.ci_state_dir_env_var = Some(name.into());
         self
     }
 
+    /// Enable or disable offline mode, pausing network I/O while keeping local operations.
     pub fn with_offline(mut self, offline: bool) -> Self {
         self.offline = offline;
         self
     }
 
+    /// Apply a host-level telemetry opt-out flag (for example from a CLI flag or config file).
     pub fn with_host_telemetry_disabled(mut self, disabled: bool) -> Self {
         self.host_telemetry_disabled = disabled;
         self
     }
 
+    /// Apply a host-level service-statistics opt-out flag.
     pub fn with_host_service_metrics_disabled(mut self, disabled: bool) -> Self {
         self.host_service_metrics_disabled = disabled;
         self
     }
 
+    /// Control whether interactive terminal dialogs are allowed when stdin and stderr are terminals.
     pub fn with_interactive(mut self, interactive: bool) -> Self {
         self.interactive = interactive;
         self

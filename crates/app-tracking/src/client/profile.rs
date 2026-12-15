@@ -8,6 +8,7 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// Current consent revision identifier for local cross-tool profile linking.
 pub const PROFILE_CONSENT_REVISION: &str = "profile-linking-v1";
 
 /// The same disclosure is used by terminal dialogs and host settings commands.
@@ -22,10 +23,14 @@ pub(super) struct ProfileChoice {
     pub confirmed: bool,
     pub profile_id: Option<String>,
 }
+/// Saved local status for optional cross-tool profile linking.
 #[derive(Debug, Clone, Serialize)]
 pub struct ProfilePermissionStatus {
+    /// Current saved opt-in decision for cross-tool profile linking.
     pub decision: super::OptInDecision,
+    /// The saved linking choice has not received an exact server acknowledgement.
     pub pending: bool,
+    /// A shared-profile reset is queued locally and awaiting server acknowledgement.
     pub reset_pending: bool,
 }
 #[derive(Serialize, Deserialize)]
@@ -285,6 +290,7 @@ impl Client {
         store.state.job = None;
         store.save()
     }
+    /// Inspect the saved v1 cross-tool profile linking status without network I/O.
     pub fn profile_status(&self) -> Result<ProfilePermissionStatus, Error> {
         if self.policy.ci {
             return Ok(ProfilePermissionStatus {
@@ -484,6 +490,8 @@ impl Client {
         }
         Ok(())
     }
+    /// Synchronize a pending v1 shared-profile reset with the service.
+    /// Returns `Ok(true)` when no reset is pending or the service confirmed deletion.
     pub fn sync_profile_reset(&self) -> Result<bool, Error> {
         self.reset_profile_with(|url, token| {
             settings_request("DELETE", url, token, &self.tool, None)

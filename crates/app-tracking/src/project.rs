@@ -381,6 +381,7 @@ impl fmt::Debug for Origin {
 /// Debug output never includes metadata, credentials, URLs, or local paths.
 #[derive(Clone)]
 pub struct RepositoryContext {
+    /// Raw Git `remote.origin.url` lookup result for the repository checkout.
     pub origin: Origin,
     /// Complete package.json text, used only when origin is confirmed absent.
     pub package_json: Option<String>,

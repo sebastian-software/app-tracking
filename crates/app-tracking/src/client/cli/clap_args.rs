@@ -11,6 +11,7 @@ use clap::{Args, Subcommand};
 /// Embeddable `clap` arguments for a host's `telemetry` subcommand.
 #[derive(Debug, Clone, Args)]
 pub struct TelemetryCommand {
+    /// Selected `telemetry` subcommand; defaults to `status` when omitted.
     #[command(subcommand)]
     pub action: Option<TelemetrySubcommand>,
 }
@@ -47,6 +48,7 @@ pub enum TelemetrySubcommand {
 /// Arguments for `telemetry history` and `telemetry publication`.
 #[derive(Debug, Clone, Args)]
 pub struct ScopeCommand {
+    /// Selected scope subcommand; defaults to `status` when omitted.
     #[command(subcommand)]
     pub action: Option<ScopeSubcommand>,
 }
@@ -71,6 +73,7 @@ pub enum ScopeSubcommand {
 /// Arguments for `telemetry profile`.
 #[derive(Debug, Clone, Args)]
 pub struct ProfileCommand {
+    /// Selected profile subcommand; defaults to `status` when omitted.
     #[command(subcommand)]
     pub action: Option<ProfileSubcommand>,
 }

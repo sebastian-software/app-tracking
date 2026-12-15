@@ -23,6 +23,8 @@
 //! # Ok(())
 //! # }
 //! ```
+#![warn(missing_docs)]
+
 mod cache;
 pub mod client;
 pub use client::cli;
@@ -103,7 +105,9 @@ fn slug(value: &str, limit: usize) -> bool {
 /// Guidance is supplied and rendered by the host, never received as a command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Update {
+    /// Latest available semantic version string reported by the update service.
     pub latest_version: String,
+    /// HTTPS URL pointing to the release notes or download page.
     pub release_url: String,
     /// The service marked this result stale, or local retention passed one hour.
     pub stale: bool,
@@ -114,16 +118,22 @@ pub struct Update {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// Origin URL, tool slug, semantic version, or system clock is invalid.
     #[error("invalid update-check configuration")]
     InvalidConfiguration,
+    /// Local update cache directory or state file could not be read or written.
     #[error("update cache unavailable")]
     Cache,
+    /// Update HTTP request failed or exceeded [`NETWORK_BUDGET`].
     #[error("update request failed or exceeded its deadline")]
     Network,
+    /// Update service returned an unexpected HTTP status code.
     #[error("update service returned HTTP {0}")]
     HttpStatus(u16),
+    /// Update service response failed schema, version, or URL validation.
     #[error("invalid update response")]
     InvalidResponse,
+    /// Detached background update worker could not be spawned.
     #[error("background update worker unavailable")]
     Background,
 }

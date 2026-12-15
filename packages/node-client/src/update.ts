@@ -46,6 +46,7 @@ export class UpdateClient {
   #resource: string;
   #directory: string;
   #path: string;
+  /** Validate options and compute the private cache path without disk or network I/O. */
   constructor(options: UpdateClientOptions) {
     const slug = (s: unknown, limit: number) =>
       typeof s === "string" && s.length <= limit && /^[a-z]/.test(s) && !/[^a-z0-9-]/.test(s);
@@ -90,10 +91,14 @@ export class UpdateClient {
       throw new UpdateError("Configuration");
     }
   }
-  /** One attempt when due; await completion or cancel and await rejection before exit. */
+  /**
+   * Perform one eligible update check when due and return an unthrottled notice
+   * if a newer release exists. Await completion or cancel and await rejection before exit.
+   */
   async check(
     mode: UpdateMode,
     options: {
+      /** Optional `AbortSignal` to cancel an in-flight update check. */
       signal?: AbortSignal;
       /** Supply a Git origin only when the host allows standard-mode collection.
        * The callback runs only for a due network request from a stable version

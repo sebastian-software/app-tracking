@@ -1,19 +1,23 @@
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
+/// Current consent revision identifier for core usage reporting.
 pub const CONSENT_REVISION: &str = "telemetry-v1";
 
 /// Host-resolved environment/configuration. No environment is read implicitly.
 /// There is deliberately no TTY, JSON, agent, or repository-enable flag.
 #[derive(Default, Clone)]
 pub struct Policy {
+    /// Whether `DO_NOT_TRACK` is enabled in the process environment.
     pub do_not_track: bool,
+    /// Whether the host disabled telemetry via its own flag, config, or environment variable.
     pub host_disabled: bool,
     /// APP_TRACKING_TELEMETRY: absent or `on` permits evaluating consent;
     /// `off` or an unrecognized value vetoes collection and discards unsent data.
     pub telemetry: Option<String>,
     /// APP_TRACKING_CONSENT, exactly `telemetry-v1`, is an informed process grant.
     pub environment_consent: Option<String>,
+    /// Whether the process is running in a detected CI environment.
     pub ci: bool,
     /// APP_TRACKING_CI, exactly `telemetry-v1`.
     pub ci_revision: Option<String>,
@@ -48,27 +52,39 @@ impl Policy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
+    /// No consent decision has been recorded yet.
     #[default]
     Undecided,
+    /// Telemetry was explicitly enabled for the current consent revision.
     Enabled,
+    /// Telemetry was explicitly declined.
     Declined,
+    /// A previously granted consent was withdrawn.
     Withdrawn,
+    /// A previous consent grant expired and requires renewal after identity cleanup.
     Expired,
 }
 
+/// Origin of an active telemetry consent grant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GrantSource {
+    /// Consent was explicitly saved in local state via a host control.
     Explicit,
+    /// Consent was supplied for this process via `APP_TRACKING_CONSENT`.
     Environment,
 }
 
 /// Inspectable effective policy; `reason` is a fixed vocabulary, never input.
 #[derive(Debug, Clone, Serialize)]
 pub struct EffectivePolicy {
+    /// Whether new invocations may be counted locally.
     pub collect: bool,
+    /// Whether queued batches may be uploaded to the service.
     pub upload: bool,
+    /// Whether a pending remote deletion request may be sent to the service.
     pub delete: bool,
+    /// Fixed machine-readable reason code explaining the resolved policy.
     pub reason: &'static str,
 }
 
