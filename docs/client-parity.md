@@ -113,6 +113,27 @@ lock contract are unchanged. Rust covers its unified and legacy v1 stores; Node
 covers its unified store. Both have a regression test that observes the file
 across inspection, counting, and a repeated veto.
 
+## Worker retries, batch caps, withdrawal confirmation, and clock rollback
+
+Both clients share the worker retry contract in `contracts/worker-retry.json`
+(mirrored unchanged into `crates/app-tracking/fixtures/worker-retry.json`):
+
+- Completed deletion acknowledgements (`204` empty body or `404 installation_not_found`
+  with `Cache-Control: no-store`) are generation-checked and mark withdrawn
+  `history`, `public_usage`/`publicUsage`, `profile`, and Rust `profile_v2`
+  choices as confirmed so status no longer reports them as pending sync.
+- Multi-page deletion responses (`202` with `Cache-Control: no-store` and
+  `{"status":"pending"}`) reset failure backoff and schedule the next page after
+  at least 60 seconds (or a larger bounded `Retry-After`). Real deletion and
+  upload failures increment the shared exponential backoff (`1, 5, 30, 60, 360,
+  1440` minutes), combined with any valid integer `Retry-After` on `429`/`503`
+  clamped to `[60, 86400]` seconds using the later deadline.
+- Both clients enforce the 64-row, 60,000-byte, and 10,000,000 total-count caps
+  when closing event batches.
+- Both clients clamp `next_attempt`/`nextAttempt` to at most one day ahead on
+  clock rollback and treat future identity activity timestamps as current so
+  active grants and uploads do not stall.
+
 ## Intentional legacy v1 exception
 
 Rust retains its legacy v1 profile controls and files. That format uses an OS

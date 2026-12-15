@@ -425,4 +425,68 @@ export function closeBatch(state: State, tool: string, ci: boolean): void {
   for (const key of keys) delete state.open[key];
 }
 
+export const BACKOFF_SECONDS = [60, 300, 1800, 3600, 21600, 86400] as const;
+const MIN_RETRY_AFTER_SECONDS = 60;
+const MAX_RETRY_AFTER_SECONDS = 86_400;
+
+export type DeletionOutcome =
+  | { kind: "complete" }
+  | { kind: "pending"; retryAfterMs?: number }
+  | { kind: "failed"; retryAfterMs?: number };
+
+export function parseRetryAfterMs(
+  status: number | undefined,
+  header: string | string[] | undefined,
+): number | undefined {
+  if (status !== 202 && status !== 429 && status !== 503) return undefined;
+  const raw = Array.isArray(header) ? header[0] : header;
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!/^[0-9]+$/.test(trimmed)) return undefined;
+  const parsed = Number.parseInt(trimmed, 10);
+  const seconds = Number.isFinite(parsed)
+    ? Math.min(Math.max(parsed, MIN_RETRY_AFTER_SECONDS), MAX_RETRY_AFTER_SECONDS)
+    : MAX_RETRY_AFTER_SECONDS;
+  return seconds * 1000;
+}
+
+export function classifyDeletionResponse(
+  status: number | undefined,
+  cacheControl: string | string[] | undefined,
+  retryAfter: string | string[] | undefined,
+  body: string,
+): DeletionOutcome {
+  const retryAfterMs = parseRetryAfterMs(status, retryAfter);
+  if (cacheControl !== "no-store") return { kind: "failed", retryAfterMs };
+  if (status === 204 && body === "") return { kind: "complete" };
+  if (status === 404) {
+    try {
+      if (JSON.parse(body)?.error?.code === "installation_not_found") return { kind: "complete" };
+    } catch {
+      /* invalid JSON body */
+    }
+    return { kind: "failed", retryAfterMs };
+  }
+  if (status === 202) {
+    try {
+      if (JSON.parse(body)?.status === "pending") return { kind: "pending", retryAfterMs };
+    } catch {
+      /* invalid JSON body */
+    }
+    return { kind: "failed", retryAfterMs };
+  }
+  return { kind: "failed", retryAfterMs };
+}
+
+export function applyFailureDelay(
+  state: Pick<State, "failures" | "nextAttempt">,
+  timestamp: number,
+  retryAfterMs?: number,
+): void {
+  state.failures++;
+  const backoffMs = BACKOFF_SECONDS[Math.min(state.failures - 1, 5)] * 1000;
+  const delayMs = retryAfterMs !== undefined ? Math.max(backoffMs, retryAfterMs) : backoffMs;
+  state.nextAttempt = timestamp + delayMs;
+}
+
 export const statePath = (directory: string) => join(directory, "state.json");

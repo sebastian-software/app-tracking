@@ -798,3 +798,77 @@ fn inspection_and_vetoes_write_state_only_when_it_changes() {
     assert_eq!(c.status().unwrap().open_dimensions, 0);
     assert_eq!(writes(), counted + 2);
 }
+
+#[test]
+fn close_caps_batch_total_count_at_ten_million() {
+    let directory = tempfile::tempdir().unwrap();
+    let metric = Metric::counter("high", Collection::OptIn)
+        .unwrap()
+        .dimension(
+            "bucket",
+            &[
+                "b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10",
+            ],
+        )
+        .unwrap();
+    let c = Client::new(
+        "https://updates.example.com",
+        directory.path(),
+        "dalo",
+        "1.0.0",
+        [metric],
+    )
+    .unwrap();
+    c.set_opt_in(true).unwrap();
+    for index in 0..11 {
+        let bucket = format!("b{index}");
+        assert_eq!(
+            c.record("high", || [("bucket".into(), bucket)].into())
+                .unwrap(),
+            Recorded::Counted
+        );
+    }
+    let mut store = Store::open(&c, false).unwrap().unwrap();
+    for row in store.state.open.values_mut() {
+        row.count = 1_000_000;
+    }
+    store.state.close(&c).unwrap();
+    assert_eq!(store.state.batches.len(), 1);
+    assert_eq!(store.state.open.len(), 1);
+    let body: serde_json::Value = serde_json::from_str(&store.state.batches[0].body).unwrap();
+    let rows = body["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 10);
+    let total: u64 = rows.iter().map(|r| r["count"].as_u64().unwrap()).sum();
+    assert_eq!(total, 10_000_000);
+    store.save().unwrap();
+    drop(store);
+    // Reopening validates the capped batch cleanly.
+    assert_eq!(c.status().unwrap().queued_batches, 1);
+}
+
+#[test]
+fn clock_rollback_clamps_next_attempt_and_keeps_future_grant_effective() {
+    let directory = tempfile::tempdir().unwrap();
+    let c = client(directory.path());
+    c.set_opt_in(true).unwrap();
+    let future = now().unwrap() + 10 * 86_400_000;
+    {
+        let mut store = Store::open(&c, false).unwrap().unwrap();
+        let identity = store.state.identity.as_mut().unwrap();
+        identity.consented_at = future;
+        store.state.next_attempt = future;
+        store.save().unwrap();
+    }
+    // Future consented_at must not disable an active grant.
+    let status = c.status().unwrap();
+    assert!(status.opt_in);
+    assert!(status.collect_opt_in);
+    assert_eq!(c.record("rich", values).unwrap(), Recorded::Counted);
+
+    // Scheduling clamps a far-future next_attempt back to at most one day ahead.
+    let before = now().unwrap();
+    assert!(!c.schedule(|_| Ok(())).unwrap());
+    let store = Store::open(&c, false).unwrap().unwrap();
+    assert!(store.state.next_attempt <= before + 86_400_000 + 5_000);
+    assert!(store.state.next_attempt >= before + 86_400_000 - 5_000);
+}

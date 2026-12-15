@@ -4,6 +4,80 @@ use std::time::{Duration, Instant};
 
 pub const BACKGROUND_WORKER_ARGUMENT: &str = "--app-tracking-events-worker-v1";
 
+const BACKOFF_SECONDS: [u64; 6] = [60, 300, 1800, 3600, 21600, 86400];
+const MIN_RETRY_AFTER_SECONDS: u64 = 60;
+const MAX_RETRY_AFTER_SECONDS: u64 = 86_400;
+const DAY_MS: u64 = 86_400_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DeletionOutcome {
+    Complete,
+    Pending { retry_after_ms: Option<u64> },
+    Failed { retry_after_ms: Option<u64> },
+}
+
+pub(super) fn parse_retry_after_ms(status: u16, header: Option<&str>) -> Option<u64> {
+    if !matches!(status, 202 | 429 | 503) {
+        return None;
+    }
+    let trimmed = header?.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let seconds = trimmed
+        .parse::<u64>()
+        .unwrap_or(MAX_RETRY_AFTER_SECONDS)
+        .clamp(MIN_RETRY_AFTER_SECONDS, MAX_RETRY_AFTER_SECONDS);
+    Some(seconds.saturating_mul(1000))
+}
+
+pub(super) fn classify_deletion_response(
+    status: u16,
+    cache_control: Option<&str>,
+    retry_after: Option<&str>,
+    body: &str,
+) -> DeletionOutcome {
+    let retry_after_ms = parse_retry_after_ms(status, retry_after);
+    if cache_control != Some("no-store") {
+        return DeletionOutcome::Failed { retry_after_ms };
+    }
+    match status {
+        204 if body.is_empty() => DeletionOutcome::Complete,
+        404 => {
+            if serde_json::from_str::<serde_json::Value>(body)
+                .ok()
+                .is_some_and(|value| value["error"]["code"] == "installation_not_found")
+            {
+                DeletionOutcome::Complete
+            } else {
+                DeletionOutcome::Failed { retry_after_ms }
+            }
+        }
+        202 => {
+            if serde_json::from_str::<serde_json::Value>(body)
+                .ok()
+                .is_some_and(|value| value["status"] == "pending")
+            {
+                DeletionOutcome::Pending { retry_after_ms }
+            } else {
+                DeletionOutcome::Failed { retry_after_ms }
+            }
+        }
+        _ => DeletionOutcome::Failed { retry_after_ms },
+    }
+}
+
+pub(super) fn apply_failure_delay(
+    failures: &mut u32,
+    timestamp: u64,
+    retry_after_ms: Option<u64>,
+) -> u64 {
+    *failures = failures.saturating_add(1);
+    let backoff_ms = BACKOFF_SECONDS[failures.saturating_sub(1).min(5) as usize] * 1000;
+    let delay_ms = retry_after_ms.map_or(backoff_ms, |ra| backoff_ms.max(ra));
+    timestamp.saturating_add(delay_ms)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt {
@@ -51,8 +125,12 @@ impl Client {
         };
         let network = store.network_guard()?;
         let timestamp = now()?;
-        store.state.prune(timestamp / 86_400_000);
+        store.state.prune(timestamp / DAY_MS);
+        if store.state.next_attempt > timestamp.saturating_add(DAY_MS) {
+            store.state.next_attempt = timestamp.saturating_add(DAY_MS);
+        }
         if timestamp < store.state.next_attempt {
+            store.save()?;
             return Ok(false);
         }
         if store.state.deleting {
@@ -106,7 +184,7 @@ impl Client {
         if self.deliver_deletion(nonce)? {
             return Ok(true);
         }
-        self.deliver(nonce, |body, token| {
+        self.deliver_with_retry_after(nonce, |body, token| {
             let agent: ureq::Agent = crate::wire::http_config()
                 .timeout_global(Some(Duration::from_secs(5)))
                 .max_redirects(0)
@@ -123,22 +201,31 @@ impl Client {
                 request = request.header("Authorization", format!("Bearer {token}"));
             }
             let Ok(mut response) = request.send(body.as_bytes()) else {
-                return None;
+                return (None, None);
             };
-            if response.status().as_u16() != 200
+            let status = response.status().as_u16();
+            let retry_after = parse_retry_after_ms(
+                status,
+                response
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok()),
+            );
+            if status != 200
                 || response
                     .headers()
                     .get("cache-control")
                     .is_none_or(|v| v != "no-store")
             {
-                return None;
+                return (None, retry_after);
             }
-            response
+            let text = response
                 .body_mut()
                 .with_config()
                 .limit(2048)
                 .read_to_string()
-                .ok()
+                .ok();
+            (text, retry_after)
         })
     }
 
@@ -157,7 +244,8 @@ impl Client {
             return Ok(false);
         }
         let timestamp = now()?;
-        let valid = job.generation == store.state.generation
+        let generation = job.generation;
+        let valid = generation == store.state.generation
             && timestamp >= job.created
             && timestamp - job.created <= 30_000
             && store.state.deleting;
@@ -183,58 +271,102 @@ impl Client {
             .header("Authorization", format!("Bearer {}", identity.token))
             .header("App-Tracking-Tool", &self.tool)
             .call();
-        let mut store = claim_store(self)?.ok_or(Error::State)?;
-        let complete = response.is_ok_and(|mut r| {
-            if r.headers()
-                .get("cache-control")
-                .is_none_or(|value| value != "no-store")
-            {
-                return false;
-            }
-            if r.status().as_u16() == 204 {
-                return r
+        let outcome = match response {
+            Ok(mut r) => {
+                let status = r.status().as_u16();
+                let cache_control = r
+                    .headers()
+                    .get("cache-control")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned);
+                let retry_after = r
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned);
+                let limit = if status == 204 { 1 } else { 2048 };
+                let body = r
                     .body_mut()
                     .with_config()
-                    .limit(1)
-                    .read_to_vec()
-                    .is_ok_and(|body| body.is_empty());
+                    .limit(limit)
+                    .read_to_string()
+                    .ok();
+                match body {
+                    Some(text) => classify_deletion_response(
+                        status,
+                        cache_control.as_deref(),
+                        retry_after.as_deref(),
+                        &text,
+                    ),
+                    None => DeletionOutcome::Failed {
+                        retry_after_ms: parse_retry_after_ms(status, retry_after.as_deref()),
+                    },
+                }
             }
-            if r.status().as_u16() != 404 {
-                return false;
+            Err(_) => DeletionOutcome::Failed {
+                retry_after_ms: None,
+            },
+        };
+        let mut store = claim_store(self)?.ok_or(Error::State)?;
+        if store.state.generation == generation {
+            match outcome {
+                DeletionOutcome::Complete => {
+                    store.state.identity = None;
+                    store.state.deleting = false;
+                    store.state.failures = 0;
+                    if let Some(profile) = &mut store.state.profile {
+                        profile.enabled = false;
+                        profile.profile_id = None;
+                        profile.confirmed = true;
+                    }
+                    if let Some(profile) = &mut store.state.profile_v2 {
+                        profile.enabled = false;
+                        profile.profile_id = None;
+                        profile.confirmed = true;
+                    }
+                    if let Some(public) = &mut store.state.public_usage {
+                        public.enabled = false;
+                        public.confirmed = true;
+                    }
+                    if let Some(history) = &mut store.state.history {
+                        history.enabled = false;
+                        history.confirmed = true;
+                    }
+                    let delay = if store.state.batches.is_empty() && store.state.open.is_empty() {
+                        DAY_MS
+                    } else {
+                        60_000
+                    };
+                    store.state.next_attempt = timestamp.saturating_add(delay);
+                }
+                DeletionOutcome::Pending { retry_after_ms } => {
+                    store.state.failures = 0;
+                    store.state.next_attempt =
+                        timestamp.saturating_add(retry_after_ms.unwrap_or(60_000).max(60_000));
+                }
+                DeletionOutcome::Failed { retry_after_ms } => {
+                    store.state.next_attempt =
+                        apply_failure_delay(&mut store.state.failures, timestamp, retry_after_ms);
+                }
             }
-            r.body_mut()
-                .with_config()
-                .limit(2048)
-                .read_to_string()
-                .ok()
-                .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
-                .is_some_and(|value| value["error"]["code"] == "installation_not_found")
-        });
-        if complete {
-            store.state.identity = None;
-            store.state.deleting = false;
-            if let Some(profile) = &mut store.state.profile {
-                profile.enabled = false;
-                profile.profile_id = None;
-                profile.confirmed = true;
-            }
-            if let Some(public) = &mut store.state.public_usage {
-                public.enabled = false;
-                public.confirmed = true;
-            }
-            if let Some(history) = &mut store.state.history {
-                history.enabled = false;
-                history.confirmed = true;
-            }
+            store.save()?;
         }
-        store.save()?;
-        Ok(complete)
+        Ok(matches!(outcome, DeletionOutcome::Complete))
     }
 
+    #[cfg(test)]
     pub(super) fn deliver(
         &self,
         nonce: &str,
         send: impl FnOnce(&str, Option<&str>) -> Option<String>,
+    ) -> Result<bool, Error> {
+        self.deliver_with_retry_after(nonce, |body, token| (send(body, token), None))
+    }
+
+    fn deliver_with_retry_after(
+        &self,
+        nonce: &str,
+        send: impl FnOnce(&str, Option<&str>) -> (Option<String>, Option<u64>),
     ) -> Result<bool, Error> {
         if nonce.len() != 64
             || !nonce
@@ -292,7 +424,7 @@ impl Client {
         drop(store);
         // Keep the network lock through acknowledgement. Controls cannot report
         // a completed withdrawal while this request is still able to start.
-        let response = send(&batch.body, token.as_deref());
+        let (response, retry_after_ms) = send(&batch.body, token.as_deref());
         let accepted = response
             .and_then(|body| serde_json::from_str::<Receipt>(&body).ok())
             .is_some_and(|r| {
@@ -309,16 +441,14 @@ impl Client {
                 store.state.batches.retain(|b| b.id != batch_id);
                 store.state.failures = 0;
                 let delay = if store.state.batches.is_empty() && store.state.open.is_empty() {
-                    86_400_000
+                    DAY_MS
                 } else {
                     60_000
                 };
                 store.state.next_attempt = timestamp.saturating_add(delay);
             } else {
-                store.state.failures = store.state.failures.saturating_add(1);
-                let seconds = [60, 300, 1800, 3600, 21600, 86400]
-                    [store.state.failures.saturating_sub(1).min(5) as usize];
-                store.state.next_attempt = timestamp.saturating_add(seconds * 1000);
+                store.state.next_attempt =
+                    apply_failure_delay(&mut store.state.failures, timestamp, retry_after_ms);
             }
             store.save()?;
         }
