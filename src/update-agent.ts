@@ -1,5 +1,7 @@
 // Match only public, stable product versions. Never forward a raw User-Agent.
 const stableVersion = /^(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}$/;
+// Match migration 0022's plausible release bounds (0.0.1 through 99.99.999).
+const reportableVersion = /^(?:0|[1-9][0-9]?)\.(?:0|[1-9][0-9]?)\.(?:0|[1-9][0-9]{0,2})$/;
 
 export function canonicalProduct(tool: string): string {
   return tool
@@ -10,6 +12,12 @@ export function canonicalProduct(tool: string): string {
 
 export function isStableVersion(value: unknown): value is string {
   return typeof value === "string" && stableVersion.exec(value)?.[0] === value;
+}
+
+export function isReportableVersion(value: unknown): value is string {
+  return (
+    typeof value === "string" && value !== "0.0.0" && reportableVersion.exec(value)?.[0] === value
+  );
 }
 
 const platformVersion =
@@ -48,7 +56,7 @@ export function parseUpdateAgent(product: string, agent: string | null): ParsedU
   const match = /^([^ ]+)(?: \(([^ ()]+)(?:; ci=([01])(?:; nodejs\/([1-9][0-9]{0,2}))?)?\))?$/.exec(
     rest,
   );
-  if (!match || match[0] !== rest || !isStableVersion(match[1])) return {};
+  if (!match || match[0] !== rest || !isReportableVersion(match[1])) return {};
   const [, clientVersion, platform, ci, nodejs] = match;
   if (platform === undefined) return { clientVersion };
   if (!isUpdatePlatform(platform)) return {};

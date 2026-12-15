@@ -17,10 +17,12 @@ the running stable version. Rust and Node send `<Product>/<version>` (using the
 tool's canonical product token, e.g., `Palamedes/2.1.1`, `Dalo/1.4.2`,
 `Ardo/0.9.0`) when service statistics are allowed. The service accepts only that
 exact User-Agent shape for the requested route's tool and three canonical
-decimal version components; storage further enforces plausible release bounds
-(`0.0.1` through `99.99.999`, excluding `0.0.0`) before recording a version
-bucket. Older clients, mismatched products, prereleases, implausible version
-numbers, and custom build metadata are excluded from the version breakdown.
+decimal version components within plausible release bounds (`0.0.1` through
+`99.99.999`, excluding `0.0.0`), enforced by both the service parser/storage
+adapter and the database before recording a version bucket. Older clients,
+mismatched products, prereleases, implausible version numbers, and custom build
+metadata still increment the base route counter but are excluded from the
+version breakdown.
 
 Eligible clients also attach the OS platform and version, for example
 `Dalo/1.4.2 (macos/15.5)` or `Palamedes/2.1.1 (macos/15.5)`. The OS breakdown

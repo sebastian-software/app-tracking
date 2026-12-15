@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
-import { psql } from "../../scripts/storage/psql.ts";
+import { psql, quote } from "../../scripts/storage/psql.ts";
+import { createHandler } from "../../src/handler.ts";
 import {
   checkedServiceRequests,
   type ServiceRequestResult,
 } from "../../src/reporting/service-requests.ts";
+import { createServiceMetrics } from "../../src/service-metrics.ts";
+import { createStorage } from "../../src/storage/database.ts";
+import { metricsDocument, NOW, path, request } from "../helpers.ts";
 import { withServicePairLock } from "./lock.ts";
 
 // Every counter mutation is rolled back, including when the test fails. No
@@ -176,6 +180,119 @@ export async function serviceMetricsIntegration(admin: string, runtime: string, 
   ).split("\n");
   for (const line of implausible) assert.equal(JSON.parse(line).error, "invalid_request");
 
+  // Exercise the observer-to-storage path against real PostgreSQL (#245): out-of-bounds
+  // client versions route to count_version_request_v1 so base counts increment once without
+  // false storage errors, while the valid 99.99.999 upper boundary records breakdowns.
+  const emitted: { query: string; params: (string | null)[] }[] = [];
+  let writeFailures = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    emitted.push(JSON.parse(String(init?.body)));
+    return Response.json({
+      fields: [{ name: "result", dataTypeID: 3802 }],
+      rows: [[JSON.stringify({ status: "counted" })]],
+      rowCount: 1,
+      command: "SELECT",
+      rowAsArray: true,
+    });
+  };
+  try {
+    const pending: Promise<unknown>[] = [];
+    const storage = createStorage(
+      "postgresql://synthetic:synthetic@fixture.pg.psdb.cloud/postgres",
+    );
+    const observer = createServiceMetrics(
+      () => storage,
+      (work) => {
+        pending.push(work);
+      },
+      () => {
+        writeFailures++;
+      },
+    );
+    const handle = createHandler(
+      { now: () => NOW, fetch: async () => Response.json(metricsDocument()) },
+      observer,
+    );
+    const requests: Record<string, string>[] = [
+      {
+        "User-Agent": "Dalo/0.0.0 (macos/15.5; ci=0)",
+        "App-Tracking-Repository-Device": "ed".repeat(32),
+      },
+      { "User-Agent": "Dalo/100.0.0" },
+      { "User-Agent": "Dalo/1.100.0 (macos/15.5; ci=1; nodejs/24)" },
+      { "User-Agent": "Dalo/1.0.1000" },
+      {
+        "User-Agent": "Dalo/99.99.999 (macos/15.5; ci=0)",
+        "App-Tracking-Repository-Device": "fe".repeat(32),
+      },
+      { "User-Agent": "Dalo/100.0.0", DNT: "1" },
+      { "User-Agent": "Dalo/99.99.999", "Sec-GPC": "1" },
+    ];
+    for (const headers of requests) {
+      assert.equal((await handle(request(path, { headers }))).status, 200);
+    }
+    await Promise.all(pending);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(writeFailures, 0);
+  assert.equal(emitted.length, 5);
+  const emittedSql = emitted.map(({ query, params }) => {
+    if (query === "SELECT app_tracking.count_version_request_v1($1,$2,$3,$4) AS result") {
+      const [tool, distribution, channel, status] = params;
+      assert.ok(tool && distribution && channel && status && /^[0-9]+$/.test(status));
+      return `SELECT app_tracking.count_version_request_v1(${quote(tool)},${quote(distribution)},${quote(channel)},${status});`;
+    }
+    if (
+      query ===
+      "SELECT app_tracking.count_tool_service_request_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result"
+    ) {
+      const [tool, distribution, channel, status, version, platform, ci, nodejs, pair] = params;
+      assert.ok(tool && distribution && channel && status && /^[0-9]+$/.test(status));
+      assert.ok(ci === null || ci === "true" || ci === "false");
+      assert.ok(nodejs === null || /^[0-9]+$/.test(nodejs));
+      return `SELECT app_tracking.count_tool_service_request_v1(${quote(tool)},${quote(distribution)},${quote(channel)},${status},${version === null ? "NULL" : quote(version)},${platform === null ? "NULL" : quote(platform)},${ci ?? "NULL"},${nodejs ?? "NULL"},${pair === null ? "NULL" : quote(pair)});`;
+    }
+    assert.fail(`Unexpected storage query: ${query}`);
+  });
+  const boundaryLines = (
+    await psql(
+      admin,
+      `BEGIN; SET LOCAL ROLE "${owner}";
+      SELECT app_tracking.admin_service_requests_v1(CURRENT_DATE,CURRENT_DATE+1,'dalo');
+      ${emittedSql.join("\n      ")}
+      SELECT app_tracking.admin_service_requests_v1(CURRENT_DATE,CURRENT_DATE+1,'dalo');
+      ROLLBACK;`,
+    )
+  ).split("\n");
+  const boundaryBefore = JSON.parse(boundaryLines[0]!) as ServiceRequestResult;
+  for (let i = 1; i <= emitted.length; i++) {
+    assert.equal(JSON.parse(boundaryLines[i]!).status, "counted");
+  }
+  const boundaryAfter = JSON.parse(boundaryLines[emitted.length + 1]!) as ServiceRequestResult;
+  assert.equal(sum(boundaryAfter) - sum(boundaryBefore), 5n);
+  assert.equal(
+    versionCount(boundaryAfter, "dalo", "99.99.999") -
+      versionCount(boundaryBefore, "dalo", "99.99.999"),
+    1n,
+  );
+  for (const outOfBounds of ["0.0.0", "100.0.0", "1.100.0", "1.0.1000"]) {
+    assert.equal(versionCount(boundaryAfter, "dalo", outOfBounds), 0n);
+  }
+  assert.equal(
+    platformCount(boundaryAfter, "macos/15.5") - platformCount(boundaryBefore, "macos/15.5"),
+    1n,
+  );
+  assert.equal(contextCount(boundaryAfter, "ci/no") - contextCount(boundaryBefore, "ci/no"), 1n);
+  assert.equal(contextCount(boundaryAfter, "ci/yes") - contextCount(boundaryBefore, "ci/yes"), 0n);
+  assert.equal(
+    contextCount(boundaryAfter, "nodejs/24") - contextCount(boundaryBefore, "nodejs/24"),
+    0n,
+  );
+  assert.equal(pairCount(boundaryAfter, "dalo") - pairCount(boundaryBefore, "dalo"), 1n);
+  checkedServiceRequests(boundaryAfter, { ...boundaryAfter.period, tool: "dalo" });
+
   // Breakdown lock contention must not roll back the base route count, and existing
   // repository-device pairs must bypass the per-tool lock via EXISTS (#181).
   await withServicePairLock(admin, "ardo", async () => {
@@ -217,7 +334,7 @@ export async function serviceMetricsIntegration(admin: string, runtime: string, 
   );
   return {
     status: "passed",
-    checks: 52,
+    checks: 69,
     scope: "transaction-rolled-back generalized service aggregates and actual role boundaries",
   };
 }
