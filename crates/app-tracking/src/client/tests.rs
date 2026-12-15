@@ -1044,3 +1044,201 @@ fn unsticky_world_writable_parent_directory_is_rejected() {
     c.set_opt_in(true).unwrap();
     assert!(c.status().unwrap().opt_in);
 }
+
+#[test]
+fn queue_epoch_prevents_double_counting_after_failed_queue_removal_or_replacement() {
+    let writes = || super::state::STATE_WRITES.with(std::cell::Cell::get);
+
+    // 1. Failed queue.json removal after sealing a full batch:
+    let dir1 = tempfile::tempdir().unwrap();
+    let c1 = client(dir1.path());
+    c1.set_opt_in(true).unwrap();
+    let after_opt_in = writes();
+    assert_eq!(c1.record("rich", values).unwrap(), Recorded::Counted);
+    assert_eq!(c1.record("rich", values).unwrap(), Recorded::Counted);
+    // Ordinary increments must still avoid rewriting durable state.json.
+    assert_eq!(writes(), after_opt_in);
+
+    let queue_path = c1.directory.join("queue.json");
+    let stale_queue = std::fs::read(&queue_path).unwrap();
+    let mut nonce = String::new();
+    assert!(
+        c1.schedule(|n| {
+            nonce = n.into();
+            Ok(())
+        })
+        .unwrap()
+    );
+    assert!(!queue_path.exists());
+
+    // Simulate failed queue.json removal by restoring the pre-seal queue file.
+    std::fs::write(&queue_path, &stale_queue).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&queue_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    // Reopen: preview and status must show ONLY the sealed batch and zero open duplicates.
+    let reopened = client(dir1.path());
+    let status = reopened.status().unwrap();
+    assert_eq!(status.queued_batches, 1);
+    assert_eq!(status.open_dimensions, 0);
+    let preview: serde_json::Value = serde_json::from_str(&reopened.preview().unwrap()).unwrap();
+    assert_eq!(preview["open"].as_array().unwrap().len(), 0);
+    assert_eq!(preview["batches"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["batches"][0]["rows"][0]["count"], 2);
+
+    // Delivery delivers the sealed batch at most once across failure retry and recovery.
+    let mut delivered_counts = Vec::new();
+    // First attempt fails (no receipt).
+    assert!(!reopened.deliver(&nonce, |_, _| None).unwrap());
+    // Retry succeeds with a valid receipt.
+    {
+        let mut store = Store::open(&reopened, false).unwrap().unwrap();
+        store.state.next_attempt = 0;
+        store.save().unwrap();
+    }
+    let mut retry_nonce = String::new();
+    assert!(
+        reopened
+            .schedule(|n| {
+                retry_nonce = n.into();
+                Ok(())
+            })
+            .unwrap()
+    );
+    assert!(
+        reopened
+            .deliver(&retry_nonce, |body, _| {
+                let parsed: serde_json::Value = serde_json::from_str(body).unwrap();
+                delivered_counts.push(parsed["rows"][0]["count"].as_u64().unwrap());
+                Some(
+                    serde_json::json!({
+                        "batch_id": parsed["batch_id"],
+                        "payload_sha256": hash(body.as_bytes()),
+                    })
+                    .to_string(),
+                )
+            })
+            .unwrap()
+    );
+    assert_eq!(delivered_counts, vec![2]);
+    // No duplicate second batch exists to schedule.
+    {
+        let mut store = Store::open(&reopened, false).unwrap().unwrap();
+        store.state.next_attempt = 0;
+        store.save().unwrap();
+    }
+    assert!(!reopened.schedule(|_| Ok(())).unwrap());
+    assert_eq!(reopened.status().unwrap().queued_batches, 0);
+    assert_eq!(reopened.status().unwrap().open_dimensions, 0);
+
+    // 2. Partial batch with leftover rows (>10M cap): test BOTH failed and successful replacement.
+    let make_high_client = |dir: &std::path::Path| {
+        let metric = Metric::counter("high", Collection::OptIn)
+            .unwrap()
+            .dimension(
+                "bucket",
+                &[
+                    "b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10",
+                ],
+            )
+            .unwrap();
+        Client::new(
+            "https://updates.example.com",
+            dir,
+            "dalo",
+            "1.0.0",
+            [metric],
+        )
+        .unwrap()
+    };
+
+    // 2a. Failed queue.json replacement on a partial batch must not double-count sealed rows.
+    let dir2 = tempfile::tempdir().unwrap();
+    let c2 = make_high_client(dir2.path());
+    c2.set_opt_in(true).unwrap();
+    for index in 0..11 {
+        let bucket = format!("b{index}");
+        assert_eq!(
+            c2.record("high", || [("bucket".into(), bucket)].into())
+                .unwrap(),
+            Recorded::Counted
+        );
+    }
+    {
+        let mut store = Store::open(&c2, false).unwrap().unwrap();
+        for row in store.state.open.values_mut() {
+            row.count = 1_000_000;
+        }
+        store.save().unwrap();
+    }
+    let q2_path = c2.directory.join("queue.json");
+    let pre_seal_q2 = std::fs::read(&q2_path).unwrap();
+    assert!(c2.schedule(|_| Ok(())).unwrap());
+
+    // Simulate failed replacement by restoring the pre-seal queue.json (old epoch).
+    std::fs::write(&q2_path, &pre_seal_q2).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&q2_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let reopened2 = make_high_client(dir2.path());
+    let status2 = reopened2.status().unwrap();
+    assert_eq!(status2.queued_batches, 1);
+    assert_eq!(status2.open_dimensions, 0);
+
+    // 2b. Successful queue.json replacement preserves the leftover row with bumped queue_epoch.
+    let dir3 = tempfile::tempdir().unwrap();
+    let c3 = make_high_client(dir3.path());
+    c3.set_opt_in(true).unwrap();
+    for index in 0..11 {
+        let bucket = format!("b{index}");
+        assert_eq!(
+            c3.record("high", || [("bucket".into(), bucket)].into())
+                .unwrap(),
+            Recorded::Counted
+        );
+    }
+    {
+        let mut store = Store::open(&c3, false).unwrap().unwrap();
+        for row in store.state.open.values_mut() {
+            row.count = 1_000_000;
+        }
+        store.save().unwrap();
+    }
+    assert!(c3.schedule(|_| Ok(())).unwrap());
+
+    let reopened3 = make_high_client(dir3.path());
+    let status3 = reopened3.status().unwrap();
+    assert_eq!(status3.queued_batches, 1);
+    assert_eq!(status3.open_dimensions, 1);
+    let state3_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(c3.directory.join("state.json")).unwrap()).unwrap();
+    let queue3_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(c3.directory.join("queue.json")).unwrap()).unwrap();
+    assert_eq!(state3_json["queue_epoch"], 1);
+    assert_eq!(queue3_json["queue_epoch"], 1);
+
+    // Ordinary increment after seal still avoids rewriting durable state.json.
+    let before_inc = writes();
+    assert_eq!(
+        reopened3
+            .record("high", || [("bucket".into(), "b9".into())].into())
+            .unwrap(),
+        Recorded::CapacityReached
+    );
+    assert_eq!(writes(), before_inc);
+
+    // Closing again seals the leftover row into a second batch without any overlap.
+    {
+        let mut store = Store::open(&reopened3, false).unwrap().unwrap();
+        store.state.close(&reopened3).unwrap();
+        store.save().unwrap();
+        assert_eq!(store.state.batches.len(), 2);
+        assert_eq!(store.state.open.len(), 0);
+        assert_eq!(store.state.queue_epoch, 2);
+    }
+}

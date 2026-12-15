@@ -1092,3 +1092,53 @@ fn split_queue_voids_on_withdrawal_and_heals_truncation() {
     assert_eq!(client.status(&offline).unwrap().decision, Decision::Enabled);
     assert_eq!(client.status(&offline).unwrap().open_dimensions, 0);
 }
+
+#[test]
+fn legacy_queue_epoch_prevents_double_counting_after_failed_queue_update() {
+    let writes = || store::STATE_WRITES.with(std::cell::Cell::get);
+    let (_root, client, policy) = fixture();
+    let offline = Policy {
+        offline: true,
+        ..policy.clone()
+    };
+    registered(&client, &policy);
+    let after_register = writes();
+    assert!(
+        client
+            .run_at(&offline, invocation(), context, false, NOW + 1, |_, _| {
+                unreachable!()
+            })
+            .unwrap()
+            .counted
+    );
+    assert_eq!(writes(), after_register);
+
+    let dir = client.directory(&offline);
+    let queue_path = dir.join("queue.json");
+    let pre_close_queue = std::fs::read(&queue_path).unwrap();
+
+    // Seal open rows into a batch and save durable state.json with bumped queue_epoch.
+    {
+        let st = store::Store::claim(&dir, false).unwrap().unwrap();
+        let mut state = st.load(&client.scope(&offline)).unwrap();
+        state.close(&client.tool, NOW + 2).unwrap();
+        assert_eq!(state.batches.len(), 1);
+        assert!(state.open.is_empty());
+        assert_eq!(state.queue_epoch, 1);
+        st.save(&mut state).unwrap();
+    }
+
+    // Simulate failed queue.json replacement by restoring the pre-close queue file.
+    std::fs::write(&queue_path, &pre_close_queue).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&queue_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    // Reload: stale queue.json must be ignored, leaving only the sealed batch.
+    let loaded = load(&client, &offline);
+    assert_eq!(loaded.batches.len(), 1);
+    assert!(loaded.open.is_empty());
+    assert_eq!(loaded.queue_epoch, 1);
+}

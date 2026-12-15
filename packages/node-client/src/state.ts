@@ -54,6 +54,7 @@ export interface State {
   disabled: boolean;
   deleting: boolean;
   generation: number;
+  queueEpoch: number;
   open: Record<string, Record<string, unknown>>;
   batches: Pending[];
   job: Job | null;
@@ -71,6 +72,7 @@ export function empty(scope: string): State {
     disabled: false,
     deleting: false,
     generation: 0,
+    queueEpoch: 0,
     open: {},
     batches: [],
     job: null,
@@ -252,6 +254,7 @@ interface QueueFile {
   schemaVersion: 1;
   scope: string;
   generation: number;
+  queueEpoch: number;
   optInScope: string | null;
   open: Record<string, Record<string, unknown>>;
   dropped: number;
@@ -314,6 +317,11 @@ export async function load(
         ["generation", "failures", "nextAttempt", "dropped"].some(
           (key) => !Number.isSafeInteger(value[key]) || Number(value[key]) < 0,
         )
+      )
+        fail("State");
+      if (
+        value.queueEpoch !== undefined &&
+        (!Number.isSafeInteger(value.queueEpoch) || Number(value.queueEpoch) < 0)
       )
         fail("State");
       if (value.profile !== undefined) {
@@ -390,9 +398,12 @@ export async function load(
           typeof value.job.batch !== "string")
       )
         fail("State");
+      const missingQueueEpoch = value.queueEpoch === undefined;
       state = value as unknown as State;
+      state.queueEpoch = missingQueueEpoch ? 0 : Number(value.queueEpoch);
       stateHadEmbeddedOpen = Object.keys(state.open).length > 0;
-      durableBody = stateHadEmbeddedOpen ? durableSnapshot(state, state.dropped) : text;
+      durableBody =
+        stateHadEmbeddedOpen || missingQueueEpoch ? durableSnapshot(state, state.dropped) : text;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         const fresh = empty(scope);
@@ -418,11 +429,15 @@ export async function load(
       const qText = await readPrivateText(qPath, MAX_STATE);
       try {
         const qVal: unknown = JSON.parse(qText);
+        const qEpoch = record(qVal) && qVal.queueEpoch !== undefined ? qVal.queueEpoch : 0;
         if (
           record(qVal) &&
           qVal.schemaVersion === 1 &&
           qVal.scope === state.scope &&
           qVal.generation === state.generation &&
+          Number.isSafeInteger(qEpoch) &&
+          Number(qEpoch) >= 0 &&
+          qEpoch === state.queueEpoch &&
           qVal.optInScope === state.optInScope &&
           record(qVal.open) &&
           Object.keys(qVal.open).length <= 4096 &&
@@ -448,6 +463,7 @@ export async function load(
         schemaVersion: 1,
         scope: state.scope,
         generation: state.generation,
+        queueEpoch: state.queueEpoch,
         optInScope: state.optInScope,
         open: state.open,
         dropped: 0,
@@ -675,6 +691,7 @@ export async function save(path: string, state: State): Promise<void> {
       schemaVersion: 1,
       scope: state.scope,
       generation: state.generation,
+      queueEpoch: state.queueEpoch,
       optInScope: state.optInScope,
       open: state.open,
       dropped: queueDropped,
@@ -742,6 +759,7 @@ export function clear(state: State) {
 }
 export function closeBatch(state: State, tool: string, ci: boolean): void {
   if (!state.identity || !Object.keys(state.open).length || state.batches.length >= 64) return;
+  const targetDay = Math.min(...Object.values(state.open).map((row) => Number(row.day)));
   const id = random();
   const rows: Record<string, unknown>[] = [];
   const keys: string[] = [];
@@ -760,6 +778,7 @@ export function closeBatch(state: State, tool: string, ci: boolean): void {
       }),
     );
   for (const [key, row] of Object.entries(state.open)
+    .filter(([, row]) => Number(row.day) === targetDay)
     .sort(([a], [b]) => a.localeCompare(b))
     .slice(0, 64)) {
     if (total + Number(row.count) > 10_000_000) break;
@@ -777,9 +796,10 @@ export function closeBatch(state: State, tool: string, ci: boolean): void {
     id,
     body,
     sha256: hash(body),
-    day: Math.min(...rows.map((r) => Number(r.day))),
+    day: targetDay,
   });
   for (const key of keys) delete state.open[key];
+  state.queueEpoch = (state.queueEpoch ?? 0) + 1;
 }
 
 export const BACKOFF_SECONDS = [60, 300, 1800, 3600, 21600, 86400] as const;
@@ -790,6 +810,11 @@ export type DeletionOutcome =
   | { kind: "complete" }
   | { kind: "pending"; retryAfterMs?: number }
   | { kind: "failed"; retryAfterMs?: number };
+
+export type UploadOutcome =
+  | { kind: "accepted" }
+  | { kind: "drop_batch" }
+  | { kind: "retry"; retryAfterMs?: number };
 
 export function parseRetryAfterMs(
   status: number | undefined,
@@ -833,6 +858,62 @@ export function classifyDeletionResponse(
     return { kind: "failed", retryAfterMs };
   }
   return { kind: "failed", retryAfterMs };
+}
+
+export function classifyUploadResponse(
+  status: number | undefined,
+  cacheControl: string | string[] | undefined,
+  retryAfter: string | string[] | undefined,
+  body: string,
+  batchId: string,
+  payloadSha256: string,
+): UploadOutcome {
+  if (status === undefined) return { kind: "retry" };
+  const retryAfterMs = parseRetryAfterMs(status, retryAfter);
+  if (cacheControl !== "no-store") return { kind: "retry", retryAfterMs };
+  if (status === 200) {
+    try {
+      const receipt: unknown = JSON.parse(body);
+      if (
+        record(receipt) &&
+        Object.keys(receipt).sort().join() === "batch_id,payload_sha256" &&
+        receipt.batch_id === batchId &&
+        receipt.payload_sha256 === payloadSha256
+      )
+        return { kind: "accepted" };
+    } catch {
+      /* invalid JSON body */
+    }
+    return { kind: "retry", retryAfterMs };
+  }
+  if (status === 400) {
+    try {
+      const parsed: unknown = JSON.parse(body);
+      if (record(parsed) && record(parsed.error) && parsed.error.code === "count_limit")
+        return { kind: "drop_batch" };
+    } catch {
+      /* invalid JSON body */
+    }
+    return { kind: "retry", retryAfterMs };
+  }
+  return { kind: "retry", retryAfterMs };
+}
+
+export function batchRowCount(body: string): number {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (!record(parsed) || !Array.isArray(parsed.rows)) return 0;
+    return parsed.rows.reduce(
+      (sum, row) =>
+        sum +
+        (record(row) && Number.isSafeInteger(row.count) && Number(row.count) > 0
+          ? Number(row.count)
+          : 0),
+      0,
+    );
+  } catch {
+    return 0;
+  }
 }
 
 export function applyFailureDelay(

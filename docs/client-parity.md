@@ -105,8 +105,9 @@ this behavior; the production fix is in the Rust worker.
 
 Both clients separate durable authority state (`state.json`) from disposable open counts (`queue.json`):
 
-- `state.json` holds consent, identity, credentials, batches, delivery schedules, and the monotonic `generation` counter. It is written only when those durable fields change, keeping full atomic replacement and `sync_all` / `fsync` durability.
-- `queue.json` holds open counts (and open-queue drops), bound to the current `scope`, `generation`, and `opt_in_scope`. Plain invocations update `queue.json` atomically via temporary file + rename without forcing a disk cache flush (`F_FULLFSYNC`), avoiding periodic compaction pauses while keeping `state.json` untouched on the hot path.
+- `state.json` holds consent, identity, credentials, batches, delivery schedules, and the monotonic `generation` and `queue_epoch` / `queueEpoch` counters. It is written only when those durable fields change, keeping full atomic replacement and `sync_all` / `fsync` durability.
+- `queue.json` holds open counts (and open-queue drops), bound to the current `scope`, `generation`, `queue_epoch` / `queueEpoch`, and `opt_in_scope`. Plain invocations update `queue.json` atomically via temporary file + rename without forcing a disk cache flush (`F_FULLFSYNC`), avoiding periodic compaction pauses while keeping `state.json` untouched on the hot path.
+- Sealing a batch out of `open` into `batches` increments `queue_epoch` / `queueEpoch` in durable `state.json` before `queue.json` is removed or replaced with remaining partial-batch rows, so a failed queue removal or replacement never reloads sealed rows into a second batch.
 - Withdrawal, disabling, and deletion increment `generation` in the synced `state.json` and unlink `queue.json`, permanently voiding any leftover `queue.json` even if a power loss undoes the unlink. A veto that clears a queue-only backlog unlinks `queue.json` and syncs the directory once; subsequent vetoed runs perform no writes.
 - Truncated or corrupt `queue.json` after a power loss heals as an empty open queue without damaging `state.json`; permissive permissions or symlinks still fail closed with `Error::State`. Pre-split `state.json` files with embedded `open` rows upgrade seamlessly without rewriting on read.
 - Rust applies this split to both the unified `client` store and the legacy `telemetry` store; Node applies it to its unified store.
@@ -139,11 +140,18 @@ Both clients share the worker retry contract in `contracts/worker-retry.json`
   upload failures increment the shared exponential backoff (`1, 5, 30, 60, 360,
   1440` minutes), combined with any valid integer `Retry-After` on `429`/`503`
   clamped to `[60, 86400]` seconds using the later deadline.
-- Both clients enforce the 64-row, 60,000-byte, and 10,000,000 total-count caps
-  when closing event batches.
+- Both clients seal at most one UTC day per event batch alongside the 64-row,
+  60,000-byte, and 10,000,000 total-count caps. Permanent daily-quota rejections
+  (`HTTP 400` with `Cache-Control: no-store` and `{"error":{"code":"count_limit"}}`)
+  drop the rejected batch (adding its row counts to `dropped` and resetting retry
+  backoff) so later UTC days can upload without waiting for 7-day expiry, while
+  ambiguous `400` responses, `429`, `500`/`503`, and network errors preserve
+  immutable retries.
 - Both clients clamp `next_attempt`/`nextAttempt` to at most one day ahead on
-  clock rollback and treat future identity activity timestamps as current so
-  active grants and uploads do not stall.
+  clock rollback (including before `CliClient` skips a flush for pending
+  deletions or queued usage, without launching a worker before the corrected
+  deadline) and treat future identity activity timestamps as current so active
+  grants and uploads do not stall.
 
 ## Lock release across network calls and corrupt-state recovery
 

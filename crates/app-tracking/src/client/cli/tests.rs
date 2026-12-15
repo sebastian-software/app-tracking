@@ -1619,3 +1619,98 @@ fn shared_cli_settings_scenarios_run_through_cli_client() {
         );
     }
 }
+
+#[test]
+fn cli_record_and_complete_clamps_future_retry_deadlines_and_keeps_ordinary_backoff() {
+    const DAY_MS: u64 = 86_400_000;
+    let dims = || [("command".into(), "build".into())].into();
+
+    // 1. Pending deletion with 30-day-future deadline -> repaired to ~24h, no worker launched.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let client = Client::registered("http://127.0.0.1:1", dir.path(), "ardo", "1.0.0").unwrap();
+        client.set_opt_in(true).unwrap();
+        client.delete().unwrap();
+        let far_future = super::super::now().unwrap() + 30 * DAY_MS;
+        {
+            let mut store = super::super::Store::open(&client, false).unwrap().unwrap();
+            store.state.next_attempt = far_future;
+            store.save().unwrap();
+        }
+        let before = super::super::now().unwrap();
+        let mut cli = CliClient::new(client);
+        assert_eq!(
+            cli.record_invocation("cli.invocation", dims()).unwrap(),
+            InvocationRecorded::Reporting(Recorded::Suppressed)
+        );
+        assert!(!cli.complete().unwrap());
+
+        // Reopen state from disk and verify clamped ~24h deadline persisted with no job launched.
+        let reopened =
+            Client::registered("http://127.0.0.1:1", dir.path(), "ardo", "1.0.0").unwrap();
+        let store = super::super::Store::open(&reopened, false)
+            .unwrap()
+            .unwrap();
+        assert!(store.state.deleting);
+        assert!(store.state.job.is_none());
+        assert!(store.state.next_attempt <= before + DAY_MS + 5_000);
+        assert!(store.state.next_attempt >= before + DAY_MS - 5_000);
+    }
+
+    // 2. Queued usage with 30-day-future deadline -> repaired to ~24h, no worker launched.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let client = Client::registered("http://127.0.0.1:1", dir.path(), "ardo", "1.0.0").unwrap();
+        client.set_opt_in(true).unwrap();
+        let far_future = super::super::now().unwrap() + 30 * DAY_MS;
+        {
+            let mut store = super::super::Store::open(&client, false).unwrap().unwrap();
+            store.state.next_attempt = far_future;
+            store.save().unwrap();
+        }
+        let before = super::super::now().unwrap();
+        let mut cli = CliClient::new(client);
+        assert_eq!(
+            cli.record_invocation("cli.invocation", dims()).unwrap(),
+            InvocationRecorded::Reporting(Recorded::Counted)
+        );
+        assert!(!cli.complete().unwrap());
+
+        let reopened =
+            Client::registered("http://127.0.0.1:1", dir.path(), "ardo", "1.0.0").unwrap();
+        let store = super::super::Store::open(&reopened, false)
+            .unwrap()
+            .unwrap();
+        assert!(store.state.job.is_none());
+        assert_eq!(store.state.open.len(), 1);
+        assert!(store.state.next_attempt <= before + DAY_MS + 5_000);
+        assert!(store.state.next_attempt >= before + DAY_MS - 5_000);
+    }
+
+    // 3. Ordinary backoff (+2h) -> deadline untouched, no worker launched.
+    for pending_deletion in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let client = Client::registered("http://127.0.0.1:1", dir.path(), "ardo", "1.0.0").unwrap();
+        client.set_opt_in(true).unwrap();
+        if pending_deletion {
+            client.delete().unwrap();
+        }
+        let two_hours = super::super::now().unwrap() + 2 * 3_600_000;
+        {
+            let mut store = super::super::Store::open(&client, false).unwrap().unwrap();
+            store.state.next_attempt = two_hours;
+            store.save().unwrap();
+        }
+        let mut cli = CliClient::new(client);
+        cli.record_invocation("cli.invocation", dims()).unwrap();
+        assert!(!cli.complete().unwrap());
+
+        let reopened =
+            Client::registered("http://127.0.0.1:1", dir.path(), "ardo", "1.0.0").unwrap();
+        let store = super::super::Store::open(&reopened, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(store.state.next_attempt, two_hours);
+        assert!(store.state.job.is_none());
+    }
+}

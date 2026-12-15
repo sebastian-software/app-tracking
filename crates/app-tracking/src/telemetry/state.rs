@@ -45,6 +45,8 @@ pub(super) struct State {
     pub deletion: DeletionStatus,
     pub withdrawn_ms: Option<u64>,
     pub generation: u64,
+    #[serde(default)]
+    pub queue_epoch: u64,
     pub attempt: u64,
     pub failures: usize,
     pub next_attempt_ms: u64,
@@ -68,6 +70,7 @@ impl State {
             deletion: DeletionStatus::None,
             withdrawn_ms: None,
             generation: 0,
+            queue_epoch: 0,
             attempt: 0,
             failures: 0,
             next_attempt_ms: 0,
@@ -264,6 +267,7 @@ impl State {
             for key in keys {
                 self.open.remove(&key);
             }
+            self.queue_epoch = self.queue_epoch.saturating_add(1);
             self.bound()?;
         }
         self.next_close_ms =

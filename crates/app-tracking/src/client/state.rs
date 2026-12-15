@@ -75,6 +75,8 @@ pub(super) struct State {
     pub deleting: bool,
     pub identity: Option<Identity>,
     pub generation: u64,
+    #[serde(default)]
+    pub queue_epoch: u64,
     pub open: BTreeMap<String, Row>,
     pub batches: Vec<Pending>,
     pub job: Option<Job>,
@@ -265,6 +267,7 @@ impl State {
             deleting: false,
             identity: None,
             generation: 0,
+            queue_epoch: 0,
             open: BTreeMap::new(),
             batches: vec![],
             job: None,
@@ -333,11 +336,18 @@ impl State {
             .retain(|batch| batch.day <= day && day - batch.day <= 6);
     }
     pub fn close(&mut self, client: &Client) -> Result<(), Error> {
-        // One bounded batch per close; later attempts drain the remaining rows.
+        // One bounded single-day batch per close; later attempts drain the remaining rows.
         if self.open.is_empty() || self.batches.len() >= 64 {
             return Ok(());
         }
         let collection = self.open.values().next().ok_or(Error::State)?.collection;
+        let day = self
+            .open
+            .values()
+            .filter(|r| r.collection == collection)
+            .map(|r| r.day)
+            .min()
+            .ok_or(Error::State)?;
         let mut rows = Vec::new();
         let mut keys = Vec::new();
         let mut total: u64 = 0;
@@ -345,7 +355,7 @@ impl State {
         for (key, row) in self
             .open
             .iter()
-            .filter(|(_, r)| r.collection == collection)
+            .filter(|(_, r)| r.collection == collection && r.day == day)
             .take(64)
         {
             if total.saturating_add(u64::from(row.count)) > 10_000_000 {
@@ -369,11 +379,12 @@ impl State {
             sha256: hash(body.as_bytes()),
             body,
             collection,
-            day: rows.iter().map(|r| r.day).min().ok_or(Error::State)?,
+            day,
         });
         for key in keys {
             self.open.remove(&key);
         }
+        self.queue_epoch = self.queue_epoch.saturating_add(1);
         Ok(())
     }
 }
@@ -492,6 +503,8 @@ struct QueueFile {
     scope: String,
     generation: u64,
     #[serde(default)]
+    queue_epoch: u64,
+    #[serde(default)]
     opt_in_scope: Option<String>,
     open: BTreeMap<String, Row>,
     #[serde(default)]
@@ -503,6 +516,7 @@ struct QueueFileRef<'a> {
     schema_version: u8,
     scope: &'a str,
     generation: u64,
+    queue_epoch: u64,
     opt_in_scope: &'a Option<String>,
     open: &'a BTreeMap<String, Row>,
     dropped: u64,
@@ -596,11 +610,7 @@ impl Store {
                     serde_json::from_slice::<State>(&bytes).map_err(|_| Error::State)?;
                 state_had_embedded_open = !state.open.is_empty();
                 let loaded_dropped = state.dropped;
-                let durable = if state_had_embedded_open {
-                    serialize_durable(&mut state, loaded_dropped)?
-                } else {
-                    bytes
-                };
+                let durable = serialize_durable(&mut state, loaded_dropped)?;
                 persisted_state = Some(durable);
                 state
             }
@@ -610,7 +620,7 @@ impl Store {
         let durable_dropped = state.dropped;
 
         // Overlay disposable open counts from `queue.json` when it matches the
-        // current authority generation and opt-in scope.
+        // current authority generation, queue epoch, and opt-in scope.
         let queue_path = directory.join("queue.json");
         let mut queue_file_present = false;
         let mut persisted_queue = None;
@@ -627,6 +637,7 @@ impl Store {
                     && queue.schema_version == 1
                     && queue.scope == state.scope
                     && queue.generation == state.generation
+                    && queue.queue_epoch == state.queue_epoch
                     && queue.opt_in_scope == state.opt_in_scope
                     && queue.open.len() <= 4096
                 {
@@ -645,6 +656,7 @@ impl Store {
                 schema_version: 1,
                 scope: &state.scope,
                 generation: state.generation,
+                queue_epoch: state.queue_epoch,
                 opt_in_scope: &state.opt_in_scope,
                 open: &state.open,
                 dropped: 0,
@@ -823,6 +835,7 @@ impl Store {
                 schema_version: 1,
                 scope: &self.state.scope,
                 generation: self.state.generation,
+                queue_epoch: self.state.queue_epoch,
                 opt_in_scope: &self.state.opt_in_scope,
                 open: &self.state.open,
                 dropped: queue_dropped,
@@ -871,6 +884,7 @@ impl Store {
                 schema_version: 1,
                 scope: &self.state.scope,
                 generation: self.state.generation,
+                queue_epoch: self.state.queue_epoch,
                 opt_in_scope: &self.state.opt_in_scope,
                 open: &self.state.open,
                 dropped: 0,

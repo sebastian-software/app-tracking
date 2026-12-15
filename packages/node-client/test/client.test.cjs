@@ -4301,3 +4301,481 @@ test("parity hardening: endpoints, C1 controls, telemetry CLI parsing, download 
     await updateServer.close();
   }
 });
+
+test("queueEpoch prevents double counting after failed queue removal or replacement", async () => {
+  await installedFixture;
+
+  const statePathFor = (root, origin, tool = "ferriki") =>
+    join(
+      root,
+      createHash("sha256").update(origin).digest("hex"),
+      tool,
+      "node-events-v1",
+      "state.json",
+    );
+  const lockGone = (p) =>
+    fs.stat(p).then(
+      () => false,
+      (e) => e.code === "ENOENT",
+    );
+  const workerIdle = (sFile, predicate) => {
+    const dir = resolve(sFile, "..");
+    return eventually(async () => {
+      if (!(await lockGone(join(dir, "network.lock")))) return false;
+      if (!(await lockGone(`${sFile}.lock`))) return false;
+      const saved = JSON.parse(await fs.readFile(sFile, "utf8"));
+      return saved.job === null && predicate(saved);
+    });
+  };
+
+  // 1. Failed queue.json removal after sealing a full batch.
+  let mode = "fail";
+  const deliveredCounts = [];
+  const s = await server((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      if (mode === "fail") {
+        res.writeHead(503, { "Cache-Control": "no-store" });
+        res.end(JSON.stringify({ schema_version: 1, error: { code: "service_unavailable" } }));
+        return;
+      }
+      const parsed = JSON.parse(body);
+      for (const row of parsed.rows) deliveredCounts.push(row.count);
+      res.writeHead(200, { "Cache-Control": "no-store", "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          batch_id: parsed.batch_id,
+          payload_sha256: createHash("sha256").update(body).digest("hex"),
+        }),
+      );
+    });
+  });
+
+  try {
+    const root1 = await fs.mkdtemp(join(fixture, "queue-epoch-rm-"));
+    const c1 = new Client({
+      origin: s.origin,
+      stateRoot: root1,
+      tool: "ferriki",
+      version: "1.0.0",
+    });
+    await c1.setOptIn(true);
+    const sFile1 = statePathFor(root1, s.origin);
+    const qFile1 = join(resolve(sFile1, ".."), "queue.json");
+    const statBefore = await fs.stat(sFile1);
+
+    // Ordinary increments must not rewrite durable state.json.
+    assert.equal(
+      await c1.record("language.use", { language: "rust", source: "explicit" }),
+      "counted",
+    );
+    assert.equal(
+      await c1.record("language.use", { language: "rust", source: "explicit" }),
+      "counted",
+    );
+    const statAfter = await fs.stat(sFile1);
+    assert.equal(statAfter.ino, statBefore.ino);
+    assert.equal(statAfter.mtimeMs, statBefore.mtimeMs);
+
+    // Snapshot queue.json before flush seals the batch.
+    const staleQueue = await fs.readFile(qFile1);
+    assert.equal(await c1.flushInBackground(), true);
+    await workerIdle(sFile1, (saved) => saved.failures === 1);
+    await assert.rejects(fs.stat(qFile1), { code: "ENOENT" });
+
+    // Simulate failed queue.json removal by restoring the pre-seal queue file.
+    await fs.writeFile(qFile1, staleQueue, { mode: 0o600 });
+
+    // Reopen: preview/status must contain ONLY the sealed batch, zero open duplicates.
+    const reopened1 = new Client({
+      origin: s.origin,
+      stateRoot: root1,
+      tool: "ferriki",
+      version: "1.0.0",
+    });
+    const st1 = await reopened1.status();
+    assert.equal(st1.queuedBatches, 1);
+    assert.equal(st1.openDimensions, 0);
+    const prev1 = await reopened1.preview();
+    assert.equal(prev1.open.length, 0);
+    assert.equal(prev1.batches.length, 1);
+    assert.equal(prev1.batches[0].rows[0].count, 2);
+
+    // Retry delivery succeeds at most once and leaves nothing else to send.
+    mode = "accept";
+    const saved1 = JSON.parse(await fs.readFile(sFile1, "utf8"));
+    saved1.nextAttempt = 0;
+    await fs.writeFile(sFile1, JSON.stringify(saved1));
+    assert.equal(await reopened1.flushInBackground(), true);
+    await workerIdle(sFile1, (saved) => saved.batches.length === 0);
+    assert.deepEqual(deliveredCounts, [2]);
+    const afterDeliver1 = JSON.parse(await fs.readFile(sFile1, "utf8"));
+    afterDeliver1.nextAttempt = 0;
+    await fs.writeFile(sFile1, JSON.stringify(afterDeliver1));
+    assert.equal(await reopened1.flushInBackground(), false);
+    assert.equal((await reopened1.status()).openDimensions, 0);
+
+    // 2. Partial batch (>10M cap leaving 1 leftover row): test failed AND successful replacement.
+    const languages = [
+      "rust",
+      "javascript",
+      "typescript",
+      "tsx",
+      "json",
+      "html",
+      "css",
+      "python",
+      "go",
+      "java",
+      "c",
+    ];
+    const seedEleven = async (root) => {
+      const c = new Client({
+        origin: s.origin,
+        stateRoot: root,
+        tool: "ferriki",
+        version: "1.0.0",
+      });
+      await c.setOptIn(true);
+      for (const language of languages) {
+        assert.equal(await c.record("language.use", { language, source: "explicit" }), "counted");
+      }
+      const sFile = statePathFor(root, s.origin);
+      const qFile = join(resolve(sFile, ".."), "queue.json");
+      const q = JSON.parse(await fs.readFile(qFile, "utf8"));
+      for (const row of Object.values(q.open)) row.count = 1_000_000;
+      await fs.writeFile(qFile, JSON.stringify(q), { mode: 0o600 });
+      return { c, sFile, qFile };
+    };
+
+    // 2a. Failed replacement on a partial batch must not double-count sealed rows.
+    mode = "fail";
+    const root2 = await fs.mkdtemp(join(fixture, "queue-epoch-partial-fail-"));
+    const { c: c2, sFile: sFile2, qFile: qFile2 } = await seedEleven(root2);
+    const preSealQ2 = await fs.readFile(qFile2);
+    assert.equal(await c2.flushInBackground(), true);
+    await workerIdle(sFile2, (saved) => saved.failures === 1);
+    // Restore old queue.json (old epoch) to simulate failed replacement.
+    await fs.writeFile(qFile2, preSealQ2, { mode: 0o600 });
+    const reopened2 = new Client({
+      origin: s.origin,
+      stateRoot: root2,
+      tool: "ferriki",
+      version: "1.0.0",
+    });
+    const st2 = await reopened2.status();
+    assert.equal(st2.queuedBatches, 1);
+    assert.equal(st2.openDimensions, 0);
+
+    // 2b. Successful replacement preserves leftover row with bumped queueEpoch.
+    const root3 = await fs.mkdtemp(join(fixture, "queue-epoch-partial-ok-"));
+    const { c: c3, sFile: sFile3, qFile: qFile3 } = await seedEleven(root3);
+    assert.equal(await c3.flushInBackground(), true);
+    await workerIdle(sFile3, (saved) => saved.failures === 1);
+    const reopened3 = new Client({
+      origin: s.origin,
+      stateRoot: root3,
+      tool: "ferriki",
+      version: "1.0.0",
+    });
+    const st3 = await reopened3.status();
+    assert.equal(st3.queuedBatches, 1);
+    assert.equal(st3.openDimensions, 1);
+    assert.equal(JSON.parse(await fs.readFile(sFile3, "utf8")).queueEpoch, 1);
+    assert.equal(JSON.parse(await fs.readFile(qFile3, "utf8")).queueEpoch, 1);
+
+    // Ordinary increment after seal still avoids rewriting durable state.json.
+    const stat3Before = await fs.stat(sFile3);
+    assert.equal(
+      await reopened3.record("language.use", { language: "markdown", source: "explicit" }),
+      "counted",
+    );
+    const stat3After = await fs.stat(sFile3);
+    assert.equal(stat3After.ino, stat3Before.ino);
+    assert.equal(stat3After.mtimeMs, stat3Before.mtimeMs);
+  } finally {
+    await s.close();
+  }
+});
+
+test("permanent 400 count_limit drops single-day batch and allows next UTC day while ambiguous errors retry", async () => {
+  await installedFixture;
+
+  const canonical = (value) => {
+    if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+    if (value && typeof value === "object") {
+      return `{${Object.keys(value)
+        .sort()
+        .map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`)
+        .join(",")}}`;
+    }
+    return JSON.stringify(value);
+  };
+
+  const responses = [
+    // 1. Ambiguous 400 without Cache-Control: no-store -> retry
+    {
+      status: 400,
+      headers: {},
+      body: JSON.stringify({ schema_version: 1, error: { code: "count_limit" } }),
+    },
+    // 2. 400 invalid_request with Cache-Control: no-store -> retry
+    {
+      status: 400,
+      headers: { "Cache-Control": "no-store" },
+      body: JSON.stringify({ schema_version: 1, error: { code: "invalid_request" } }),
+    },
+    // 3. 429 rate_limited -> retry
+    {
+      status: 429,
+      headers: { "Cache-Control": "no-store", "Retry-After": "60" },
+      body: JSON.stringify({ schema_version: 1, error: { code: "rate_limited" } }),
+    },
+    // 4. 503 service_unavailable -> retry
+    {
+      status: 503,
+      headers: { "Cache-Control": "no-store", "Retry-After": "60" },
+      body: JSON.stringify({ schema_version: 1, error: { code: "service_unavailable" } }),
+    },
+    // 5. Permanent 400 count_limit with Cache-Control: no-store -> drop_batch
+    {
+      status: 400,
+      headers: { "Cache-Control": "no-store" },
+      body: JSON.stringify({ schema_version: 1, error: { code: "count_limit" } }),
+    },
+    // 6. Day 2 batch accepted with 200 receipt
+    "accept",
+  ];
+  let step = 0;
+  const receivedBatches = [];
+  const s = await server((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      const parsed = JSON.parse(body);
+      receivedBatches.push(parsed);
+      const next = responses[step++];
+      if (next === "accept") {
+        res.writeHead(200, { "Cache-Control": "no-store", "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            batch_id: parsed.batch_id,
+            payload_sha256: createHash("sha256").update(body).digest("hex"),
+          }),
+        );
+        return;
+      }
+      res.writeHead(next.status, next.headers);
+      res.end(next.body);
+    });
+  });
+
+  try {
+    const root = await fs.mkdtemp(join(fixture, "quota-drop-"));
+    const c = new Client({ origin: s.origin, stateRoot: root, tool: "ferriki", version: "1.0.0" });
+    await c.setOptIn(true);
+    assert.equal(
+      await c.record("language.use", { language: "rust", source: "explicit" }),
+      "counted",
+    );
+    assert.equal(
+      await c.record("language.use", { language: "python", source: "explicit" }),
+      "counted",
+    );
+
+    const dir = join(
+      root,
+      createHash("sha256").update(s.origin).digest("hex"),
+      "ferriki",
+      "node-events-v1",
+    );
+    const sFile = join(dir, "state.json");
+    const qFile = join(dir, "queue.json");
+    const today = Math.floor(Date.now() / 86_400_000);
+    const yesterday = today - 1;
+
+    // Rewrite queue.json so rust is on yesterday (count 3) and python is on today (count 2).
+    const q = JSON.parse(await fs.readFile(qFile, "utf8"));
+    const newOpen = {};
+    for (const row of Object.values(q.open)) {
+      const updated = {
+        ...row,
+        day: row.dimensions.language === "rust" ? yesterday : today,
+        count: row.dimensions.language === "rust" ? 3 : 2,
+      };
+      const { count: _count, ...dims } = updated;
+      const key = createHash("sha256").update(canonical(dims)).digest("hex");
+      newOpen[key] = updated;
+    }
+    q.open = newOpen;
+    await fs.writeFile(qFile, JSON.stringify(q), { mode: 0o600 });
+
+    const lockGone = (p) =>
+      fs.stat(p).then(
+        () => false,
+        (e) => e.code === "ENOENT",
+      );
+    const runOneAttempt = async (predicate) => {
+      const prevLen = receivedBatches.length;
+      assert.equal(await c.flushInBackground(), true);
+      await eventually(async () => {
+        if (receivedBatches.length <= prevLen) return false;
+        if (!(await lockGone(join(dir, "network.lock")))) return false;
+        if (!(await lockGone(`${sFile}.lock`))) return false;
+        const saved = JSON.parse(await fs.readFile(sFile, "utf8"));
+        return saved.job === null && predicate(saved);
+      });
+    };
+
+    // 1..4: Ambiguous / retryable failures keep batch 1 (yesterday only) immutable.
+    let day1BatchId;
+    for (let expectedFailures = 1; expectedFailures <= 4; expectedFailures++) {
+      await runOneAttempt((saved) => saved.failures === expectedFailures);
+      const saved = JSON.parse(await fs.readFile(sFile, "utf8"));
+      assert.equal(saved.batches.length, 1);
+      assert.equal(saved.batches[0].day, yesterday);
+      day1BatchId ??= saved.batches[0].id;
+      assert.equal(saved.batches[0].id, day1BatchId);
+      assert.equal(saved.dropped, 0);
+      assert.equal(saved.failures, expectedFailures);
+      assert.equal(receivedBatches.at(-1).rows.length, 1);
+      assert.equal(receivedBatches.at(-1).rows[0].day, yesterday);
+      saved.nextAttempt = 0;
+      await fs.writeFile(sFile, JSON.stringify(saved));
+    }
+
+    // 5: Permanent 400 count_limit (no-store) drops batch 1, adds 3 to dropped, resets backoff.
+    await runOneAttempt((saved) => saved.batches.length === 0 && saved.dropped === 3);
+    const afterDrop = JSON.parse(await fs.readFile(sFile, "utf8"));
+    assert.equal(afterDrop.batches.length, 0);
+    assert.equal(afterDrop.dropped, 3);
+    assert.equal(afterDrop.failures, 0);
+    assert.equal(afterDrop.job, null);
+    assert.equal(afterDrop.nextAttempt, 0);
+
+    // 6: Next flush immediately seals today's row (count 2) and uploads cleanly without editing nextAttempt.
+    await runOneAttempt((saved) => saved.batches.length === 0);
+    const lastBatch = receivedBatches.at(-1);
+    assert.equal(lastBatch.rows.length, 1);
+    assert.equal(lastBatch.rows[0].day, today);
+    assert.equal(lastBatch.rows[0].count, 2);
+
+    const finalStatus = await c.status();
+    assert.equal(finalStatus.queuedBatches, 0);
+    assert.equal(finalStatus.openDimensions, 0);
+    assert.equal(finalStatus.dropped, 3);
+  } finally {
+    await s.close();
+  }
+});
+
+test("CliClient clamps future retry deadlines before skipping flush and preserves ordinary backoff", async () => {
+  await installedFixture;
+  const DAY = 86_400_000;
+  let requests = 0;
+  const s = await server((_req, res) => {
+    requests++;
+    res.writeHead(200, { "Cache-Control": "no-store" });
+    res.end("{}");
+  });
+
+  const makeCli = (root) =>
+    new CliClient({
+      origin: s.origin,
+      stateRoot: root,
+      tool: "ardo",
+      version: "1.0.0",
+      invocation: {
+        metric: "cli.invocation",
+        categories: { build: { command: "build" } },
+      },
+    });
+  const stateFileFor = (root) =>
+    join(
+      root,
+      createHash("sha256").update(s.origin).digest("hex"),
+      "ardo",
+      "node-events-v1",
+      "state.json",
+    );
+
+  try {
+    // 1. Pending deletion + 30-day-future deadline -> repaired to ~24h, no worker launched.
+    {
+      const root = await fs.mkdtemp(join(fixture, "cli-clamp-del-"));
+      const setup = makeCli(root);
+      await setup.enableReporting({ consent: "informed" });
+      await setup.reporting.delete();
+      const sFile = stateFileFor(root);
+      const saved = JSON.parse(await fs.readFile(sFile, "utf8"));
+      saved.nextAttempt = Date.now() + 30 * DAY;
+      await fs.writeFile(sFile, JSON.stringify(saved));
+
+      const before = Date.now();
+      const cli = makeCli(root);
+      const rec = await cli.recordInvocation("build");
+      assert.deepEqual(rec, { ok: true, value: "suppressed" });
+      const done = await cli.complete();
+      assert.deepEqual(done.reporting, { ok: true, value: false });
+
+      const repaired = JSON.parse(await fs.readFile(sFile, "utf8"));
+      assert.equal(repaired.deleting, true);
+      assert.equal(repaired.job, null);
+      assert.ok(repaired.nextAttempt <= before + DAY + 5_000);
+      assert.ok(repaired.nextAttempt >= before + DAY - 5_000);
+    }
+
+    // 2. Queued usage + 30-day-future deadline -> repaired to ~24h, no worker launched.
+    {
+      const root = await fs.mkdtemp(join(fixture, "cli-clamp-usage-"));
+      const setup = makeCli(root);
+      await setup.enableReporting({ consent: "informed" });
+      const sFile = stateFileFor(root);
+      const saved = JSON.parse(await fs.readFile(sFile, "utf8"));
+      saved.nextAttempt = Date.now() + 30 * DAY;
+      await fs.writeFile(sFile, JSON.stringify(saved));
+
+      const before = Date.now();
+      const cli = makeCli(root);
+      const rec = await cli.recordInvocation("build");
+      assert.deepEqual(rec, { ok: true, value: "counted" });
+      const done = await cli.complete();
+      assert.deepEqual(done.reporting, { ok: true, value: false });
+
+      const repaired = JSON.parse(await fs.readFile(sFile, "utf8"));
+      assert.equal(repaired.job, null);
+      assert.ok(repaired.nextAttempt <= before + DAY + 5_000);
+      assert.ok(repaired.nextAttempt >= before + DAY - 5_000);
+      assert.equal((await makeCli(root).status()).reporting.openDimensions, 1);
+    }
+
+    // 3. Ordinary backoff (+2h) -> deadline untouched, no worker launched.
+    for (const pendingDeletion of [false, true]) {
+      const root = await fs.mkdtemp(join(fixture, "cli-clamp-backoff-"));
+      const setup = makeCli(root);
+      await setup.enableReporting({ consent: "informed" });
+      if (pendingDeletion) await setup.reporting.delete();
+      const sFile = stateFileFor(root);
+      const twoHours = Date.now() + 2 * 3_600_000;
+      const saved = JSON.parse(await fs.readFile(sFile, "utf8"));
+      saved.nextAttempt = twoHours;
+      await fs.writeFile(sFile, JSON.stringify(saved));
+
+      const cli = makeCli(root);
+      await cli.recordInvocation("build");
+      const done = await cli.complete();
+      assert.deepEqual(done.reporting, { ok: true, value: false });
+
+      const after = JSON.parse(await fs.readFile(sFile, "utf8"));
+      assert.equal(after.nextAttempt, twoHours);
+      assert.equal(after.job, null);
+    }
+
+    assert.equal(requests, 0);
+  } finally {
+    await s.close();
+  }
+});

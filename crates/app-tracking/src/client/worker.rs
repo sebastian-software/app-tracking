@@ -17,6 +17,13 @@ pub(super) enum DeletionOutcome {
     Failed { retry_after_ms: Option<u64> },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum UploadOutcome {
+    Accepted,
+    DropBatch,
+    Retry { retry_after_ms: Option<u64> },
+}
+
 pub(super) fn parse_retry_after_ms(status: u16, header: Option<&str>) -> Option<u64> {
     if !matches!(status, 202 | 429 | 503) {
         return None;
@@ -66,6 +73,60 @@ pub(super) fn classify_deletion_response(
         }
         _ => DeletionOutcome::Failed { retry_after_ms },
     }
+}
+
+pub(super) fn classify_upload_response(
+    status: Option<u16>,
+    cache_control: Option<&str>,
+    retry_after: Option<&str>,
+    body: &str,
+    batch_id: &str,
+    payload_sha256: &str,
+) -> UploadOutcome {
+    let Some(status) = status else {
+        return UploadOutcome::Retry {
+            retry_after_ms: None,
+        };
+    };
+    let retry_after_ms = parse_retry_after_ms(status, retry_after);
+    if cache_control != Some("no-store") {
+        return UploadOutcome::Retry { retry_after_ms };
+    }
+    match status {
+        200 => {
+            if serde_json::from_str::<Receipt>(body)
+                .ok()
+                .is_some_and(|r| r.batch_id == batch_id && r.payload_sha256 == payload_sha256)
+            {
+                UploadOutcome::Accepted
+            } else {
+                UploadOutcome::Retry { retry_after_ms }
+            }
+        }
+        400 => {
+            if serde_json::from_str::<serde_json::Value>(body)
+                .ok()
+                .is_some_and(|value| value["error"]["code"] == "count_limit")
+            {
+                UploadOutcome::DropBatch
+            } else {
+                UploadOutcome::Retry { retry_after_ms }
+            }
+        }
+        _ => UploadOutcome::Retry { retry_after_ms },
+    }
+}
+
+fn batch_row_count(body: &str) -> u64 {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| value.get("rows")?.as_array().cloned())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.get("count").and_then(serde_json::Value::as_u64))
+                .fold(0u64, u64::saturating_add)
+        })
+        .unwrap_or(0)
 }
 
 pub(super) fn apply_failure_delay(
@@ -185,7 +246,7 @@ impl Client {
         if self.deliver_deletion(nonce)? {
             return Ok(true);
         }
-        self.deliver_with_retry_after(nonce, |body, token| {
+        self.deliver_with_outcome(nonce, |body, batch_id, payload_sha256, token| {
             let agent: ureq::Agent = crate::wire::http_config()
                 .timeout_global(Some(Duration::from_secs(5)))
                 .max_redirects(0)
@@ -202,31 +263,44 @@ impl Client {
                 request = request.header("Authorization", format!("Bearer {token}"));
             }
             let Ok(mut response) = request.send(body.as_bytes()) else {
-                return (None, None);
+                return UploadOutcome::Retry {
+                    retry_after_ms: None,
+                };
             };
             let status = response.status().as_u16();
-            let retry_after = parse_retry_after_ms(
-                status,
+            let cache_control = response
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let retry_after = response
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let text = if matches!(status, 200 | 400) {
                 response
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok()),
-            );
-            if status != 200
-                || response
-                    .headers()
-                    .get("cache-control")
-                    .is_none_or(|v| v != "no-store")
-            {
-                return (None, retry_after);
+                    .body_mut()
+                    .with_config()
+                    .limit(2048)
+                    .read_to_string()
+                    .ok()
+            } else {
+                Some(String::new())
+            };
+            match text {
+                Some(text) => classify_upload_response(
+                    Some(status),
+                    cache_control.as_deref(),
+                    retry_after.as_deref(),
+                    &text,
+                    batch_id,
+                    payload_sha256,
+                ),
+                None => UploadOutcome::Retry {
+                    retry_after_ms: parse_retry_after_ms(status, retry_after.as_deref()),
+                },
             }
-            let text = response
-                .body_mut()
-                .with_config()
-                .limit(2048)
-                .read_to_string()
-                .ok();
-            (text, retry_after)
         })
     }
 
@@ -361,13 +435,27 @@ impl Client {
         nonce: &str,
         send: impl FnOnce(&str, Option<&str>) -> Option<String>,
     ) -> Result<bool, Error> {
-        self.deliver_with_retry_after(nonce, |body, token| (send(body, token), None))
+        self.deliver_with_outcome(nonce, |body, batch_id, payload_sha256, token| {
+            match send(body, token) {
+                Some(text) => classify_upload_response(
+                    Some(200),
+                    Some("no-store"),
+                    None,
+                    &text,
+                    batch_id,
+                    payload_sha256,
+                ),
+                None => UploadOutcome::Retry {
+                    retry_after_ms: None,
+                },
+            }
+        })
     }
 
-    fn deliver_with_retry_after(
+    fn deliver_with_outcome(
         &self,
         nonce: &str,
-        send: impl FnOnce(&str, Option<&str>) -> (Option<String>, Option<u64>),
+        send: impl FnOnce(&str, &str, &str, Option<&str>) -> UploadOutcome,
     ) -> Result<bool, Error> {
         if nonce.len() != 64
             || !nonce
@@ -425,35 +513,51 @@ impl Client {
         drop(store);
         // Keep the network lock through acknowledgement. Controls cannot report
         // a completed withdrawal while this request is still able to start.
-        let (response, retry_after_ms) = send(&batch.body, token.as_deref());
-        let accepted = response
-            .and_then(|body| serde_json::from_str::<Receipt>(&body).ok())
-            .is_some_and(|r| {
-                r.batch_id == batch.id && r.payload_sha256 == hash(batch.body.as_bytes())
-            });
+        let payload_sha256 = hash(batch.body.as_bytes());
+        let outcome = send(&batch.body, &batch.id, &payload_sha256, token.as_deref());
         let mut store = claim_store(self)?.ok_or(Error::State)?;
         if store.state.generation == generation {
-            if accepted {
-                if batch.collection == Collection::OptIn
-                    && let Some(identity) = &mut store.state.identity
-                {
-                    identity.last_accepted_at = timestamp;
+            match outcome {
+                UploadOutcome::Accepted => {
+                    if batch.collection == Collection::OptIn
+                        && let Some(identity) = &mut store.state.identity
+                    {
+                        identity.last_accepted_at = timestamp;
+                    }
+                    store.state.batches.retain(|b| b.id != batch_id);
+                    store.state.failures = 0;
+                    let delay = if store.state.batches.is_empty() && store.state.open.is_empty() {
+                        DAY_MS
+                    } else {
+                        60_000
+                    };
+                    store.state.next_attempt = timestamp.saturating_add(delay);
                 }
-                store.state.batches.retain(|b| b.id != batch_id);
-                store.state.failures = 0;
-                let delay = if store.state.batches.is_empty() && store.state.open.is_empty() {
-                    DAY_MS
-                } else {
-                    60_000
-                };
-                store.state.next_attempt = timestamp.saturating_add(delay);
-            } else {
-                store.state.next_attempt =
-                    apply_failure_delay(&mut store.state.failures, timestamp, retry_after_ms);
+                UploadOutcome::DropBatch => {
+                    if store
+                        .state
+                        .batches
+                        .first()
+                        .is_some_and(|b| b.id == batch_id)
+                    {
+                        let dropped_batch = store.state.batches.remove(0);
+                        store.state.dropped = store
+                            .state
+                            .dropped
+                            .saturating_add(batch_row_count(&dropped_batch.body));
+                        store.state.failures = 0;
+                        store.state.job = None;
+                        store.state.next_attempt = 0;
+                    }
+                }
+                UploadOutcome::Retry { retry_after_ms } => {
+                    store.state.next_attempt =
+                        apply_failure_delay(&mut store.state.failures, timestamp, retry_after_ms);
+                }
             }
             store.save()?;
         }
         drop(network);
-        Ok(accepted)
+        Ok(matches!(outcome, UploadOutcome::Accepted))
     }
 }
