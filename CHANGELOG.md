@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.12.0](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.11.2...app-tracking-v0.12.0) (2026-12-15)
+
+
+### Features
+
+* **storage:** harden ingestion, service stats, maintenance, migrations, and DB roles ([#229](https://github.com/sebastian-software/app-tracking/issues/229)) ([926144c](https://github.com/sebastian-software/app-tracking/commit/926144c2d9c288ec3b373fa21a46619ac659d135))
+
+
+### Bug Fixes
+
+* **clients:** add queue epoch, drop quota-rejected batches, and clamp future deadlines in CLI ([#247](https://github.com/sebastian-software/app-tracking/issues/247)) ([d7cc780](https://github.com/sebastian-software/app-tracking/commit/d7cc7806946bd5e898b83de2cb0995769ab90515))
+* **clients:** align deletion retries, withdrawal confirmation, batch cap, and clock rollback ([#222](https://github.com/sebastian-software/app-tracking/issues/222)) ([ab9632d](https://github.com/sebastian-software/app-tracking/commit/ab9632d1e1221a05c4f7efc50f302bf0a1c2d1be))
+* **clients:** enforce read-only dry-run, close parity gaps, harden Rust paths, and fix Node packaging ([#230](https://github.com/sebastian-software/app-tracking/issues/230)) ([d4b6b8b](https://github.com/sebastian-software/app-tracking/commit/d4b6b8b371dd640c4f9e1970f2bf5eaf96fb02bc))
+* **clients:** release locks across network calls and recover corrupt state on privacy controls ([#223](https://github.com/sebastian-software/app-tracking/issues/223)) ([3173825](https://github.com/sebastian-software/app-tracking/commit/3173825f4eb305041f85a36474484e97564e9940))
+* **clients:** unify consent prompts, enforce 200 ms update budget with cached machine ID, and update yanked serde ([#225](https://github.com/sebastian-software/app-tracking/issues/225)) ([6bf51ca](https://github.com/sebastian-software/app-tracking/commit/6bf51ca19b5892d1e389bb00f2b80f3ea9830496))
+* **clients:** write reporting state only when it changed ([#216](https://github.com/sebastian-software/app-tracking/issues/216)) ([0ecbee1](https://github.com/sebastian-software/app-tracking/commit/0ecbee1bbe6b3d4d06fd6190c455f1451da9a50b))
+* **deps:** update dependency @workos-inc/node to v12.5.0 ([#236](https://github.com/sebastian-software/app-tracking/issues/236)) ([40f11dc](https://github.com/sebastian-software/app-tracking/commit/40f11dced07733fc0de8f4da1fbac4c4a4c233c1))
+* **deps:** update dependency jose to v6.3.1 ([#215](https://github.com/sebastian-software/app-tracking/issues/215)) ([47ff282](https://github.com/sebastian-software/app-tracking/commit/47ff28217f4dbdb4dc3f1957c17840bdb2987da4))
+* **deps:** update dependency playwright to v1.66.0 ([#237](https://github.com/sebastian-software/app-tracking/issues/237)) ([2c68ec2](https://github.com/sebastian-software/app-tracking/commit/2c68ec21ed76a0d98d5b4eba7991fa0dd4d0fde3))
+* **deps:** update googleapis/release-please-action action to v5.0.2 ([#235](https://github.com/sebastian-software/app-tracking/issues/235)) ([7411333](https://github.com/sebastian-software/app-tracking/commit/7411333756baa7efedc4427d87114d4f73d4acbf))
+* **deps:** update pnpm to v12.29.0 ([#238](https://github.com/sebastian-software/app-tracking/issues/238)) ([e625179](https://github.com/sebastian-software/app-tracking/commit/e625179712ccffed14d43a39ec0c8f862357ab89))
+* **deps:** update postgres:19.0-alpine docker digest to 5ff0267 ([#233](https://github.com/sebastian-software/app-tracking/issues/233)) ([348ad7a](https://github.com/sebastian-software/app-tracking/commit/348ad7a950df61e69ebf89374fcc1ee8623a8ac5))
+* **node-client:** zero-dep lock lease, Windows rename retry, and worker/proxy hardening ([#224](https://github.com/sebastian-software/app-tracking/issues/224)) ([efe8912](https://github.com/sebastian-software/app-tracking/commit/efe891205612b8ed914b8b88c027bb2b6c3a8308))
+* **service:** filter out-of-bounds update client versions before storage routing ([#246](https://github.com/sebastian-software/app-tracking/issues/246)) ([6fda42c](https://github.com/sebastian-software/app-tracking/commit/6fda42c3d1553674ebe708c50480ee253080d9c6))
+* **service:** share parsed upstream snapshots, cache public usage, honor clock skew, and harden HTTP headers ([#227](https://github.com/sebastian-software/app-tracking/issues/227)) ([a092307](https://github.com/sebastian-software/app-tracking/commit/a092307ffb517ff3775797ae2e90afad435afca9))
+* **storage:** tombstone deleted installations to prevent post-deletion registration ([#248](https://github.com/sebastian-software/app-tracking/issues/248)) ([7e0bb00](https://github.com/sebastian-software/app-tracking/commit/7e0bb0055c67e4fddbb2c982d22539f072bc5f4c))
+
+
+### Performance Improvements
+
+* **clients:** cut CLI counting overhead to &lt;1 ms with split queue storage and cached project hashes ([#221](https://github.com/sebastian-software/app-tracking/issues/221)) ([26df00b](https://github.com/sebastian-software/app-tracking/commit/26df00bbae75f3fb87b144eab5374bf0999b6eb1))
+
 ## [0.11.2](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.11.1...app-tracking-v0.11.2) (2026-12-10)
 
 
