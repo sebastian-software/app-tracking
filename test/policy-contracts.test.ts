@@ -44,6 +44,36 @@ interface ProfilePolicyContract {
   public_profile_export: boolean;
 }
 
+const CLEAN_LOCAL_ENV_KEYS = [
+  "CI",
+  "CONTINUOUS_INTEGRATION",
+  "GITHUB_ACTIONS",
+  "GITLAB_CI",
+  "BUILDKITE",
+  "CIRCLECI",
+  "JENKINS_URL",
+  "TF_BUILD",
+  "DO_NOT_TRACK",
+  "APP_TRACKING_TELEMETRY",
+  "APP_TRACKING_CI",
+] as const;
+
+async function withCleanLocalEnv<T>(run: () => Promise<T>): Promise<T> {
+  const saved = new Map<string, string | undefined>();
+  for (const key of CLEAN_LOCAL_ENV_KEYS) {
+    saved.set(key, process.env[key]);
+    delete process.env[key];
+  }
+  try {
+    return await run();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
 test("contracts/history-policy.json matches server validators, migrations, and Node client defaults", async () => {
   const policy = JSON.parse(
     await readFile("contracts/history-policy.json", "utf8"),
@@ -57,15 +87,17 @@ test("contracts/history-policy.json matches server validators, migrations, and N
   assert.equal(policy.default_public_enabled, false);
   const root = await mkdtemp(join(tmpdir(), "app-tracking-history-policy-"));
   try {
-    const client = new Client({
-      origin: "http://127.0.0.1:1",
-      stateRoot: join(root, "state"),
-      tool: "dalo",
-      version: "1.0.0",
-      interaction: "never",
+    await withCleanLocalEnv(async () => {
+      const client = new Client({
+        origin: "http://127.0.0.1:1",
+        stateRoot: join(root, "state"),
+        tool: "dalo",
+        version: "1.0.0",
+        interaction: "never",
+      });
+      assert.equal((await client.historyStatus()).decision, "undecided");
+      assert.equal((await client.publicUsageStatus()).decision, "undecided");
     });
-    assert.equal((await client.historyStatus()).decision, "undecided");
-    assert.equal((await client.publicUsageStatus()).decision, "undecided");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -224,34 +256,36 @@ test("contracts/profile-policy.json matches server validators, migrations, and N
 
   const root = await mkdtemp(join(tmpdir(), "app-tracking-profile-policy-"));
   try {
-    const localClient = new Client({
-      origin: "http://127.0.0.1:1",
-      stateRoot: join(root, "local"),
-      sharedProfileRoot: join(root, "shared"),
-      tool: "dalo",
-      version: "1.0.0",
-      interaction: "never",
-    });
-    assert.equal((await localClient.profileStatus()).decision, "undecided");
-    await localClient.setOptIn(true);
-    await localClient.setProfileLinking(true);
-    await localClient.record("cli.invocation", { command: "status" });
-    const previewText = JSON.stringify(await localClient.preview());
-    assert.equal(previewText.includes("profile_id"), false);
-    assert.equal(previewText.includes("profile_token"), false);
+    await withCleanLocalEnv(async () => {
+      const localClient = new Client({
+        origin: "http://127.0.0.1:1",
+        stateRoot: join(root, "local"),
+        sharedProfileRoot: join(root, "shared"),
+        tool: "dalo",
+        version: "1.0.0",
+        interaction: "never",
+      });
+      assert.equal((await localClient.profileStatus()).decision, "undecided");
+      await localClient.setOptIn(true);
+      await localClient.setProfileLinking(true);
+      await localClient.record("cli.invocation", { command: "status" });
+      const previewText = JSON.stringify(await localClient.preview());
+      assert.equal(previewText.includes("profile_id"), false);
+      assert.equal(previewText.includes("profile_token"), false);
 
-    // CI context cannot enable profile linking (contexts: ["local"]).
-    const ciClient = new Client({
-      origin: "http://127.0.0.1:1",
-      stateRoot: join(root, "ci"),
-      sharedProfileRoot: join(root, "shared"),
-      tool: "dalo",
-      version: "1.0.0",
-      interaction: "never",
-      policy: { ci: true, ciRevision: "telemetry-v1", isolatedCiState: true },
+      // CI context cannot enable profile linking (contexts: ["local"]).
+      const ciClient = new Client({
+        origin: "http://127.0.0.1:1",
+        stateRoot: join(root, "ci"),
+        sharedProfileRoot: join(root, "shared"),
+        tool: "dalo",
+        version: "1.0.0",
+        interaction: "never",
+        policy: { ci: true, ciRevision: "telemetry-v1", isolatedCiState: true },
+      });
+      await ciClient.setOptIn(true);
+      await assert.rejects(ciClient.setProfileLinking(true), { code: "AdditionalPermission" });
     });
-    await ciClient.setOptIn(true);
-    await assert.rejects(ciClient.setProfileLinking(true), { code: "AdditionalPermission" });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
