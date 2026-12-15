@@ -185,6 +185,10 @@ export function personalStateClient(options: ClientOptions): Client {
   return new Client(options);
 }
 
+/**
+ * Unified counter reporting, consent management, and verified resource download
+ * client with library-owned private local state. Construction performs no I/O or collection.
+ */
 export class Client {
   #options: ClientOptions;
   #directory: string;
@@ -355,6 +359,7 @@ export class Client {
       ),
     );
   }
+  /** Inspect saved consent, policy eligibility, and local queue counts without network I/O. */
   status(): Promise<Status> {
     return this.#statusWithSave(true);
   }
@@ -400,7 +405,7 @@ export class Client {
       clear(state);
     }
   }
-  /** Call only after an explicit informed human settings choice. */
+  /** Save an explicit informed human opt-in decision locally without network I/O. */
   setOptIn(enabled: boolean): Promise<void> {
     return this.#queue(async () => {
       bool(enabled);
@@ -422,6 +427,7 @@ export class Client {
       observedFlushDue.delete(this);
     });
   }
+  /** Enable or disable reporting in saved local state; disabling discards unsent data and withdraws additional permissions. */
   setDisabled(disabled: boolean): Promise<void> {
     return this.#queue(async () => {
       bool(disabled);
@@ -486,6 +492,10 @@ export class Client {
     if (state.optIn === true && state.optInScope === this.#metricScope)
       return this.#allowed(state) ? "granted" : "unavailable";
   }
+  /**
+   * Explain the tool's reporting purpose, prompt yes/no once in an interactive
+   * terminal, and persist the answer. Reuses saved grants and refusals without prompting again.
+   */
   async requestOptIn(reason: string): Promise<PermissionOutcome> {
     return this.#requestOptIn(reason, "once");
   }
@@ -704,9 +714,11 @@ ${HOSTED_REPORTING_NOTICE}`);
       ),
     );
   }
+  /** Save an explicit 24-month monthly summary retention choice locally without network I/O. */
   setHistoryOptIn(enabled: boolean): Promise<void> {
     return this.#setAdditionalPermission("history", enabled);
   }
+  /** Save an explicit public monthly usage totals choice locally without network I/O. */
   setPublicUsageOptIn(enabled: boolean): Promise<void> {
     return this.#setAdditionalPermission("publicUsage", enabled);
   }
@@ -732,9 +744,11 @@ ${HOSTED_REPORTING_NOTICE}`);
       ),
     );
   }
+  /** Inspect the saved 24-month monthly summary retention permission without network I/O. */
   historyStatus(): Promise<AdditionalPermissionStatus> {
     return this.#additionalStatus("history");
   }
+  /** Inspect the saved public monthly usage totals permission without network I/O. */
   publicUsageStatus(): Promise<AdditionalPermissionStatus> {
     return this.#additionalStatus("publicUsage");
   }
@@ -789,9 +803,11 @@ ${HOSTED_REPORTING_NOTICE}`);
       ),
     );
   }
+  /** Prompt separately in an interactive terminal for optional 24-month monthly summary retention. */
   requestHistoryOptIn(reason: string): Promise<PermissionOutcome> {
     return this.#requestAdditional("history", reason);
   }
+  /** Prompt separately in an interactive terminal for optional public monthly usage totals. */
   requestPublicUsageOptIn(reason: string): Promise<PermissionOutcome> {
     return this.#requestAdditional("publicUsage", reason);
   }
@@ -885,9 +901,11 @@ ${HOSTED_REPORTING_NOTICE}`);
       );
     });
   }
+  /** Synchronize a pending monthly-history permission choice with the service (5-second timeout). */
   syncHistoryPermission(): Promise<boolean> {
     return this.#syncAdditional("history");
   }
+  /** Synchronize a pending public-usage permission choice with the service (5-second timeout). */
   syncPublicUsagePermission(): Promise<boolean> {
     return this.#syncAdditional("publicUsage");
   }
@@ -935,6 +953,7 @@ ${HOSTED_REPORTING_NOTICE}`);
     state.generation++;
     state.job = null;
   }
+  /** Save an explicit local cross-tool profile linking choice without network I/O. Local-use only. */
   setProfileLinking(enabled: boolean): Promise<void> {
     return this.#queue(async () => {
       bool(enabled);
@@ -950,6 +969,7 @@ ${HOSTED_REPORTING_NOTICE}`);
       );
     });
   }
+  /** Inspect the saved local cross-tool profile linking status and pending reset flag without network I/O. */
   profileStatus(): Promise<import("./types.ts").ProfilePermissionStatus> {
     return this.#queue(async () => {
       const empty = { decision: "undecided" as const, pending: false, resetPending: false };
@@ -985,6 +1005,7 @@ ${HOSTED_REPORTING_NOTICE}`);
       );
     });
   }
+  /** Prompt separately in an interactive terminal for optional local cross-tool profile linking. */
   async requestProfileLinking(reason: string): Promise<PermissionOutcome> {
     if (!validReason(reason)) fail("Configuration");
     if (
@@ -1033,6 +1054,7 @@ ${HOSTED_REPORTING_NOTICE}`);
       ),
     );
   }
+  /** Synchronize a pending local cross-tool profile linking choice with the service (5-second timeout). */
   syncProfileLinking(): Promise<boolean> {
     return this.#queue(async () => {
       if (this.#options.policy!.offline || this.#options.policy!.ci) return false;
@@ -1141,6 +1163,7 @@ ${HOSTED_REPORTING_NOTICE}`);
       );
     });
   }
+  /** Return `true` when a shared local profile reset is queued locally and awaiting server confirmation. */
   profileResetPending(): Promise<boolean> {
     return this.#queue(async () =>
       this.#options.policy!.ci || !this.#options.sharedProfileRoot
@@ -1153,6 +1176,7 @@ ${HOSTED_REPORTING_NOTICE}`);
           ),
     );
   }
+  /** Queue a shared local profile reset for all linked tools. Independent tool reports remain. */
   requestProfileReset(): Promise<void> {
     return this.#queue(async () => {
       if (this.#options.policy!.ci) fail("AdditionalPermission");
@@ -1164,6 +1188,7 @@ ${HOSTED_REPORTING_NOTICE}`);
       });
     });
   }
+  /** Synchronize a pending shared-profile reset with the service and rotate local profile credentials upon confirmation. */
   syncProfileReset(): Promise<boolean> {
     return this.#queue(async () => {
       if (this.#options.policy!.ci) return false;
@@ -1264,6 +1289,10 @@ ${HOSTED_REPORTING_NOTICE}`);
     }
   }
 
+  /**
+   * Increment a registered counter metric with validated dimensions in local
+   * state when consent and policy permit. Never prompts or performs network I/O.
+   */
   record(metric: string, dimensions: Dimensions = {}): Promise<Recorded> {
     return this.#queue(async () => {
       const definition = definitions[this.#options.tool][metric];
@@ -1347,6 +1376,10 @@ ${HOSTED_REPORTING_NOTICE}`);
       });
     });
   }
+  /**
+   * Download and verify a resource against its expected byte length and SHA-256
+   * digest, then optionally record its attached metric without failing the verified download.
+   */
   async download(resource: Resource, options: DownloadOptions = {}) {
     const result = await download(resource, options, this.#options.policy!.offline === true);
     if (resource.reporting)

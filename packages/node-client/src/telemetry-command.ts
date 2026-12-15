@@ -31,6 +31,7 @@ import {
   type Status,
 } from "./types.ts";
 
+/** Configuration for a Node.js CLI integrating with the hosted Sebastian Software reporting service and shared `telemetry` command tree. */
 export interface HostedCliConfig {
   /** Registered tool ID (e.g. "dalo", "palamedes", "ardo"). */
   tool: string;
@@ -62,23 +63,37 @@ export interface HostedCliConfig {
   interactive?: boolean;
 }
 
+/** Structured status snapshot returned by `telemetry status` and mutating actions. */
 export interface TelemetryStatusSnapshot {
+  /** Registered tool identifier. */
   tool: string;
+  /** Whether the command ran in a detected CI environment. */
   ci: boolean;
+  /** Core usage-reporting status for the active (personal or CI) client. */
   usage: Status;
+  /** Status of optional 24-month monthly summary retention. */
   history: AdditionalPermissionStatus;
+  /** Status of optional public monthly usage totals. */
   publication: AdditionalPermissionStatus;
+  /** Status of optional local cross-tool profile linking. */
   profile: ProfilePermissionStatus;
+  /** Whether a shared-profile reset is queued locally and awaiting server confirmation. */
   profileResetPending: boolean;
+  /** Whether functional update-request service statistics are currently allowed. */
   serviceStatisticsAllowed: boolean;
+  /** Whether standard-mode repository–device pair statistics are currently allowed. */
   repositoryDeviceStatisticsAllowed: boolean;
 }
 
+/** Options controlling output rendering and side effects for `runTelemetryCommand`. */
 export interface TelemetryCommandOptions {
+  /** Render JSON output instead of human-readable text (equivalent to `--json`). */
   json?: boolean;
+  /** Describe planned mutating actions without writing state or performing network I/O (equivalent to `--dry-run`). */
   dryRun?: boolean;
 }
 
+/** Rendered output and structured payload returned by `runTelemetryCommand`. */
 export interface TelemetryCommandResult {
   /** Rendered stdout text. With `--json`, it uses the snake_case keys of `contracts/telemetry-command.json`, identical to Rust. */
   output: string;

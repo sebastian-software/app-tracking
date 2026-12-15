@@ -69,6 +69,7 @@ impl Default for HostedOptions {
 
 /// The CI operator's explicit informed choice.
 pub enum CiConsent {
+    /// Confirms the CI operator reviewed the hosted disclosure and enabled CI reporting.
     Informed,
 }
 

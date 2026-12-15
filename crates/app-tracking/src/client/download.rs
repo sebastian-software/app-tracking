@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Default, Clone)]
 pub struct Cancellation(Arc<AtomicBool>);
 impl Cancellation {
+    /// Signal cooperative cancellation to any download sharing this token.
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Relaxed);
     }
@@ -25,10 +26,14 @@ impl Cancellation {
     }
 }
 
+/// Time, size, and cancellation limits applied to verified resource downloads.
 #[derive(Debug, Clone)]
 pub struct DownloadOptions {
+    /// Total deadline for the download request and body transfer.
     pub timeout: Duration,
+    /// Maximum number of response bytes accepted before aborting with [`Error::Integrity`].
     pub max_bytes: u64,
+    /// Cooperative cancellation token checked between bounded reads.
     pub cancellation: Cancellation,
 }
 impl Default for DownloadOptions {
@@ -72,6 +77,7 @@ impl std::fmt::Debug for Resource {
     }
 }
 impl Resource {
+    /// Validate a resource descriptor with its identifier, HTTPS URL, exact byte length, and lowercase hex SHA-256 digest.
     pub fn new(id: &str, url: &str, bytes: u64, sha256: &str) -> Result<Self, Error> {
         if !resource_id(id) || !endpoint(url, false) || !digest_shape(sha256) {
             return Err(Error::Configuration);
@@ -231,21 +237,27 @@ impl std::fmt::Debug for VerifiedDownload {
     }
 }
 impl VerifiedDownload {
+    /// Caller-supplied resource identifier from the verified [`Resource`].
     pub fn id(&self) -> &str {
         &self.id
     }
+    /// Exact verified byte length of the downloaded file.
     pub fn len(&self) -> u64 {
         self.bytes
     }
+    /// Return `true` when the verified file has zero bytes.
     pub fn is_empty(&self) -> bool {
         self.bytes == 0
     }
+    /// Verified lowercase 64-character hexadecimal SHA-256 digest.
     pub fn sha256(&self) -> &str {
         &self.sha256
     }
+    /// Path to the temporary file holding the verified bytes until dropped.
     pub fn path(&self) -> &Path {
         self.file.path()
     }
+    /// Rewind the temporary file to the start and return a mutable handle for reading.
     pub fn reader(&mut self) -> Result<&mut std::fs::File, Error> {
         self.file
             .as_file_mut()

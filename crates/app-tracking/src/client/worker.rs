@@ -2,6 +2,7 @@ use super::{Client, Collection, Error, Store, hash, now, random, state::Job};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
+/// Reserved first CLI argument passed when spawning the detached event-batch worker.
 pub const BACKGROUND_WORKER_ARGUMENT: &str = "--app-tracking-events-worker-v1";
 
 const BACKOFF_SECONDS: [u64; 6] = [60, 300, 1800, 3600, 21600, 86400];

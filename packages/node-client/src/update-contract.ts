@@ -1,26 +1,41 @@
-/** Update protocol logic. Times use whole Unix seconds, as in the Rust client. */
+/** Total network deadline in milliseconds for a due advisory update check. */
 export const UPDATE_NETWORK_BUDGET_MS = 200;
 export const HOUR = 3600;
 export const DAY = 86_400;
 const SKEW = 300;
 
+/** Explicit host policy controlling whether advisory update checks may run. */
 export type UpdateMode = "enabled" | "disabled" | "offline";
+
+/** Configuration for constructing an `UpdateClient`. */
 export interface UpdateClientOptions {
+  /** HTTPS update service origin (plain HTTP is accepted only for numeric loopback tests). */
   origin: string;
   /** Absolute private cache root, scoped to this service endpoint. */
   cacheRoot: string;
+  /** Lowercase tool slug (1–64 characters). */
   tool: string;
+  /** Exact installed semantic version string. */
   version: string;
+  /** Installation distribution slug (for example `"npm"`, `"github"`, or `"standalone"`). */
   distribution: string;
+  /** Release channel slug (defaults to `"stable"`). */
   channel?: string;
-  /** False sends DNT: 1 without disabling functional checks. */
+  /** Allow aggregate service statistics on functional version requests; `false` sends `DNT: 1` without disabling functional checks. */
   serviceMetrics?: boolean;
 }
+
+/** Advisory update notice returned by `UpdateClient.check`, throttled to once per release per day. */
 export interface Update {
+  /** Latest available semantic version string reported by the update service. */
   latestVersion: string;
+  /** HTTPS URL pointing to the release notes or download page. */
   releaseUrl: string;
+  /** `true` when the service marked the result stale or local retention exceeded one hour. */
   stale: boolean;
 }
+
+/** Machine-readable error codes carried by `UpdateError.code`. */
 export type UpdateErrorCode =
   | "Configuration"
   | "Cache"
@@ -36,9 +51,14 @@ const messages: Record<UpdateErrorCode, string> = {
   InvalidResponse: "invalid update response",
   Cancelled: "update check cancelled",
 };
+
+/** Advisory error thrown by `UpdateClient` operations without exposing response bodies, URLs, or paths. */
 export class UpdateError extends Error {
+  /** Machine-readable error category. */
   readonly code: UpdateErrorCode;
+  /** HTTP status code returned by the update service when `code` is `"HttpStatus"`. */
   readonly status?: number;
+  /** Create an `UpdateError` for `code` and an optional HTTP `status`. */
   constructor(code: UpdateErrorCode, status?: number) {
     super(messages[code]);
     this.name = "UpdateError";

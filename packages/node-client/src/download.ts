@@ -12,13 +12,23 @@ import {
   type SignedResource,
 } from "./types.ts";
 
+/**
+ * Temporary file handle for a downloaded artifact whose byte length and SHA-256
+ * digest have been verified. Call `close()` (or use `await using`) after copying
+ * the file into host storage.
+ */
 export class VerifiedDownload implements AsyncDisposable {
+  /** Caller-supplied resource identifier. */
   readonly id: string;
+  /** Absolute path to the verified temporary artifact file until `close()` is called. */
   readonly path: string;
+  /** Exact verified byte length of the downloaded artifact. */
   readonly bytes: number;
+  /** Verified lowercase 64-character hexadecimal SHA-256 digest. */
   readonly sha256: string;
   #directory: string;
   #closing?: Promise<void>;
+  /** Wrap a verified temporary artifact file and its temporary parent directory. */
   constructor(resource: Resource, directory: string, path: string) {
     this.id = resource.id;
     this.bytes = resource.bytes;
@@ -30,6 +40,7 @@ export class VerifiedDownload implements AsyncDisposable {
   close(): Promise<void> {
     return (this.#closing ??= rm(this.#directory, { recursive: true, force: true }));
   }
+  /** Remove the temporary download directory by delegating to `close()`. */
   [Symbol.asyncDispose](): Promise<void> {
     return this.close();
   }
@@ -66,6 +77,7 @@ function downloadOptions(
   return { maxBytes, timeoutMs };
 }
 
+/** Download and verify a direct resource descriptor against its expected byte length and SHA-256 digest. */
 export function download(resource: Resource, options: DownloadOptions, offline: boolean) {
   if (!resource) fail("Configuration");
   const url = endpoint(resource.url, false);
@@ -171,6 +183,10 @@ export async function downloadSignedWithOffline(
   );
 }
 
+/**
+ * Request a short-lived signed URL from `resource.issuerUrl` using `buildToken`,
+ * then download and verify the artifact's byte length and SHA-256 digest.
+ */
 export function downloadSigned(
   resource: SignedResource,
   buildToken: string,

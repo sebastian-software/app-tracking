@@ -1,23 +1,32 @@
 //! Shared bounded system categories; the client gates collection.
 use serde::{Deserialize, Serialize};
 
+/// Coarse, bounded operating system and hardware categories sent when a metric requests system context.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SystemInfo {
+    /// Operating system family (`"macos"`, `"linux"`, `"windows"`, or `"other"`).
     pub os: String,
+    /// Coarse numeric operating system version or `"unknown"`.
     pub os_version: String,
     /// Executable architecture, not a claim about physical hardware (Rosetta).
     pub arch: String,
+    /// Coarse CPU vendor or Apple Silicon generation (for example `"intel"`, `"amd"`, `"apple_m4"`, `"other"`, or `"unknown"`).
     pub cpu_family: String,
+    /// Bounded Linux distribution and kernel categories when `os` is `"linux"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linux: Option<LinuxInfo>,
 }
 
+/// Coarse Linux distribution and kernel categories attached to [`SystemInfo::linux`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct LinuxInfo {
+    /// Bounded Linux distribution identifier (for example `"ubuntu"`, `"debian"`, `"other"`, or `"unknown"`).
     pub distribution: String,
+    /// Coarse numeric distribution version or `"unknown"`.
     pub distribution_version: String,
+    /// Coarse numeric Linux kernel version or `"unknown"`.
     pub kernel_version: String,
 }
 
@@ -65,6 +74,7 @@ pub(super) fn cpu_family(raw: &str) -> String {
 }
 
 impl SystemInfo {
+    /// Return `true` if every field conforms to the bounded system-context vocabulary.
     pub fn valid(&self) -> bool {
         matches!(self.os.as_str(), "macos" | "linux" | "windows" | "other")
             && (self.os_version == "unknown"

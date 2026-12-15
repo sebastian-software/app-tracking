@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::io::IsTerminal;
 use std::time::Duration;
 
+/// Current consent revision identifier for public monthly usage totals.
 pub const PUBLIC_USAGE_CONSENT_REVISION: &str = "public-usage-v1";
 
 /// The same disclosure is used by terminal dialogs and host settings commands.
@@ -19,8 +20,10 @@ pub(super) struct PublicUsageChoice {
     pub confirmed: bool,
 }
 
+/// Saved local status for optional public monthly usage totals.
 #[derive(Debug, Clone, Serialize)]
 pub struct PublicUsagePermissionStatus {
+    /// Current saved opt-in decision for public monthly usage totals.
     pub decision: super::OptInDecision,
     /// The saved choice has not received an exact server acknowledgement.
     pub pending: bool,
@@ -172,6 +175,7 @@ impl Client {
         })
     }
 
+    /// Inspect the saved public monthly usage permission without network I/O.
     pub fn public_usage_status(&self) -> Result<PublicUsagePermissionStatus, Error> {
         let store = Store::open(self, false)?;
         Ok(PublicUsagePermissionStatus {

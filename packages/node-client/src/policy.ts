@@ -1,6 +1,7 @@
 import { fail, type ClientOptions } from "./types.ts";
 import { detectUpdateCI } from "./update-contract.ts";
 
+/** Consent revision identifier required in `APP_TRACKING_CI` for isolated CI reporting. */
 export const CI_CONSENT_REVISION = "telemetry-v1";
 
 const truthy = (value: string | undefined) => {
@@ -33,6 +34,7 @@ export function resolvePolicy(input: ClientOptions["policy"] = {}) {
   return policy;
 }
 
+/** Return `true` when the resolved process policy vetoes usage reporting collection. */
 export function reportingVeto(policy: NonNullable<ClientOptions["policy"]>): boolean {
   return !!(
     policy.doNotTrack ||
