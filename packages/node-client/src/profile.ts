@@ -1,9 +1,9 @@
 import { constants } from "node:fs";
 import { strictJSON } from "../../../src/telemetry/json.ts";
-import { lstat, mkdir, open, rename, rm, rmdir } from "node:fs/promises";
+import { lstat, mkdir, open, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { hash } from "./context.ts";
-import { directory, hex, random } from "./state.ts";
+import { directory, hex, random, renameWithRetry } from "./state.ts";
 import { fail, TrackingError } from "./types.ts";
 
 export interface SharedProfile {
@@ -95,7 +95,7 @@ export async function withProfile<T>(
         await out.sync();
         await out.close();
         out = undefined;
-        await rename(temp, path);
+        await renameWithRetry(temp, path);
         if (process.platform !== "win32") {
           const parent = await open(dir, "r");
           try {

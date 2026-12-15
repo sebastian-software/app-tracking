@@ -156,6 +156,26 @@ short local reads and writes, never across 5-second HTTP sync or reset requests:
   reporting identity so remote deletion still works. Filesystem safety checks
   (non-symlink, private permissions, size limit) still fail closed.
 
+## Runtime hygiene, locks, and proxy/TLS behavior
+
+- **Zero import side effects (Node):** `@sebastian-software/app-tracking` uses a
+  zero-dependency in-house directory lease (`mkdir` + `mtime` renewal) instead of
+  `proper-lockfile`, so importing the package installs no signal listeners and
+  does not patch `node:fs` or `process.emit`. Atomic renames retry transient
+  `EPERM`/`EBUSY`/`EACCES` errors with bounded backoff for Windows stability.
+- **Worker launch environments (Node):** `flushInBackground()` sets
+  `ELECTRON_RUN_AS_NODE=1` under Electron, refuses Node SEA (`node:sea`) with
+  `Background`, and checks that `worker.cjs` exists before claiming a job so
+  bundled hosts fail cleanly instead of silently dropping deliveries.
+- **TLS CA & proxy handling:**
+  - Rust uses `ureq` + `rustls` with embedded `webpki-roots` certificates and
+    `ureq`'s environment proxy resolution (`HTTPS_PROXY`, `HTTP_PROXY`,
+    `NO_PROXY`, `ALL_PROXY`).
+  - Node forwards allowlisted CA and proxy variables (`NODE_EXTRA_CA_CERTS`,
+    `NODE_USE_SYSTEM_CA`, `NODE_USE_ENV_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`,
+    `NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`) to its background worker and
+    preserves Node's proxy-aware agent when `NODE_USE_ENV_PROXY=1` is set.
+
 ## Intentional legacy v1 exception
 
 Rust retains its legacy v1 profile controls and files. That format uses an OS

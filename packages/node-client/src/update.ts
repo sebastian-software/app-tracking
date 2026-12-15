@@ -1,8 +1,8 @@
 import { constants } from "node:fs";
-import { lstat, open, rename, rm } from "node:fs/promises";
+import { lstat, open, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { isIP } from "node:net";
-import { directory, lock, random, type Lease } from "./state.ts";
+import { directory, lock, random, renameWithRetry, type Lease } from "./state.ts";
 import { endpoint, readBody, request } from "./transport.ts";
 import { updatePlatform } from "./context.ts";
 import { machineId, repositoryDevicePair } from "./repository-device.ts";
@@ -231,7 +231,7 @@ export class UpdateClient {
       file = undefined;
       cancelled(signal);
       lease.check();
-      await rename(temporary, this.#path);
+      await renameWithRetry(temporary, this.#path);
     } finally {
       await file?.close();
       await rm(temporary, { force: true });

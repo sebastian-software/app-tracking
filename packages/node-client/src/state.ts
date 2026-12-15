@@ -1,8 +1,8 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, rename, rm, rmdir, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import lockfile from "proper-lockfile";
+import { setTimeout as sleep } from "node:timers/promises";
 import { canonical, record } from "../../../src/telemetry/contract.ts";
 import { eventBatch, type EventBatch } from "../../../src/telemetry/events.ts";
 import { hash } from "./context.ts";
@@ -96,40 +96,132 @@ export async function directory(path: string, create: boolean): Promise<boolean>
   }
 }
 
+const LOCK_STALE_MS = 30_000;
+const LOCK_RENEW_MS = 5_000;
+const TRANSIENT_FS_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+const FS_RETRY_DELAYS_MS = [5, 10, 20, 40, 80];
+
+export async function renameWithRetry(
+  from: string,
+  to: string,
+  renameOp: (a: string, b: string) => Promise<void> = rename,
+): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await renameOp(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt < FS_RETRY_DELAYS_MS.length && code && TRANSIENT_FS_CODES.has(code)) {
+        await sleep(FS_RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+async function rmdirWithRetry(path: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rmdir(path);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt < FS_RETRY_DELAYS_MS.length && code && TRANSIENT_FS_CODES.has(code)) {
+        await sleep(FS_RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
 export type Lease = (() => Promise<void>) & { check(): void };
 export async function lock(path: string): Promise<Lease> {
-  let compromised = false;
-  try {
-    // One fixed lease policy for all Node readers/writers. A crashed writer's
-    // lock expires; active asynchronous operations renew the lease. Local
-    // private filesystems are supported; network shares are not a state store.
-    const release = await lockfile.lock(path, {
-      realpath: false,
-      stale: 30_000,
-      update: 5000,
-      retries: 0,
-      onCompromised: () => {
-        compromised = true;
-      },
-    });
-    return Object.assign(
-      async () => {
-        if (compromised) fail("State");
-        try {
-          await release();
-        } catch {
-          fail("State");
-        }
-      },
-      {
-        check: () => {
-          if (compromised) fail("State");
-        },
-      },
-    );
-  } catch (error) {
-    fail((error as NodeJS.ErrnoException).code === "ELOCKED" ? "Busy" : "State");
+  const lockDir = `${path}.lock`;
+  let acquired = false;
+  for (let attempt = 0; attempt < 2 && !acquired; attempt++) {
+    try {
+      await mkdir(lockDir, { mode: 0o700 });
+      acquired = true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "EEXIST") fail("State");
+      let meta;
+      try {
+        meta = await lstat(lockDir);
+      } catch (statError) {
+        if ((statError as NodeJS.ErrnoException).code === "ENOENT" && attempt === 0) continue;
+        fail("Busy");
+      }
+      if (Date.now() - meta.mtimeMs < LOCK_STALE_MS) fail("Busy");
+      // Atomically claim the expired directory before removing it so two
+      // contenders cannot delete each other's newly created lock.
+      const staleDir = `${lockDir}.${random()}.stale`;
+      try {
+        await rename(lockDir, staleDir);
+      } catch {
+        fail("Busy");
+      }
+      await rmdirWithRetry(staleDir).catch(() => {});
+    }
   }
+  if (!acquired) fail("Busy");
+
+  let compromised = false;
+  let released = false;
+  let expectedMtime = 0;
+  try {
+    expectedMtime = (await lstat(lockDir)).mtimeMs;
+  } catch {
+    await rmdirWithRetry(lockDir).catch(() => {});
+    fail("State");
+  }
+
+  let renewing = false;
+  const timer = setInterval(() => {
+    if (released || compromised || renewing) return;
+    renewing = true;
+    void (async () => {
+      try {
+        const current = await lstat(lockDir);
+        if (Math.abs(current.mtimeMs - expectedMtime) > 1000) {
+          compromised = true;
+          clearInterval(timer);
+          return;
+        }
+        const nowDate = new Date();
+        await utimes(lockDir, nowDate, nowDate);
+        expectedMtime = (await lstat(lockDir)).mtimeMs;
+      } catch {
+        compromised = true;
+        clearInterval(timer);
+      } finally {
+        renewing = false;
+      }
+    })();
+  }, LOCK_RENEW_MS);
+  timer.unref();
+
+  return Object.assign(
+    async () => {
+      if (released) return;
+      released = true;
+      clearInterval(timer);
+      if (compromised) fail("State");
+      try {
+        await rmdirWithRetry(lockDir);
+      } catch {
+        fail("State");
+      }
+    },
+    {
+      check: () => {
+        if (compromised) fail("State");
+      },
+    },
+  );
 }
 
 async function readPrivateText(path: string, limit: number): Promise<string> {
@@ -433,7 +525,7 @@ async function writePrivateText(path: string, body: string): Promise<void> {
     await file.sync();
     await file.close();
     file = undefined;
-    await rename(temporary, path);
+    await renameWithRetry(temporary, path);
   } catch {
     fail("State");
   } finally {

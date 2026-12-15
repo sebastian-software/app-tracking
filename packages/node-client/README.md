@@ -187,21 +187,36 @@ private temporary file, file synchronization, and atomic rename. An incomplete
 temporary file is never loaded as committed state. Network shares are outside
 the supported persistence contract.
 
-`proper-lockfile` supplies asynchronous interprocess leases with one fixed
-30-second stale threshold and five-second renewal. Crashed locks can be
-recovered after expiry. A compromised lease fails closed with a sanitized state
-error. A client serializes up to 256 pending local operations; concurrent
-clients/processes may receive `TrackingError` with `code: "Busy"` and can retry
-at their own command boundary. There are no synchronous filesystem writes in
-the client. Recording is local and uses the finite registered metric catalog.
+The package uses a zero-dependency in-house directory lease (`mkdir` plus
+`mtime` renewal) with a fixed 30-second stale threshold and five-second renewal,
+without installing signal handlers or patching `node:fs` on import. Crashed
+locks can be recovered after expiry. A compromised lease fails closed with a
+sanitized state error. Atomic file replacement retries transient `EPERM`,
+`EBUSY`, and `EACCES` errors (such as Windows antivirus or indexer locks) with
+bounded backoff. A client serializes up to 256 pending local operations;
+concurrent clients/processes may receive `TrackingError` with `code: "Busy"` and
+can retry at their own command boundary. There are no synchronous filesystem
+writes in the client. Recording is local and uses the finite registered metric
+catalog.
 
-The package launches its own worker with a random nonce and bounded local
+The package launches its own `worker.cjs` with a random nonce and bounded local
 configuration through stdin. It does not relaunch the consuming CLI, inherit
-Node flags/preloads, or pass payloads/credentials in argv. The worker has a
-ten-second lifetime and a five-second HTTP deadline. It consumes a fresh
-generation-bound job once and rechecks consent before sending. A network lease
-prevents a completed withdrawal from racing a later upload. Only the detached
-worker briefly retries state-lock contention; foreground calls return `Busy`.
+Node flags/preloads, or pass payloads/credentials in argv. Under Electron
+(`process.versions.electron`), the worker sets `ELECTRON_RUN_AS_NODE=1`. Inside
+Node single-executable applications (`node:sea`) or bundled hosts where
+`worker.cjs` is not present alongside the module, `flushInBackground()` fails
+fast with `TrackingError` (`code: "Background"`) instead of relaunching the host
+binary or claiming delivery; hosts that bundle the SDK must either keep
+`@sebastian-software/app-tracking` external or copy `dist/worker.cjs` beside
+their bundle. The worker allowlists TLS CA and proxy environment variables
+(`NODE_EXTRA_CA_CERTS`, `NODE_USE_SYSTEM_CA`, `NODE_USE_ENV_PROXY`,
+`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`) and
+honors `NODE_USE_ENV_PROXY=1` without bypassing Node's built-in proxy agent. The
+worker has a ten-second lifetime and a five-second HTTP deadline. It consumes a
+fresh generation-bound job once and rechecks consent before sending. A network
+lease prevents a completed withdrawal from racing a later upload. Only the
+detached worker briefly retries state-lock contention; foreground calls return
+`Busy`.
 
 Delivery validates canonical batches with the maintained server validator and
 accepts only an exact no-store receipt for the original ID and SHA-256. Lost or

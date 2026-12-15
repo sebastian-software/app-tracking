@@ -39,16 +39,19 @@ export async function request(
     signal?.removeEventListener("abort", abort);
   };
   try {
+    const useEnvProxy = process.env.NODE_USE_ENV_PROXY === "1";
+    const requestHeaders = useEnvProxy ? { ...headers, Connection: "close" } : headers;
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const req = (url.protocol === "https:" ? httpsRequest : httpRequest)(
         url,
         {
           method,
-          headers,
+          headers: requestHeaders,
           maxHeaderSize: 16_384,
           signal: controller.signal,
-          // No agent pooling: short-lived workers own at most one connection.
-          agent: false,
+          // Keep zero connection pooling by default, but preserve Node's built-in
+          // proxy-aware global agent when NODE_USE_ENV_PROXY=1 is configured.
+          ...(useEnvProxy ? {} : { agent: false }),
         },
         resolve,
       );
