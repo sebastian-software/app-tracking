@@ -19,7 +19,30 @@ fresh public release metadata there. The cache key contains the host and
 catalog route. Each eligible request can contribute its own validated fields,
 regardless of the metadata cache result.
 
-The workflow uses the organization Actions secret `BUNNY_API_KEY` only for
+## Production credentials
+
+Before enabling these jobs, create the GitHub `production` environment with
+a single deployment branch rule for `main` and no tag rules. Leave scheduled
+maintenance and automatic deployments free of manual approval gates.
+
+Copy the three `APP_TRACKING_*_DATABASE_URL` secrets, all five
+`APP_TRACKING_WORKOS_*` secrets, and both download tokens from their original
+secure store into this environment. Include `RETENTION_HEARTBEAT_URL` if used.
+After the workflow change lands, verify the main deployment, retention,
+operations, and both download checks. Remove the repository copies and repeat
+the checks. Until those copies are gone, other workflows can still read them.
+
+Create a dedicated [scoped Bunny API key](https://bunny.net/blog/we-made-being-secure-easier-with-scoped-api-keys/)
+as `BUNNY_API_KEY` in `production`. Limit it to the scripts, pull zones, cache
+purges, and Shield operations this deployment needs. Verify provisioning,
+rollback, and protected downloads before revoking access to the shared key.
+An environment override still leaves the organization key available to jobs
+outside the environment. If access covers all repositories, inventory the
+other consumers before switching to selected repositories. Exclude this
+repository from the shared Bunny key, `CARGO_REGISTRY_TOKEN`, and
+`LIMEN_INSTALL_TOKEN`. Keep [proof credentials](storage-proof.md) separate.
+
+The workflow uses `BUNNY_API_KEY` only for
 deployment. No account credential enters the runtime bundle. Resource IDs and
 generated hostnames stay in ignored `.deployment/` runner files. Existing
 services and custom hostnames are not changed.

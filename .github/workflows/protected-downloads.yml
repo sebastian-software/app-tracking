@@ -30,6 +30,7 @@ permissions:
 concurrency: protected-download-deployment
 jobs:
   deploy:
+    environment: production
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 25

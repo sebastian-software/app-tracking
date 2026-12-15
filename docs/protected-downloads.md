@@ -27,7 +27,7 @@ stores only token digests. Its Bunny signing key lives in an encrypted edge secr
 additional tokens, add their SHA-256 digests to the corresponding App-Tracking Actions variable
 `FERRIKI_DOWNLOAD_TOKEN_SHA256` or `FERRIGURA_DOWNLOAD_TOKEN_SHA256` as a JSON array. Remove a
 digest and redeploy the issuer to revoke its ability to obtain new URLs. The workflow uses the
-matching App-Tracking repository secret for one authorized smoke-test token. Never expose this
+matching App-Tracking `production` environment secret for one authorized smoke-test token. Never expose this
 secret to code from untrusted pull requests.
 
 ## Deployment sequence

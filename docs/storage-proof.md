@@ -155,11 +155,14 @@ database. It does not create a permanent staging environment or modify the
 version deployment. The script and linked Pull Zone are removed after the run, with an additional
 cleanup step for failure or cancellation.
 
-Configure these repository Actions secrets before a live run:
+Create a GitHub `proof` environment before a live run. Allow only the reviewed
+branch, require approval, and configure the temporary environment secrets below.
+Use an isolated Bunny account and test database. Remove the branch rule after
+the run and keep the environment restricted between tests.
 
 | Secret                         | Purpose                                                                            |
 | ------------------------------ | ---------------------------------------------------------------------------------- |
-| `BUNNY_API_KEY`                | Existing organization deployment credential                                        |
+| `PROOF_BUNNY_API_KEY`          | Isolated test account credential                                                   |
 | `PROOF_MIGRATION_DATABASE_URL` | Database setup and assertions; never sent to Bunny                                 |
 | `PROOF_RUNTIME_DATABASE_URL`   | Unprivileged test role passed to the temporary script as an encrypted Bunny secret |
 | `PROOF_RUNTIME_ROLE`           | Exact database role to grant/test, without the connection-routing suffix           |

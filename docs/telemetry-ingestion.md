@@ -84,7 +84,7 @@ transaction and never commit a shared catalog change.
 For an explicitly invoked real PlanetScale HTTP run:
 
 ```sh
-gh workflow run deploy.yml --ref BRANCH -f ingestion_test=true
+gh workflow run deploy.yml --ref main -f ingestion_test=true
 ```
 
 This uses the existing encrypted `APP_TRACKING_MIGRATION_DATABASE_URL` and

@@ -10,7 +10,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   verify:
-    if: vars.APP_TRACKING_TELEMETRY_ENABLED == '1'
+    environment: production
+    if: github.ref == 'refs/heads/main' && vars.APP_TRACKING_TELEMETRY_ENABLED == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

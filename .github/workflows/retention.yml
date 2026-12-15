@@ -10,6 +10,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   maintain:
+    environment: production
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

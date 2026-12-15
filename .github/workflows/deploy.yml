@@ -48,7 +48,8 @@ permissions:
   actions: read
 jobs:
   shield-configure:
-    if: github.event_name == 'workflow_dispatch' && (inputs.shield_read_check || inputs.shield_apply)
+    environment: production
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.shield_read_check || inputs.shield_apply)
     concurrency:
       group: ${{ inputs.shield_apply && 'version-deployment' || 'deploy-shield-read-check' }}
       cancel-in-progress: false
@@ -67,7 +68,8 @@ jobs:
           BUNNY_API_KEY: ${{ secrets.BUNNY_API_KEY }}
         run: node scripts/shield.ts ${{ inputs.shield_apply && '--apply' || '' }}
   reporting-read-check:
-    if: github.event_name == 'workflow_dispatch' && inputs.reporting_read_check
+    environment: production
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.reporting_read_check
     concurrency:
       group: deploy-reporting-read-check
       cancel-in-progress: false
@@ -91,6 +93,7 @@ jobs:
           REPORTING_DATABASE_URL: ${{ secrets.APP_TRACKING_REPORTING_DATABASE_URL }}
         run: node scripts/check-reporting-read.ts
   deploy:
+    environment: production
     if: github.ref == 'refs/heads/main' && !inputs.storage_proof && !inputs.ingestion_test && !inputs.production_proof && !inputs.reporting_read_check && !inputs.shield_read_check && !inputs.shield_apply && inputs.event_client_version == ''
     concurrency:
       group: version-deployment
@@ -202,17 +205,13 @@ jobs:
           node scripts/verify-events.ts --cleanup
 
   storage-proof:
+    environment: proof
     if: github.event_name == 'workflow_dispatch' && inputs.storage_proof
     concurrency:
       group: deploy-storage-proof
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      MIGRATION_DATABASE_URL: ${{ secrets.PROOF_MIGRATION_DATABASE_URL }}
-      RUNTIME_DATABASE_URL: ${{ secrets.PROOF_RUNTIME_DATABASE_URL }}
-      RUNTIME_ROLE: ${{ secrets.PROOF_RUNTIME_ROLE }}
-      MIGRATION_OWNER_ROLE: app_tracking_owner
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -227,20 +226,30 @@ jobs:
           cache: true
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Prove database migrations, constraints, locks, and rollback
+        env:
+          MIGRATION_DATABASE_URL: ${{ secrets.PROOF_MIGRATION_DATABASE_URL }}
+          RUNTIME_DATABASE_URL: ${{ secrets.PROOF_RUNTIME_DATABASE_URL }}
+          RUNTIME_ROLE: ${{ secrets.PROOF_RUNTIME_ROLE }}
+          MIGRATION_OWNER_ROLE: app_tracking_owner
         run: |
           for attempt in 1 2 3; do
+            echo "Storage test pass $attempt of 3"
             pnpm test:storage
           done
       - name: Build isolated probe
         run: node scripts/storage/build-proof.ts
       - name: Publish temporary probe and verify real HTTP driver
         env:
-          BUNNY_API_KEY: ${{ secrets.BUNNY_API_KEY }}
+          MIGRATION_DATABASE_URL: ${{ secrets.PROOF_MIGRATION_DATABASE_URL }}
+          RUNTIME_DATABASE_URL: ${{ secrets.PROOF_RUNTIME_DATABASE_URL }}
+          RUNTIME_ROLE: ${{ secrets.PROOF_RUNTIME_ROLE }}
+          MIGRATION_OWNER_ROLE: app_tracking_owner
+          BUNNY_API_KEY: ${{ secrets.PROOF_BUNNY_API_KEY }}
         run: node scripts/storage/run-proof.ts
       - name: Remove temporary probe after failure or cancellation
         if: always()
         env:
-          BUNNY_API_KEY: ${{ secrets.BUNNY_API_KEY }}
+          BUNNY_API_KEY: ${{ secrets.PROOF_BUNNY_API_KEY }}
         run: node scripts/storage/cleanup-proof.ts
       - name: Retain sanitized measurements
         if: success()
@@ -252,7 +261,8 @@ jobs:
           if-no-files-found: error
 
   ingestion-test:
-    if: github.event_name == 'workflow_dispatch' && inputs.ingestion_test
+    environment: production
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.ingestion_test
     concurrency:
       group: deploy-ingestion-test
       cancel-in-progress: false
@@ -296,7 +306,8 @@ jobs:
         run: node scripts/storage/run-retention.ts
 
   production-proof:
-    if: github.event_name == 'workflow_dispatch' && inputs.production_proof
+    environment: production
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.production_proof
     concurrency:
       group: deploy-production-proof
       cancel-in-progress: false
@@ -343,7 +354,8 @@ jobs:
         run: node scripts/storage/cleanup-proof.ts
 
   event-client-proof:
-    if: github.event_name == 'workflow_dispatch' && inputs.event_client_version != ''
+    environment: production
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.event_client_version != ''
     concurrency:
       group: deploy-event-client-proof
       cancel-in-progress: false

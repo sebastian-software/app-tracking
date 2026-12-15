@@ -57,9 +57,15 @@ published package versions are never overwritten.
 - Make the organization Actions secret `RELEASE_PLEASE_TOKEN` available to this
   repository. The dedicated token lets release PRs trigger normal PR CI and needs
   repository contents, issues, and pull-request write permissions.
+- Create the GitHub `release` environment with a deployment branch rule for
+  `main` only, no tags, and a required release reviewer. Approve both publish
+  jobs after checking the release tag. Recovery requires approval too.
+  Switch both trusted publishers when these workflow changes reach `main`,
+  before merging the next release PR. Remove any unrestricted publisher
+  for this workflow and verify both publications on the next release.
 - In crates.io, open **app-tracking → Settings → Trusted Publishing**. Configure
   owner `sebastian-software`, repository `app-tracking`, workflow `publish.yml`,
-  without an environment restriction.
+  and environment `release`.
 - npm requires an existing package before a Trusted Publisher can be configured.
   Publish the one-time `@sebastian-software/app-tracking@0.5.0-bootstrap.0`
   placeholder manually with `--access public --tag bootstrap`. It contains no
@@ -67,7 +73,7 @@ published package versions are never overwritten.
   The first functional npm release was `0.6.0`, shared with the Rust crate.
 - In npm, open **@sebastian-software/app-tracking → Settings → Trusted Publisher**.
   Select GitHub Actions, organization `sebastian-software`, repository
-  `app-tracking`, workflow filename `publish.yml`, and no environment. Enable
+  `app-tracking`, workflow filename `publish.yml`, and environment `release`. Enable
   **Allow npm publish**, since this workflow publishes directly. Configure it
   shortly before the first automated release: a new publisher must successfully
   publish within two days. See the [npm Trusted Publishing documentation](https://docs.npmjs.com/trusted-publishers/).
