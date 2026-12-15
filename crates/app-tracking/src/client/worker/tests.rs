@@ -683,3 +683,107 @@ fn quota_rejected_day_batch_drops_and_allows_next_day_while_ambiguous_errors_ret
     assert_eq!(status.open_dimensions, 0);
     assert_eq!(status.dropped, 3);
 }
+
+#[test]
+fn deletion_keeps_credentials_on_generic_404_and_503_until_confirmed_tombstone_404() {
+    let root = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let client = Client::registered(&origin, root.path(), "ferriki", "1.0.0").unwrap();
+    client.set_opt_in(true).unwrap();
+    client.delete().unwrap();
+
+    let initial_identity = Store::open(&client, false)
+        .unwrap()
+        .unwrap()
+        .state
+        .identity
+        .clone()
+        .unwrap();
+
+    let run_delete = |status: u16, headers_block: &str, body: &str| {
+        let mut store = Store::open(&client, false).unwrap().unwrap();
+        store.state.next_attempt = 0;
+        store.save().unwrap();
+        drop(store);
+        let mut nonce = String::new();
+        assert!(
+            client
+                .schedule(|value| {
+                    nonce = value.into();
+                    Ok(())
+                })
+                .unwrap()
+        );
+        let mut worker = Worker::start(root.path(), &origin, &nonce);
+        let (mut socket, headers, _) = request(&listener);
+        assert!(headers.starts_with("DELETE /v1/event-installations/"));
+        write!(
+            socket,
+            "HTTP/1.1 {status} Test\r\n{headers_block}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        drop(socket);
+        worker.finish()
+    };
+
+    // Generic HTML 404, routing not_found 404, missing Cache-Control 404, and 503 must all
+    // remain retryable and preserve the user's deletion credentials.
+    for (idx, (status, headers_block, body)) in [
+        (
+            404u16,
+            "Cache-Control: no-store\r\n",
+            "<html>404 Not Found</html>",
+        ),
+        (
+            404,
+            "Cache-Control: no-store\r\n",
+            "{\"schema_version\":1,\"error\":{\"code\":\"not_found\"}}",
+        ),
+        (
+            404,
+            "",
+            "{\"schema_version\":1,\"error\":{\"code\":\"installation_not_found\"}}",
+        ),
+        (
+            503,
+            "Cache-Control: no-store\r\nRetry-After: 60\r\n",
+            "{\"schema_version\":1,\"error\":{\"code\":\"service_unavailable\"}}",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            run_delete(status, headers_block, body),
+            json!({"accepted": false})
+        );
+        {
+            let store = Store::open(&client, false).unwrap().unwrap();
+            assert!(store.state.deleting);
+            assert_eq!(store.state.failures, (idx + 1) as u32);
+            let kept = store.state.identity.as_ref().unwrap();
+            assert_eq!(kept.id, initial_identity.id);
+            assert_eq!(kept.token, initial_identity.token);
+        }
+        assert!(client.status().unwrap().deletion_pending);
+    }
+
+    // Contract-valid 404 installation_not_found with Cache-Control: no-store completes deletion.
+    assert_eq!(
+        run_delete(
+            404,
+            "Cache-Control: no-store\r\n",
+            "{\"schema_version\":1,\"error\":{\"code\":\"installation_not_found\"}}"
+        ),
+        json!({"accepted": true})
+    );
+    {
+        let store = Store::open(&client, false).unwrap().unwrap();
+        assert!(!store.state.deleting);
+        assert!(store.state.identity.is_none());
+        assert_eq!(store.state.failures, 0);
+    }
+    assert!(!client.status().unwrap().deletion_pending);
+}

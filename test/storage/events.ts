@@ -15,7 +15,11 @@ import {
 } from "../../src/telemetry/events.ts";
 import { canonical } from "../../src/telemetry/contract.ts";
 import { hash } from "./fixture.ts";
-import { withEventInstallationLock } from "./lock.ts";
+import {
+  waitForAdvisoryLockWaiter,
+  withEventInstallationLock,
+  withUncommittedSQL,
+} from "./lock.ts";
 
 export async function eventIntegration(admin: string, runtime: string) {
   const run = (sql: string) => psql(runtime, sql);
@@ -475,17 +479,247 @@ export async function eventIntegration(admin: string, runtime: string) {
       );
     });
     checks += 7;
+    phase = "post_deletion_registration";
+    const deleteRequest = (installationId: string, bearerToken = token) =>
+      new Request(`https://fixture.example/v1/event-installations/${installationId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${bearerToken}`, "App-Tracking-Tool": "ferriki" },
+      });
+    const uploadRequest = (b: EventBatch, bearerToken = token) =>
+      new Request("https://fixture.example/v1/event-batches", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${bearerToken}` },
+        body: JSON.stringify(b),
+      });
+
+    // 1a. Concurrent uncommitted first upload that commits while DELETE waits on the installation lock.
+    const commitRaceId = hex();
+    identities.add(commitRaceId);
+    const commitRaceBatch: EventBatch = {
+      ...value,
+      installation_id: commitRaceId,
+      batch_id: hex(),
+    };
+    await withUncommittedSQL(
+      runtime,
+      `${statement(commitRaceBatch, hash(canonical(commitRaceBatch)), hash(token))};`,
+      async (tx) => {
+        assert.deepEqual(JSON.parse(tx.result), { status: "accepted" });
+        assert.equal(
+          await sql(
+            `SELECT count(*) FROM app_tracking.event_installations_v1 WHERE tool_id='ferriki' AND installation_id=${q(commitRaceId)}`,
+          ),
+          "0",
+        );
+        const pendingDelete = handle(deleteRequest(commitRaceId));
+        await waitForAdvisoryLockWaiter(admin, tx.pid);
+        await tx.commit();
+        const deleted = await pendingDelete;
+        assert.equal(deleted.status, 204);
+        assert.equal(deleted.headers.get("cache-control"), "no-store");
+      },
+    );
+    assert.equal(
+      await sql(
+        `SELECT NOT active FROM app_tracking.event_installations_v1 WHERE tool_id='ferriki' AND installation_id=${q(commitRaceId)}`,
+      ),
+      "t",
+    );
+    assert.equal(
+      await sql(
+        `SELECT count(*) FROM app_tracking.event_batches_v1 WHERE tool_id='ferriki' AND installation_id=${q(commitRaceId)}`,
+      ),
+      "0",
+    );
+    assert.equal(
+      await sql(
+        `SELECT count(*) FROM app_tracking.event_counts_v1 WHERE tool_id='ferriki' AND batch_id=${q(commitRaceBatch.batch_id)}`,
+      ),
+      "0",
+    );
+    const commitRaceReplay = await handle(uploadRequest({ ...commitRaceBatch, batch_id: hex() }));
+    assert.equal(commitRaceReplay.status, 410);
+    assert.deepEqual(await commitRaceReplay.json(), {
+      schema_version: 1,
+      error: { code: "installation_revoked" },
+    });
+    checks += 5;
+
+    // 1b. Concurrent uncommitted first upload that rolls back while DELETE waits on the installation lock.
+    const rollbackRaceId = hex();
+    identities.add(rollbackRaceId);
+    const rollbackRaceBatch: EventBatch = {
+      ...value,
+      installation_id: rollbackRaceId,
+      batch_id: hex(),
+    };
+    await withUncommittedSQL(
+      runtime,
+      `${statement(rollbackRaceBatch, hash(canonical(rollbackRaceBatch)), hash(token))};`,
+      async (tx) => {
+        assert.deepEqual(JSON.parse(tx.result), { status: "accepted" });
+        const pendingDelete = handle(deleteRequest(rollbackRaceId));
+        await waitForAdvisoryLockWaiter(admin, tx.pid);
+        await tx.rollback();
+        const deleted = await pendingDelete;
+        assert.equal(deleted.status, 404);
+        assert.equal(deleted.headers.get("cache-control"), "no-store");
+        assert.deepEqual(await deleted.json(), {
+          schema_version: 1,
+          error: { code: "installation_not_found" },
+        });
+      },
+    );
+    const delayedAfterRollback = await handle(uploadRequest(rollbackRaceBatch));
+    assert.equal(delayedAfterRollback.status, 410);
+    assert.deepEqual(await delayedAfterRollback.json(), {
+      schema_version: 1,
+      error: { code: "installation_revoked" },
+    });
+    assert.equal(
+      await sql(
+        `SELECT count(*) FROM app_tracking.event_installations_v1 WHERE tool_id='ferriki' AND installation_id=${q(rollbackRaceId)}`,
+      ),
+      "0",
+    );
+    assert.equal(
+      await sql(
+        `SELECT count(*) FROM app_tracking.event_counts_v1 WHERE tool_id='ferriki' AND batch_id=${q(rollbackRaceBatch.batch_id)}`,
+      ),
+      "0",
+    );
+    checks += 4;
+
+    // 2. Delayed first upload arriving after pre-registration DELETE completes cannot register.
+    const preDeletedId = hex();
+    identities.add(preDeletedId);
+    const preDeleteFirst = await handle(deleteRequest(preDeletedId));
+    assert.equal(preDeleteFirst.status, 404);
+    assert.equal(preDeleteFirst.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await preDeleteFirst.json(), {
+      schema_version: 1,
+      error: { code: "installation_not_found" },
+    });
+    const expiresAt = await sql(
+      `SELECT expires_at FROM app_tracking.event_deleted_installations_v1 WHERE tool_id='ferriki' AND installation_id=${q(preDeletedId)} AND token_hash=${q(hash(token))}`,
+    );
+    assert.ok(expiresAt.length > 0);
+    const quotaBeforeRetry = await sql(
+      `SELECT count FROM app_tracking.event_tombstone_quotas_v1 WHERE tool_id='ferriki' AND day=${today}`,
+    );
+    // Repeating pre-registration DELETE is idempotent and does not renew TTL or spend quota.
+    const preDeleteRetry = await handle(deleteRequest(preDeletedId));
+    assert.equal(preDeleteRetry.status, 404);
+    assert.equal(
+      await sql(
+        `SELECT expires_at FROM app_tracking.event_deleted_installations_v1 WHERE tool_id='ferriki' AND installation_id=${q(preDeletedId)} AND token_hash=${q(hash(token))}`,
+      ),
+      expiresAt,
+    );
+    assert.equal(
+      await sql(
+        `SELECT count FROM app_tracking.event_tombstone_quotas_v1 WHERE tool_id='ferriki' AND day=${today}`,
+      ),
+      quotaBeforeRetry,
+    );
+    const delayedBatch: EventBatch = { ...value, installation_id: preDeletedId, batch_id: hex() };
+    const delayedAfterDelete = await handle(uploadRequest(delayedBatch));
+    assert.equal(delayedAfterDelete.status, 410);
+    assert.equal(delayedAfterDelete.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await delayedAfterDelete.json(), {
+      schema_version: 1,
+      error: { code: "installation_revoked" },
+    });
+    assert.equal(
+      await sql(
+        `SELECT count(*) FROM app_tracking.event_installations_v1 WHERE tool_id='ferriki' AND installation_id=${q(preDeletedId)}`,
+      ),
+      "0",
+    );
+    assert.equal(
+      await sql(
+        `SELECT count(*) FROM app_tracking.event_counts_v1 WHERE tool_id='ferriki' AND batch_id=${q(delayedBatch.batch_id)}`,
+      ),
+      "0",
+    );
+    checks += 6;
+
+    // 3. A pre-registration DELETE with a different token_hash cannot block the legitimate installation.
+    const scopedId = hex();
+    const attackerToken = hex();
+    identities.add(scopedId);
+    const attackerDelete = await handle(deleteRequest(scopedId, attackerToken));
+    assert.equal(attackerDelete.status, 404);
+    const legitimateBatch: EventBatch = { ...value, installation_id: scopedId, batch_id: hex() };
+    const legitimateUpload = await handle(uploadRequest(legitimateBatch, token));
+    assert.equal(legitimateUpload.status, 200);
+    assert.equal(
+      await sql(
+        `SELECT count(*) FROM app_tracking.event_counts_v1 WHERE tool_id='ferriki' AND batch_id=${q(legitimateBatch.batch_id)}`,
+      ),
+      "1",
+    );
+    checks += 3;
+
+    // 4. Exhausted daily pre-registration tombstone quota returns retryable 503, never 404.
+    await sql(
+      `INSERT INTO app_tracking.event_tombstone_quotas_v1(tool_id,day,count) VALUES('ferriki',${today},10000) ON CONFLICT(tool_id,day) DO UPDATE SET count=10000`,
+    );
+    const cappedId = hex();
+    identities.add(cappedId);
+    const cappedDelete = await handle(deleteRequest(cappedId));
+    assert.equal(cappedDelete.status, 503);
+    assert.equal(cappedDelete.headers.get("cache-control"), "no-store");
+    assert.equal(cappedDelete.headers.get("retry-after"), "60");
+    assert.deepEqual(await cappedDelete.json(), {
+      schema_version: 1,
+      error: { code: "service_unavailable" },
+    });
+    assert.equal(
+      await sql(
+        `SELECT count(*) FROM app_tracking.event_deleted_installations_v1 WHERE tool_id='ferriki' AND installation_id=${q(cappedId)}`,
+      ),
+      "0",
+    );
+    // Already-tombstoned retries and already-registered deletions still succeed under cap.
+    assert.equal((await handle(deleteRequest(preDeletedId))).status, 404);
+    assert.equal((await handle(deleteRequest(scopedId))).status, 204);
+    checks += 5;
+
+    // 5. Maintenance cleans expired pre-registration tombstones and old tombstone quota rows.
+    await sql(
+      `UPDATE app_tracking.event_deleted_installations_v1 SET deleted_at=clock_timestamp()-interval '15 days',expires_at=clock_timestamp()-interval '1 second' WHERE tool_id='ferriki' AND installation_id=${q(preDeletedId)};
+      INSERT INTO app_tracking.event_tombstone_quotas_v1(tool_id,day,count) VALUES('ferriki',${today - 2},1) ON CONFLICT(tool_id,day) DO NOTHING;`,
+    );
+    await sql("SELECT app_tracking.maintain_events_v1(100)");
+    assert.equal(
+      await sql(
+        `SELECT count(*) FROM app_tracking.event_deleted_installations_v1 WHERE tool_id='ferriki' AND installation_id=${q(preDeletedId)}`,
+      ),
+      "0",
+    );
+    assert.equal(
+      await sql(
+        `SELECT count(*) FROM app_tracking.event_tombstone_quotas_v1 WHERE tool_id='ferriki' AND day=${today - 2}`,
+      ),
+      "0",
+    );
+    // Runtime role remains denied direct access to the new tombstone tables.
+    await assert.rejects(run("SELECT * FROM app_tracking.event_deleted_installations_v1 LIMIT 1"));
+    await assert.rejects(run("SELECT * FROM app_tracking.event_tombstone_quotas_v1 LIMIT 1"));
+    checks += 4;
     return { checks, status: "passed" };
   } catch {
     console.error(JSON.stringify({ event_test_phase: phase, completed_checks: checks }));
     throw new Error("Event integration failed; no SQL, credential, or payload details were logged");
   } finally {
     await sql(
-      "DELETE FROM app_tracking.event_batches_v1 WHERE tool_id='test-events'; DELETE FROM app_tracking.event_quotas_v1 WHERE tool_id='test-events'; DELETE FROM app_tracking.event_catalog_v1 WHERE tool_id='test-events';",
+      "DELETE FROM app_tracking.event_batches_v1 WHERE tool_id='test-events'; DELETE FROM app_tracking.event_quotas_v1 WHERE tool_id='test-events'; DELETE FROM app_tracking.event_catalog_v1 WHERE tool_id='test-events'; DELETE FROM app_tracking.event_tombstone_quotas_v1 WHERE tool_id='ferriki';",
     );
     for (const identity of identities)
       await sql(`DELETE FROM app_tracking.event_batches_v1 WHERE tool_id='ferriki' AND installation_id=${q(identity)};
       DELETE FROM app_tracking.event_installations_v1 WHERE tool_id='ferriki' AND installation_id=${q(identity)};
+      DELETE FROM app_tracking.event_deleted_installations_v1 WHERE tool_id='ferriki' AND installation_id=${q(identity)};
       DELETE FROM app_tracking.event_quotas_v1 WHERE tool_id='ferriki' AND principal=${q(identity)};`);
   }
 }
