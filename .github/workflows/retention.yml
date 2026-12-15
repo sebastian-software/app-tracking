@@ -29,6 +29,14 @@ jobs:
         env:
           MIGRATION_DATABASE_URL: ${{ secrets.APP_TRACKING_MIGRATION_DATABASE_URL }}
         run: node scripts/storage/run-retention.ts
+      - name: Ping external retention heartbeat
+        if: success()
+        env:
+          HEARTBEAT_URL: ${{ secrets.RETENTION_HEARTBEAT_URL }}
+        run: |
+          if [ -n "$HEARTBEAT_URL" ]; then
+            curl -fsS --max-time 10 "$HEARTBEAT_URL" >/dev/null
+          fi
   schedules:
     # Watches the watcher: operations checks retention, and this job checks operations.
     runs-on: ubuntu-latest

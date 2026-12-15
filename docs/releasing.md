@@ -40,6 +40,12 @@ PR updates. All authored Markdown remains subject to formatting checks.
    The npm verification step allows a five-minute processing window, checking
    every ten seconds while the version returns `404`. Registry errors and
    mismatched archives still fail immediately; this wait never republishes.
+5. After both publication jobs finish (even if one failed), `verify-parity`
+   (`scripts/ci/verify-registry-parity.ts`) queries crates.io and npm for the
+   released tag version with bounded retries for indexing propagation delay.
+   Any divergence between the two registries fails loudly and prints the
+   `recover_tag` recovery command. Legacy tags that predate the public Node
+   package verify crates.io only.
 
 GitHub release creation, crates.io publication, and npm publication are separate
 operations. A failed publish leaves a failed workflow and a GitHub release;
@@ -83,6 +89,13 @@ If a registry already contains the same usable version and exact archive
 checksum, its job skips publication and succeeds. A checksum mismatch,
 yanked/deprecated version, network error, or unexpected response fails visibly.
 Only an explicit registry `404` permits publication.
+
+Before publishing to npm, `scripts/ci/npm-dist-tag.ts` compares the release
+version against the registry's current `latest` dist-tag using strict SemVer
+precedence. It publishes with `--tag latest` only when the package is
+unpublished or the release version is greater than or equal to the current
+`latest`. Recovering an older release tag publishes under `--tag recovery` so
+`npm install @sebastian-software/app-tracking` never moves backwards.
 
 After recovery, verify the workflow, GitHub release, both registry versions, and
 checksums. A consumer rollout remains a separate step.

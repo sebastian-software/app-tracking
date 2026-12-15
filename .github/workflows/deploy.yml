@@ -46,12 +46,12 @@ on:
 permissions:
   contents: read
   actions: read
-concurrency:
-  group: version-deployment
-  cancel-in-progress: false
 jobs:
   shield-configure:
     if: github.event_name == 'workflow_dispatch' && (inputs.shield_read_check || inputs.shield_apply)
+    concurrency:
+      group: ${{ inputs.shield_apply && 'version-deployment' || 'deploy-shield-read-check' }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -68,6 +68,9 @@ jobs:
         run: node scripts/shield.ts ${{ inputs.shield_apply && '--apply' || '' }}
   reporting-read-check:
     if: github.event_name == 'workflow_dispatch' && inputs.reporting_read_check
+    concurrency:
+      group: deploy-reporting-read-check
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -89,6 +92,9 @@ jobs:
         run: node scripts/check-reporting-read.ts
   deploy:
     if: github.ref == 'refs/heads/main' && !inputs.storage_proof && !inputs.ingestion_test && !inputs.production_proof && !inputs.reporting_read_check && !inputs.shield_read_check && !inputs.shield_apply && inputs.event_client_version == ''
+    concurrency:
+      group: version-deployment
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -110,19 +116,31 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: inputs.release_run == ''
         with:
           run_install: false
           cache: true
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: pnpm check
+      - if: inputs.release_run == ''
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - if: inputs.release_run == ''
+        run: pnpm check
       - name: Configure Bunny service
+        if: inputs.release_run == ''
         id: target
         env:
           BUNNY_API_KEY: ${{ secrets.BUNNY_API_KEY }}
           SCRIPT_NAME: app-tracking
           ZONE_NAME: sebastian-app-tracking
         run: node scripts/provision.ts
+      - name: Discover Bunny service (read-only for rollback)
+        if: inputs.release_run != ''
+        env:
+          BUNNY_API_KEY: ${{ secrets.BUNNY_API_KEY }}
+          SCRIPT_NAME: app-tracking
+          ZONE_NAME: sebastian-app-tracking
+        run: node scripts/ci/resolve-bunny-target.ts
       - name: Configure and verify Bunny Shield Basic
+        if: inputs.release_run == ''
         env:
           BUNNY_API_KEY: ${{ secrets.BUNNY_API_KEY }}
         run: node scripts/shield.ts --apply
@@ -178,13 +196,16 @@ jobs:
           retention-days: 90
           if-no-files-found: error
       - name: Retry cleanup of this run's synthetic identity
-        if: always()
+        if: always() && inputs.release_run == ''
         run: |
           node scripts/verify-telemetry.ts --cleanup
           node scripts/verify-events.ts --cleanup
 
   storage-proof:
     if: github.event_name == 'workflow_dispatch' && inputs.storage_proof
+    concurrency:
+      group: deploy-storage-proof
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -232,6 +253,9 @@ jobs:
 
   ingestion-test:
     if: github.event_name == 'workflow_dispatch' && inputs.ingestion_test
+    concurrency:
+      group: deploy-ingestion-test
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -273,6 +297,9 @@ jobs:
 
   production-proof:
     if: github.event_name == 'workflow_dispatch' && inputs.production_proof
+    concurrency:
+      group: deploy-production-proof
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -317,6 +344,9 @@ jobs:
 
   event-client-proof:
     if: github.event_name == 'workflow_dispatch' && inputs.event_client_version != ''
+    concurrency:
+      group: deploy-event-client-proof
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -337,12 +367,22 @@ jobs:
           appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
           JS
       - run: rustup toolchain install '${{ steps.rust.outputs.version }}' --profile minimal
+      - name: Build the published-crate consumer without database secrets
+        env:
+          APP_TRACKING_CLIENT_VERSION: ${{ inputs.event_client_version }}
+          PUBLISHED_CONSUMER_DIR: ${{ runner.temp }}/published-event-consumer
+        run: node scripts/ci/published-event-proof.ts --build
       - name: Verify the published client and only its owned synthetic rows
         env:
           APP_TRACKING_CLIENT_VERSION: ${{ inputs.event_client_version }}
+          PUBLISHED_CONSUMER_DIR: ${{ runner.temp }}/published-event-consumer
           MIGRATION_DATABASE_URL: ${{ secrets.APP_TRACKING_MIGRATION_DATABASE_URL }}
           MIGRATION_OWNER_ROLE: app_tracking_owner
-        run: node scripts/verify-published-events.ts
+        run: node scripts/ci/published-event-proof.ts --verify
       - name: Retry this run's owned synthetic deletion
         if: always()
-        run: node scripts/verify-events.ts --cleanup
+        env:
+          PUBLISHED_CONSUMER_DIR: ${{ runner.temp }}/published-event-consumer
+        run: |
+          node scripts/verify-events.ts --cleanup
+          rm -rf "$PUBLISHED_CONSUMER_DIR"
