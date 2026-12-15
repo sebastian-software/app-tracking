@@ -24,7 +24,7 @@ use app_tracking::client::Client;
 use std::collections::BTreeMap;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let client = Client::registered("https://tracking.example.com", "/private/profile", "palamedes", "2.0.0")?;
-// At a suitable interactive point; deferred choices can be offered after 14 days:
+// At a suitable interactive point; deferred choices repeat after 1, 3, 7, 14, 30, and 90 days:
 let permission = client.request_opt_in_reminder("Help prioritize Palamedes commands and platform support.")?;
 let _ = client.record("cli.invocation", || BTreeMap::from([
     ("command".into(), "extract".into()),
@@ -84,9 +84,20 @@ server eligibility starts on the UTC date after acknowledgement. Declining
 ordinary reporting also queues a history withdrawal. Synchronize that change
 from settings or complete authenticated deletion; offline changes stay pending.
 
-The server feature remains disabled until its disclosure/review gate is met.
+The server persistence and publication gates are disabled by default and were
+enabled in production on October 28, 2026 (coverage starting November 1, 2026;
+see the
+[current activation state](https://github.com/sebastian-software/app-tracking/blob/main/docs/evidence/2026-10-28-additional-permissions.md)).
 See [the history contract](https://github.com/sebastian-software/app-tracking/blob/main/docs/monthly-history.md)
-for consent, deletion, downgrade behavior and the unchanged 90-day detail limit.
+for consent, deletion, downgrade behavior, and the unchanged 90-day detail limit.
+
+Public monthly totals require a third independent choice, after ordinary and
+monthly-history permission. Show `PUBLIC_USAGE_NOTICE`, then use
+`set_public_usage_opt_in`, `public_usage_status`, and
+`sync_public_usage_permission` only from explicit settings. The terminal helper
+`request_public_usage_opt_in` uses the same disclosure. History withdrawal also
+queues publication withdrawal; synchronize both. See the
+[publication contract](https://github.com/sebastian-software/app-tracking/blob/main/docs/public-usage-consent.md).
 
 ## Optional cross-tool profiles
 
@@ -100,7 +111,9 @@ its own reporting credential.
 `request_profile_reset()` and `sync_profile_reset()` revoke all profile links
 before rotating its random local ID. They do not delete independent tool reports.
 Unlinking one tool or completing its normal deletion leaves other tools intact.
-The server feature remains disabled pending its released disclosure/review.
+The server gate is disabled by default and was enabled in production on October
+28, 2026 (see the
+[current activation state](https://github.com/sebastian-software/app-tracking/blob/main/docs/evidence/2026-10-28-additional-permissions.md)).
 See [the profile contract](https://github.com/sebastian-software/app-tracking/blob/main/docs/profile-linking.md)
 for state permissions, copied/missing files, reset, and the 90-day lifecycle.
 
@@ -216,11 +229,3 @@ Production telemetry enablement and consumer adoption are separate steps.
 The update integration guide and release procedure live in the
 [repository documentation](https://github.com/sebastian-software/app-tracking/blob/main/docs/rust-client.md).
 Licensed under MIT OR Apache-2.0.
-
-Public monthly totals require a third independent choice, after ordinary and
-monthly-history permission. Show `PUBLIC_USAGE_NOTICE`, then use
-`set_public_usage_opt_in`, `public_usage_status`, and
-`sync_public_usage_permission` only from explicit settings. The terminal helper
-`request_public_usage_opt_in` uses the same disclosure. History withdrawal also
-queues publication withdrawal; synchronize both. See the
-[publication contract](https://github.com/sebastian-software/app-tracking/blob/main/docs/public-usage-consent.md).

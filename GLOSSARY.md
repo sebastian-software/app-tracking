@@ -1,7 +1,12 @@
 # App tracking
 
-## Functional service statistics
+App tracking covers release discovery, aggregate service statistics, and
+voluntary usage measurement for developer tools. A tool, an installation, a
+project, and a person are different things.
 
+## Language
+
+**Functional service statistics**:
 Shared counts of existing functional requests, reduced directly to reviewed
 route/day/response categories. The route counts need no extra device access.
 By default, eligible clients also send their running version, OS and OS
@@ -10,11 +15,19 @@ tool-scoped repository–device hash derived from the machine ID. These measure
 service demand and remain separate from opt-in local usage observations. See
 the [service-statistics contract](docs/service-statistics.md).
 
-App tracking covers release discovery and voluntary usage measurement for
-developer tools. A tool, an installation, a project, and a person are different
-things.
+**Standard mode**:
+The default operating state before a user has recorded a personal usage
+reporting decision (`undecided`, with neither opt-in collection nor a saved
+disable or pending deletion). In standard mode, eligible catalog tools may
+attach a tool-scoped repository–device hash to due version checks when service
+statistics are allowed.
 
-## Language
+**Repository–device pair**:
+A tool-scoped pseudonymous SHA-256 hash derived locally from the OS machine ID
+and a normalized Git origin (`<tool>-repository-device-v1\0...`), attached to
+eligible version checks in standard mode and retained for 30 UTC days to count
+distinct observed pairs per tool without linking across tools. Raw machine IDs
+and origins stay local.
 
 **Tool**:
 A product whose releases and usage are measured, such as Dalo or Palamedes.
@@ -60,6 +73,25 @@ from a shared cache. It is not evidence of a local command or unique user.
 A set of locally summarized observations. Legacy reports contain invocation
 counts; generic reports retain each registered metric's observation unit.
 
+**Unified client**:
+The current Rust (`app_tracking::client::Client`) and Node.js (`Client`) SDK
+supporting registered generic event batches, verified and signed downloads,
+shared system collectors, consent reminders, additional permissions, and shared
+v2 profile linking. Uses `events-v1` (Rust) and `node-events-v1` (Node) state
+namespaces.
+
+**Legacy client**:
+The earlier Rust-only invocation-reporting client (`app_tracking::telemetry::Client`)
+implementing `telemetry-v1` invocation batches and UUIDv7 installation/batch IDs.
+Kept compatible for existing callers; its consent and state are never imported
+into the unified client.
+
+**Hosted reporting**:
+Configuration wired to the shared Sebastian Software app-tracking service origin,
+default state paths, shared disclosures, and environment policy (via
+`Client::hosted`, `HostedCliConfig`, `hostedReportingClient`, or
+`runTelemetryCommand`).
+
 **Metric**:
 A registered measurement with a stable ID, observation unit, collection route,
 and allowed dimensions. A generic counter is not automatically a CLI invocation.
@@ -83,6 +115,38 @@ a receipt again does not add usage or mean its underlying data is still retained
 **Consent grant**:
 An affirmative decision covering a documented reporting purpose and data scope.
 A grant is distinct from an update setting or permission to run the tool.
+
+**Consent revision**:
+A versioned string identifying the exact disclosure and data scope covered by a
+grant (such as `telemetry-v1`, `monthly-history-v1`, `public-usage-v1`, or
+`profile-linking-v1`). Unknown or retired revisions stop collection until a
+fresh grant is recorded.
+
+**Isolated CI state**:
+A dedicated, existing, private per-job state directory that does not overlap
+personal state, required alongside a recognized CI environment flag,
+`APP_TRACKING_CI=telemetry-v1`, and an explicit operator grant before CI usage
+reporting can run.
+
+**Monthly history**:
+Separately permitted, screened monthly usage summaries retained for up to 24
+months after occurrence month end (`monthly-history-v1`), built only from future
+usage after server acknowledgement. Detailed source reports still expire after
+90 days.
+
+**Publication**:
+A third, separately permitted scope (`public-usage-v1`, requiring both ordinary
+reporting and monthly history) that allows future usage to contribute to
+independently screened, rounded-down public monthly usage totals with no
+identifiers, unique counts, or fine breakdowns.
+
+**Profile linking (v1 / v2)**:
+An optional, local-use-only, separately permitted feature (`profile-linking-v1`)
+that associates participating tools on the same machine via a random local
+profile file so private maintainer queries can count cross-tool overlap. **v1**
+is the legacy Rust-only shared profile format; **v2** is the versioned shared
+format with a directory lock that interoperates between Rust and pure-JavaScript
+Node clients without migrating v1 grants.
 
 **Reporting period**:
 The interval during which the reported usage occurred, independent of when its

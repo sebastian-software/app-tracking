@@ -1,6 +1,6 @@
 # RFC 0003: Deployment, migration, and validation
 
-- Status: Proposed
+- Status: Implemented; see [deployment runbook](../deployment.md), [storage proof](../storage-proof.md), [telemetry lifecycle](../telemetry-lifecycle.md), and [operations](../operations.md)
 - Date: 2026-10-22
 - Constraints: [ADR 0003](../adr/0003-independent-service-and-gradual-adoption.md),
   [ADR 0006](../adr/0006-bunny-hosting-and-planetscale-storage.md)
