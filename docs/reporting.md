@@ -228,7 +228,7 @@ event counts.
    To run that read check without deploying or changing the database, dispatch
    `deploy.yml` with `reporting_read_check=true` on the reviewed ref. This job
    receives only the existing aggregate-only reporting login.
-4. Configure encrypted repository Actions secrets below. Generate the cookie
+4. Configure encrypted `production` environment secrets below. Generate the cookie
    password as 32 random bytes encoded in 64 lowercase hexadecimal characters;
    keep it in a private credential store, never a public file, chat, or log.
    The WorkOS API key stays server-side. Do not add it to browser configuration.

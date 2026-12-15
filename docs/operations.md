@@ -19,7 +19,7 @@ deferred (#31).
 Technical proof can run before public activation:
 
 ```sh
-gh workflow run deploy.yml --ref BRANCH -f production_proof=true
+gh workflow run deploy.yml --ref main -f production_proof=true
 ```
 
 This publishes the same service composition and HTTP database driver to a
@@ -56,7 +56,7 @@ Before setting the repository Actions variable
   unverified universal cap or enable an extra logging product.
 - Only the app-specific runtime credential enters the encrypted Edge Script
   secret. It has no schema/table/admin/maintenance privileges. Migration and
-  maintenance authority stays in encrypted repository Actions secrets.
+  maintenance authority stays in encrypted `production` environment secrets.
 
 The existing database proof established the app-specific logical database,
 unprivileged runtime role, and transaction boundaries. Check current settings
@@ -137,12 +137,12 @@ switch that retention pings after each successful run and that alerts when the
 ping goes missing.
 
 `Telemetry retention` supports this optional external heartbeat via the
-repository Actions secret `RETENTION_HEARTBEAT_URL`:
+`production` environment secret `RETENTION_HEARTBEAT_URL`:
 
 1. Create a dead-man's-switch monitor with an external provider (1-hour period
    and about a 3-hour grace period to match the retention freshness threshold
    above).
-2. Store the monitor's ping URL in the repository Actions secret
+2. Store the monitor's ping URL in the `production` environment secret
    `RETENTION_HEARTBEAT_URL`.
 3. After `run-retention.ts` succeeds, the workflow pings that URL via
    `curl -fsS --max-time 10` without echoing the URL to workflow logs. When the
