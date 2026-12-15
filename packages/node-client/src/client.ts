@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { constants as fsConstants } from "node:fs";
+import { access } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { isMainThread } from "node:worker_threads";
@@ -60,6 +62,54 @@ import {
   type Status,
   type AdditionalPermissionStatus,
 } from "./types.ts";
+
+const WORKER_ENV_ALLOWLIST = [
+  "PATH",
+  "SystemRoot",
+  "WINDIR",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "NODE_EXTRA_CA_CERTS",
+  "NODE_USE_SYSTEM_CA",
+  "NODE_USE_ENV_PROXY",
+  "HTTPS_PROXY",
+  "https_proxy",
+  "HTTP_PROXY",
+  "http_proxy",
+  "NO_PROXY",
+  "no_proxy",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+] as const;
+
+/** @internal */
+export function buildWorkerEnvironment(
+  sourceEnv: Record<string, string | undefined> = process.env,
+  versions: Record<string, string | undefined> = process.versions,
+): Record<string, string | undefined> {
+  const environment: Record<string, string | undefined> = {};
+  for (const key of WORKER_ENV_ALLOWLIST) {
+    if (sourceEnv[key] !== undefined) environment[key] = sourceEnv[key];
+  }
+  if (typeof versions.electron === "string") {
+    environment.ELECTRON_RUN_AS_NODE = "1";
+  }
+  return environment;
+}
+
+function isSingleExecutable(): boolean {
+  try {
+    const sea = (
+      process as unknown as {
+        getBuiltinModule?: (id: string) => { isSea?: () => boolean } | undefined;
+      }
+    ).getBuiltinModule?.("node:sea");
+    return sea?.isSea?.() === true;
+  } catch {
+    return false;
+  }
+}
 
 declare const __WORKER_PATH__: string;
 const definitions: EventCatalog = catalog.tools;
@@ -1333,6 +1383,12 @@ ${HOSTED_REPORTING_NOTICE}`);
   /** Resolve after a bounded worker is launched, without waiting for delivery. */
   flushInBackground(): Promise<boolean> {
     return this.#queue(async () => {
+      if (isSingleExecutable() || !__WORKER_PATH__) fail("Background");
+      try {
+        await access(__WORKER_PATH__, fsConstants.R_OK);
+      } catch {
+        fail("Background");
+      }
       const job = await this.#schedule();
       if (!job) return false;
       const { projectContext: _project, ...options } = this.#options;
@@ -1341,9 +1397,7 @@ ${HOSTED_REPORTING_NOTICE}`);
         nonce: job.nonce,
       });
       if (Buffer.byteLength(handoff) > 16_384) fail("Background");
-      const environment: NodeJS.ProcessEnv = {};
-      for (const key of ["PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR"])
-        if (process.env[key] !== undefined) environment[key] = process.env[key];
+      const environment = buildWorkerEnvironment();
       try {
         await new Promise<void>((resolve, reject) => {
           const child = spawn(process.execPath, [__WORKER_PATH__], {

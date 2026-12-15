@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createRequire } from "node:module";
-import { copyFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -89,15 +88,6 @@ for (const name of [
 await rm(join(dist, "declarations"), { recursive: true });
 for (const license of ["LICENSE-MIT", "LICENSE-APACHE"])
   await copyFile(join(root, license), join(directory, license));
-let notices = "# Bundled JavaScript dependency notices\n\n";
-const lockRequire = createRequire(import.meta.resolve("proper-lockfile"));
-for (const name of ["proper-lockfile", "graceful-fs", "retry", "signal-exit"]) {
-  const packageRoot = dirname(lockRequire.resolve(`${name}/package.json`));
-  const metadata = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
-  const license = (await readdir(packageRoot)).find((file) =>
-    /^licen[cs]e(?:\.md|\.txt)?$/i.test(file),
-  );
-  if (!license) throw new Error(`Missing license for ${name}`);
-  notices += `## ${name} ${metadata.version}\n\n${await readFile(join(packageRoot, license), "utf8")}\n\n`;
-}
+const notices =
+  "# Bundled JavaScript dependency notices\n\nThis package bundles no third-party runtime dependencies; it uses only Node.js built-in modules.\n";
 await writeFile(join(directory, "THIRD_PARTY_NOTICES.md"), notices);

@@ -3803,3 +3803,70 @@ test("invalid open rows are dropped on load and privacy controls recover corrupt
   await c.setOptIn(false);
   assert.equal((await c.status()).decision, "declined");
 });
+
+test("importing the Node client installs no signal handlers and does not patch fs or process", async () => {
+  await installedFixture;
+  const check = (mode) => {
+    const entry =
+      mode === "cjs"
+        ? `require(${JSON.stringify(installed)})`
+        : `await import(${JSON.stringify(pathToFileURL(join(installed, "dist/index.mjs")).href)})`;
+    const script = `
+      const fs = require("node:fs");
+      const signals = ["SIGINT", "SIGTERM", "SIGHUP", "exit"];
+      const beforeCounts = Object.fromEntries(signals.map((s) => [s, process.listenerCount(s)]));
+      const beforeEmit = process.emit;
+      const beforeReallyExit = process.reallyExit;
+      const beforeClose = fs.close;
+      const beforeCloseSync = fs.closeSync;
+      (async () => {
+        ${entry};
+        const afterCounts = Object.fromEntries(signals.map((s) => [s, process.listenerCount(s)]));
+        console.log(JSON.stringify({
+          beforeCounts,
+          afterCounts,
+          sameEmit: process.emit === beforeEmit,
+          sameReallyExit: process.reallyExit === beforeReallyExit,
+          sameClose: fs.close === beforeClose,
+          sameCloseSync: fs.closeSync === beforeCloseSync,
+        }));
+      })();
+    `;
+    const out = execFileSync(process.execPath, ["-e", script], { encoding: "utf8" });
+    const result = JSON.parse(out);
+    assert.deepEqual(result.afterCounts, result.beforeCounts, mode);
+    assert.equal(result.sameEmit, true, mode);
+    assert.equal(result.sameReallyExit, true, mode);
+    assert.equal(result.sameClose, true, mode);
+    assert.equal(result.sameCloseSync, true, mode);
+  };
+  check("cjs");
+  check("esm");
+});
+
+test("missing worker.cjs fails fast with Background without leaving a claimed job", async () => {
+  await installedFixture;
+  const copyDir = await fs.mkdtemp(join(fixture, "bundled-missing-worker-"));
+  await fs.copyFile(join(installed, "dist/index.cjs"), join(copyDir, "index.cjs"));
+  const stateRoot = await fs.mkdtemp(join(fixture, "bundled-state-"));
+  const { Client: BundledClient } = require(join(copyDir, "index.cjs"));
+  const c = new BundledClient({
+    origin: "https://updates.example.com",
+    stateRoot,
+    tool: "ferriki",
+    version: "1.0.0",
+  });
+  await c.setOptIn(true);
+  await c.record("language.use", { language: "rust", source: "explicit" });
+  await assert.rejects(c.flushInBackground(), { code: "Background" });
+  const stateFile = join(
+    stateRoot,
+    createHash("sha256").update("https://updates.example.com").digest("hex"),
+    "ferriki",
+    "node-events-v1",
+    "state.json",
+  );
+  const saved = JSON.parse(await fs.readFile(stateFile, "utf8"));
+  assert.equal(saved.job, null);
+  assert.equal(saved.nextAttempt, 0);
+});
