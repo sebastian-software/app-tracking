@@ -198,8 +198,8 @@ importers:
         specifier: 4.1.4
         version: 4.1.4
       '@workos-inc/node':
-        specifier: 12.4.2
-        version: 12.4.2
+        specifier: 12.5.0
+        version: 12.5.0
       ajv:
         specifier: 8.20.0
         version: 8.20.0
@@ -650,8 +650,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@workos-inc/node@12.4.2':
-    resolution: {integrity: sha512-1kRAnvVN/gAXUzwMy1X2SAD0c1kahXG+QeY4cnNkhwY0yc/XSy+dq8q1wbnJoOgYDgNQrUPvK5wpED1PCW7mWg==}
+  '@workos-inc/node@12.5.0':
+    resolution: {integrity: sha512-rIIEqNlhIBOa1Td4OVdCNGHLs/31uxXXS/8D92sF1ZGXuCbFNryFjnJGU59jU2eSxyJhGsItLaQOdUnIJh2nVA==}
     engines: {node: '>=22.11.0'}
 
   ajv-formats@3.0.1:
@@ -963,7 +963,7 @@ snapshots:
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
 
-  '@workos-inc/node@12.4.2': {}
+  '@workos-inc/node@12.5.0': {}
 
   ajv-formats@3.0.1(ajv@8.20.0):
     optionalDependencies:
