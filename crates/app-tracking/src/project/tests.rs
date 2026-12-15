@@ -440,3 +440,37 @@ fn package_json_with_utf8_bom_yields_the_same_project_identity() {
     let ctx = discover_repository_context(temp.path());
     assert_eq!(identify(true, || ctx).unwrap(), plain);
 }
+
+#[test]
+fn git_config_command_clears_ambient_environment_and_omits_home() {
+    let temp = tempfile::tempdir().unwrap();
+    let command = build_git_config_command(temp.path(), &["config", "--local"]).unwrap();
+    let envs: std::collections::BTreeMap<String, Option<String>> = command
+        .get_envs()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.map(|val| val.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        envs.get("GIT_TERMINAL_PROMPT").and_then(Option::as_deref),
+        Some("0")
+    );
+    assert_eq!(
+        envs.get("GIT_CONFIG_NOSYSTEM").and_then(Option::as_deref),
+        Some("1")
+    );
+    assert_eq!(
+        envs.get("GIT_CONFIG_GLOBAL").and_then(Option::as_deref),
+        Some(if cfg!(windows) { "NUL" } else { "/dev/null" })
+    );
+    assert!(
+        !envs
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("HOME") || k.eq_ignore_ascii_case("XDG_CONFIG_HOME")),
+        "git config subprocess must not inherit HOME or XDG_CONFIG_HOME: {envs:?}"
+    );
+    assert!(envs.keys().any(|k| k.eq_ignore_ascii_case("PATH")));
+}

@@ -16,23 +16,24 @@ const PROJECT_CACHE_TTL_MS = 86_400_000;
 const PROJECT_CACHE_FILE = "project-cache.json";
 const GIT_ORIGIN_BUDGET_MS = 200;
 
+// Forward only the minimal process-execution environment. Clearing HOME and
+// ambient Git/XDG variables prevents global config leakage and avoids a macOS
+// per-HOME Git shim initialization pause when callers isolate HOME.
 function scrubbedGitEnv(): NodeJS.ProcessEnv {
+  const allowed =
+    process.platform === "win32"
+      ? new Set(["path", "systemroot", "windir", "comspec", "pathext"])
+      : new Set(["path"]);
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
     GIT_TERMINAL_PROMPT: "0",
     GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
   };
-  for (const key of [
-    "GIT_DIR",
-    "GIT_COMMON_DIR",
-    "GIT_WORK_TREE",
-    "GIT_CONFIG",
-    "GIT_CONFIG_COUNT",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_GLOBAL",
-    "GIT_CONFIG_SYSTEM",
-  ] as const)
-    delete env[key];
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && allowed.has(key.toLowerCase())) {
+      env[key] = value;
+    }
+  }
   return env;
 }
 
