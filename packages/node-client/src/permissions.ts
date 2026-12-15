@@ -1,4 +1,12 @@
 import notice from "../../../contracts/hosted-reporting-notice.json" with { type: "json" };
+import { TrackingError } from "./types.ts";
+
+interface PromptMetricDefinition {
+  collection: string;
+  dimensions: Record<string, readonly string[]>;
+  system: string;
+  project?: boolean;
+}
 
 /** Disclosure for consumers of the hosted Sebastian Software service. */
 export const HOSTED_REPORTING_NOTICE = notice.notice;
@@ -23,3 +31,132 @@ export const PUBLIC_USAGE_NOTICE =
 export const PROFILE_CONSENT_REVISION = "profile-linking-v1";
 export const PROFILE_NOTICE =
   "Sebastian Software GmbH uses optional profile linking to understand which of our tools are used together and plan product improvements. A random identifier in your private local profile can link future opt-in reports from participating tools, each requiring its own permission. It is not a verified person or physical machine; copied profile files represent the same profile. Tool credentials stay separate. Linking starts from the UTC date after acknowledgement, is local-use only, and does not grant longer retention or public release. Detailed usage remains limited to 90 days. You can unlink this tool or reset the shared profile for all tools. Reset removes links, not the tools' independent usage reports. Offline changes remain pending until acknowledged. Active profile metadata lasts while active links remain; inactive/reset metadata expires after 90 days, with physical cleanup within another 24 hours. Declining does not limit the tool or update checks. Privacy and rights: https://sebastian-software.com/privacy#tool-usage-profiles (contact: info@sebastian-software.de).";
+
+function usageDisclosure(
+  tool: string,
+  reason: string,
+  metrics: Record<string, PromptMetricDefinition>,
+): string {
+  const optInMetrics = Object.entries(metrics)
+    .filter(([, def]) => def.collection === "opt_in")
+    .sort(([a], [b]) => a.localeCompare(b));
+  let text = `\nOptional usage reporting for ${tool}\n\n${reason.trim()}\n\nData: usage counts, tool version, and a random reporting ID for this tool/profile.\n`;
+  for (const [id, def] of optInMetrics) {
+    const dims = Object.keys(def.dimensions).sort((a, b) => a.localeCompare(b));
+    text += dims.length ? `  ${id} (categories: ${dims.join(", ")})\n` : `  ${id}\n`;
+  }
+  if (optInMetrics.some(([, def]) => def.system === "full")) {
+    text += "Also: OS family/version, executable architecture, and CPU family/generation.\n";
+  } else if (optInMetrics.some(([, def]) => def.system === "platform")) {
+    text += "Also: OS family and executable architecture.\n";
+  }
+  if (optInMetrics.some(([, def]) => def.project)) {
+    text +=
+      "When supplied: SHA-256 of the normalized repository URL, which can be guessed from a known URL.\n";
+  }
+  return text;
+}
+
+/** @internal */
+export function formatUsageReportingPrompt(
+  tool: string,
+  reason: string,
+  metrics: Record<string, PromptMetricDefinition>,
+  reminderDays?: number,
+): string {
+  const disclosure = usageDisclosure(tool, reason, metrics);
+  if (reminderDays === undefined) {
+    return `${disclosure}Your answer is saved for this tool/profile. You can change it in the tool's settings.\n\nAllow optional usage reporting? [y/N] `;
+  }
+  const unit = reminderDays === 1 ? "day" : "days";
+  return `\nIs ${tool} working well for you?\nYou can help shape its next improvements by sharing optional usage statistics.\n${disclosure}Your choice does not affect how you use the tool. You can change it in the tool's settings.\n\nWould you like to share optional usage statistics?\n\n  yes    Allow optional usage reporting\n  later  Ask again in ${reminderDays} ${unit} (default)\n  never  Do not ask again\n\nYour choice [later]: `;
+}
+
+/** @internal */
+export function formatAdditionalPrompt(
+  kind: "history" | "publicUsage" | "profile",
+  tool: string,
+  reason: string,
+): string {
+  if (kind === "history") {
+    return `\nOptional monthly summaries for ${tool}\n\n${reason.trim()}\n\n${HISTORY_NOTICE}\n\nAllow monthly summaries? [y/N] `;
+  }
+  if (kind === "publicUsage") {
+    return `\nOptional public usage totals for ${tool}\n\n${reason.trim()}\n\n${PUBLIC_USAGE_NOTICE}\n\nAllow public usage totals? [y/N] `;
+  }
+  return `\nOptional cross-tool profile linking for ${tool}\n\n${reason.trim()}\n\n${PROFILE_NOTICE}\n\nAllow profile linking? [y/N] `;
+}
+
+interface PromptInput {
+  on(event: "data", listener: (chunk: Uint8Array | string) => void): unknown;
+  off(event: "data", listener: (chunk: Uint8Array | string) => void): unknown;
+  once(event: "end", listener: () => void): unknown;
+  off(event: "end", listener: () => void): unknown;
+  resume(): unknown;
+  pause(): unknown;
+}
+
+interface PromptOutput {
+  write(chunk: string): unknown;
+}
+
+/** @internal */
+export function promptTerminalAnswer(
+  prompt: string,
+  mode: "yes_no" | "reminder",
+  input: PromptInput = process.stdin,
+  output: PromptOutput = process.stderr,
+): Promise<boolean | undefined> {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  return new Promise<boolean | undefined>((resolve, reject) => {
+    let buffer = Buffer.alloc(0);
+    let settled = false;
+    const finish = (answer: boolean | undefined, invalid = false) => {
+      if (settled) return;
+      settled = true;
+      input.off("data", onData);
+      input.off("end", onEnd);
+      input.pause();
+      if (invalid) reject(new TrackingError("Interaction"));
+      else resolve(answer);
+    };
+    const onEnd = () => finish(undefined);
+    const onData = (chunk: Uint8Array | string) => {
+      buffer = Buffer.concat([buffer, Buffer.from(chunk)]);
+      for (;;) {
+        const newline = buffer.indexOf(10);
+        if (newline < 0) {
+          if (buffer.length > 256) finish(undefined, true);
+          return;
+        }
+        if (newline + 1 > 256) {
+          finish(undefined, true);
+          return;
+        }
+        const line = buffer.subarray(0, newline);
+        let value: string;
+        try {
+          value = decoder.decode(line);
+        } catch {
+          finish(undefined, true);
+          return;
+        }
+        value = value.trim().toLowerCase();
+        buffer = buffer.subarray(newline + 1);
+        if (value === "y" || value === "yes") return finish(true);
+        if (mode === "reminder") {
+          if (value === "n" || value === "no" || value === "never") return finish(false);
+          if (value === "" || value === "l" || value === "later") return finish(undefined);
+          output.write("Please choose yes, later, or never: ");
+        } else {
+          if (value === "" || value === "n" || value === "no") return finish(false);
+          output.write("Please answer yes or no. [y/N] ");
+        }
+      }
+    };
+    input.on("data", onData);
+    input.once("end", onEnd);
+    output.write(prompt);
+    input.resume();
+  });
+}

@@ -176,6 +176,19 @@ short local reads and writes, never across 5-second HTTP sync or reset requests:
     `NO_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR`) to its background worker and
     preserves Node's proxy-aware agent when `NODE_USE_ENV_PROXY=1` is set.
 
+## Consent prompts and update-check budget
+
+- **Consent prompt contract (`contracts/consent-prompts.json`):** Rust and Node
+  render identical usage-reporting, reminder, history, public-usage, and
+  profile-linking disclosures (including the repository-hash guessability caveat,
+  sorted metric and category lists, and scope-specific confirmation prompts) and
+  apply the same invalid-answer re-prompting and >256-byte `Interaction` error
+  handling.
+- **Unified 200 ms update budget:** Both clients cache the machine ID per
+  process (avoiding repeated subprocess calls such as `ioreg` on macOS) and apply
+  one 200 ms deadline across local metadata helpers (including Node's
+  `repositoryOrigin()` callback) and the HTTP request.
+
 ## Intentional legacy v1 exception
 
 Rust retains its legacy v1 profile controls and files. That format uses an OS

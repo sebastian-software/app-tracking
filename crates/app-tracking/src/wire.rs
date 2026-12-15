@@ -159,6 +159,7 @@ pub(crate) fn fetch(
     service_metrics: bool,
     repository_origin: impl FnOnce() -> crate::project::Origin,
 ) -> Result<(Release, Option<String>), Error> {
+    let deadline = std::time::Instant::now() + NETWORK_BUDGET;
     let version = &tool.installed;
     let extended_metrics = service_metrics
         && version.pre.is_empty()
@@ -177,8 +178,21 @@ pub(crate) fn fetch(
     } else {
         "app-tracking-update-client".into()
     };
+    let pair = if extended_metrics {
+        crate::repository_device::pair(
+            &tool.id,
+            repository_origin(),
+            crate::repository_device::machine_id,
+        )
+    } else {
+        None
+    };
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(Error::Network);
+    }
     let agent: ureq::Agent = http_config()
-        .timeout_global(Some(NETWORK_BUDGET))
+        .timeout_global(Some(remaining))
         .max_redirects(0)
         .http_status_as_error(false)
         .max_response_header_size(16_384)
@@ -189,13 +203,7 @@ pub(crate) fn fetch(
     if !service_metrics {
         request = request.header("DNT", "1");
     }
-    if extended_metrics
-        && let Some(pair) = crate::repository_device::pair(
-            &tool.id,
-            repository_origin(),
-            crate::repository_device::machine_id,
-        )
-    {
+    if let Some(pair) = pair {
         request = request.header("App-Tracking-Repository-Device", pair);
     }
     let cached = state

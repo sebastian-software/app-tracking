@@ -343,7 +343,9 @@ impl Client {
             text.push_str("Also: OS family and executable architecture.\n");
         }
         if metrics.iter().any(|m| m.project) {
-            text.push_str("Also: SHA-256 of the normalized repository URL, when available.\n");
+            text.push_str(
+                "When supplied: SHA-256 of the normalized repository URL, which can be guessed from a known URL.\n",
+            );
         }
         text
     }
@@ -982,5 +984,98 @@ mod expiry_tests {
             client.set_opt_in(true),
             Err(Error::PreviousIdentity)
         ));
+    }
+
+    #[test]
+    fn shared_consent_prompt_contract_fixtures() {
+        let contract: serde_json::Value =
+            serde_json::from_str(include_str!("../../fixtures/consent-prompts.json")).unwrap();
+        let reprompt_yes_no = contract["reprompt_yes_no"].as_str().unwrap();
+        let reprompt_reminder = contract["reprompt_reminder"].as_str().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for case in contract["prompts"].as_array().unwrap() {
+            let kind = case["kind"].as_str().unwrap();
+            let tool = case["tool"].as_str().unwrap();
+            let reason = case["reason"].as_str().unwrap();
+            let c = Client::registered("https://example.test", dir.path(), tool, "1.0.0").unwrap();
+            match kind {
+                "usage" => {
+                    assert_eq!(
+                        c.permission_message(reason),
+                        case["expected"].as_str().unwrap(),
+                        "{case}"
+                    );
+                }
+                "reminder" => {
+                    let delay = case["delay_days"].as_u64().unwrap();
+                    assert_eq!(
+                        c.reminder_message(reason, delay),
+                        case["expected"].as_str().unwrap(),
+                        "{case}"
+                    );
+                }
+                "history" => {
+                    let text = format!(
+                        "\nOptional monthly summaries for {}\n\n{}\n\n{}\n\nAllow monthly summaries? [y/N] ",
+                        tool,
+                        reason.trim(),
+                        super::super::history::HISTORY_NOTICE
+                    );
+                    assert!(text.starts_with(case["expected_prefix"].as_str().unwrap()));
+                    assert!(text.ends_with(case["expected_suffix"].as_str().unwrap()));
+                }
+                "public_usage" => {
+                    let text = format!(
+                        "\nOptional public usage totals for {}\n\n{}\n\n{}\n\nAllow public usage totals? [y/N] ",
+                        tool,
+                        reason.trim(),
+                        super::super::public_usage::PUBLIC_USAGE_NOTICE
+                    );
+                    assert!(text.starts_with(case["expected_prefix"].as_str().unwrap()));
+                    assert!(text.ends_with(case["expected_suffix"].as_str().unwrap()));
+                }
+                "profile" => {
+                    let text = format!(
+                        "\nOptional cross-tool profile linking for {}\n\n{}\n\n{}\n\nAllow profile linking? [y/N] ",
+                        tool,
+                        reason.trim(),
+                        super::super::profile::PROFILE_NOTICE
+                    );
+                    assert!(text.starts_with(case["expected_prefix"].as_str().unwrap()));
+                    assert!(text.ends_with(case["expected_suffix"].as_str().unwrap()));
+                }
+                other => panic!("unexpected prompt kind: {other}"),
+            }
+        }
+        for case in contract["answer_cases"].as_array().unwrap() {
+            let mode = case["mode"].as_str().unwrap();
+            let input = case["input"].as_str().unwrap();
+            let expected = case["outcome"].as_str().unwrap();
+            let reprompts = case["reprompts"].as_u64().unwrap() as usize;
+            let mut cursor = std::io::Cursor::new(input.as_bytes());
+            let mut output = Vec::new();
+            let actual = match mode {
+                "yes_no" => match ask(&mut cursor, &mut output, "PROMPT: ").unwrap() {
+                    Some(true) => "yes",
+                    Some(false) => "no",
+                    None => "eof",
+                },
+                "reminder" => match ask_reminder(&mut cursor, &mut output, "PROMPT: ").unwrap() {
+                    Some(ReminderAnswer::Allow) => "yes",
+                    Some(ReminderAnswer::Never) => "no",
+                    Some(ReminderAnswer::Later) => "later",
+                    None => "eof",
+                },
+                other => panic!("unexpected mode: {other}"),
+            };
+            assert_eq!(actual, expected, "{case}");
+            let rendered = String::from_utf8(output).unwrap();
+            let needle = if mode == "yes_no" {
+                reprompt_yes_no
+            } else {
+                reprompt_reminder
+            };
+            assert_eq!(rendered.matches(needle).count(), reprompts, "{case}");
+        }
     }
 }

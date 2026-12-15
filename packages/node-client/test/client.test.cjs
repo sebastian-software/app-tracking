@@ -1108,7 +1108,7 @@ test("concurrent refusal wins over an interactive affirmative answer", async () 
       let output = "";
       child.stderr.on("data", (chunk) => {
         output += chunk;
-        if (output.includes("Allow? [y/N]")) resolve();
+        if (output.includes("Allow monthly summaries? [y/N]")) resolve();
       });
       child.once("error", reject);
       child.once("exit", () => reject(new Error("prompt exited early")));
@@ -1145,7 +1145,7 @@ test("concurrent publication refusal wins over an interactive affirmative answer
       let output = "";
       child.stderr.on("data", (chunk) => {
         output += chunk;
-        if (output.includes("Allow? [y/N]")) resolve();
+        if (output.includes("Allow public usage totals? [y/N]")) resolve();
       });
       child.once("error", reject);
       child.once("exit", () => reject(new Error("prompt exited early")));
@@ -1203,7 +1203,7 @@ test("installed reminder claims before input, defers privately, and observes coo
     child.stdout.on("data", (chunk) => (output += chunk));
     child.stderr.on("data", (chunk) => {
       prompt += chunk;
-      if (prompt.includes("default: later") && answer !== null) child.stdin.end(answer);
+      if (prompt.includes("Your choice [later]:") && answer !== null) child.stdin.end(answer);
     });
     if (answer === null) child.stdin.end();
     const [code] = await once(child, "exit");
@@ -1227,9 +1227,7 @@ test("installed reminder claims before input, defers privately, and observes coo
     const offered = await run(at, "\n");
     assert.equal(offered.output, "unavailable");
     assert.ok(
-      offered.prompt.includes(
-        `Ask again in ${days} ${days === 1 ? "day" : "days"} (default: later)`,
-      ),
+      offered.prompt.includes(`Ask again in ${days} ${days === 1 ? "day" : "days"} (default)`),
     );
     const saved = JSON.parse(await fs.readFile(stateFile));
     assert.equal(saved.identity, null);
@@ -1270,7 +1268,7 @@ test("reminder interruption, concurrent claim, and refusal during the prompt rem
   const first = launch();
   let prompt = "";
   first.stderr.on("data", (data) => (prompt += data));
-  while (!prompt.includes("default: later"))
+  while (!prompt.includes("Your choice [later]:"))
     await Promise.race([
       once(first.stderr, "data"),
       once(first, "exit").then(() => {
@@ -1303,7 +1301,7 @@ test("reminder interruption, concurrent claim, and refusal during the prompt rem
   );
   let interruption = "";
   interrupted.stderr.on("data", (data) => (interruption += data));
-  while (!interruption.includes("default: later"))
+  while (!interruption.includes("Your choice [later]:"))
     await Promise.race([
       once(interrupted.stderr, "data"),
       once(interrupted, "exit").then(() => {
@@ -1349,7 +1347,7 @@ test(
         child.stdout.on("data", (data) => (output += data));
         child.stderr.on("data", (data) => {
           prompt += data;
-          if (prompt.includes("default: later") && answer !== null) {
+          if (prompt.includes("Your choice [later]:") && answer !== null) {
             if (answer === "crash") child.kill();
             else child.stdin.end(answer);
           }
@@ -1454,7 +1452,7 @@ test(
         child.stdout.on("data", (x) => (output += x));
         child.stderr.on("data", (x) => {
           prompt += x;
-          if (prompt.includes("default: later")) child.stdin.end("later\n");
+          if (prompt.includes("Your choice [later]:")) child.stdin.end("later\n");
         });
         const [code] = await once(child, "exit");
         assert.equal(code, 0, prompt);
@@ -1464,7 +1462,7 @@ test(
     // Foreground reads and claims can return bounded contention. The winner
     // must still claim exactly one prompt; other errors remain test failures.
     assert.ok(results.every((x) => x.output === "unavailable" || x.output === "Busy"));
-    assert.equal(results.filter((x) => x.prompt.includes("default: later")).length, 1);
+    assert.equal(results.filter((x) => x.prompt.includes("Your choice [later]:")).length, 1);
     assert.equal((await c.status()).decision, "undecided");
   },
 );
@@ -3869,4 +3867,25 @@ test("missing worker.cjs fails fast with Background without leaving a claimed jo
   const saved = JSON.parse(await fs.readFile(stateFile, "utf8"));
   assert.equal(saved.job, null);
   assert.equal(saved.nextAttempt, 0);
+});
+
+test("Node update check enforces a single 200 ms budget even when repositoryOrigin stalls", async () => {
+  await installedFixture;
+  const root = await fs.mkdtemp(join(fixture, "update-budget-"));
+  const updates = new UpdateClient({
+    origin: "http://127.0.0.1:1",
+    cacheRoot: root,
+    tool: "dalo",
+    version: "1.0.0",
+    distribution: "npm",
+  });
+  const start = performance.now();
+  await assert.rejects(
+    updates.check("enabled", {
+      repositoryOrigin: () => new Promise(() => {}),
+    }),
+    { code: "Network" },
+  );
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed >= 150 && elapsed < 1000, `expected bounded timeout, got ${elapsed}ms`);
 });
