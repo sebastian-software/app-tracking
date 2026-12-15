@@ -21,6 +21,9 @@ regardless of the metadata cache result.
 
 ## Production credentials
 
+Use the [credential inventory](credential-inventory.md) to check each consumer
+and reconcile live GitHub access before and after a rotation.
+
 Before enabling these jobs, create the GitHub `production` environment with
 a single deployment branch rule for `main` and no tag rules. Leave scheduled
 maintenance and automatic deployments free of manual approval gates.
@@ -33,7 +36,7 @@ operations, and both download checks. Remove the repository copies and repeat
 the checks. Until those copies are gone, other workflows can still read them.
 
 Create a dedicated [scoped Bunny API key](https://bunny.net/blog/we-made-being-secure-easier-with-scoped-api-keys/)
-as `BUNNY_API_KEY` in `production`. Limit it to the scripts, pull zones, cache
+as `BUNNY_API_KEY` in `production`. Limit it to the scripts, storage zones, pull zones, cache
 purges, and Shield operations this deployment needs. Verify provisioning,
 rollback, and protected downloads before revoking access to the shared key.
 An environment override still leaves the organization key available to jobs
@@ -42,8 +45,8 @@ other consumers before switching to selected repositories. Exclude this
 repository from the shared Bunny key, `CARGO_REGISTRY_TOKEN`, and
 `LIMEN_INSTALL_TOKEN`. Keep [proof credentials](storage-proof.md) separate.
 
-The workflow uses `BUNNY_API_KEY` only for
-deployment. No account credential enters the runtime bundle. Resource IDs and
+The workflow uses `BUNNY_API_KEY` only for deployment. No account credential
+enters the runtime bundle. Resource IDs and
 generated hostnames stay in ignored `.deployment/` runner files. Existing
 services and custom hostnames are not changed.
 

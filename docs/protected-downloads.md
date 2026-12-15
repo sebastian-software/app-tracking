@@ -21,6 +21,12 @@ one file. Anyone holding the URL can use it until expiration. Clients send only 
 use no redirects, and verify the complete file before caching it. A warm cache or an offline
 build does not call the issuer.
 
+The two App Tracking tokens test reads during deployment. Uploads use separate
+provider credentials. Installing Ferriki or Ferrigura does not require either
+token. Only supply a token to a consumer that opts into protected downloads
+and needs to fetch an uncached object. Keep each project's smoke-test token
+in App Tracking and issue separate credentials to actual consumers.
+
 Provide one random 32-byte lowercase hex token per authorized build. Store it as
 `FERRIKI_DOWNLOAD_TOKEN` or `FERRIGURA_DOWNLOAD_TOKEN` in the build's secret store. The issuer
 stores only token digests. Its Bunny signing key lives in an encrypted edge secret. To allow
