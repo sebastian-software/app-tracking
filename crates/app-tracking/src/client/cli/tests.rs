@@ -1202,3 +1202,106 @@ fn stale_profile_lock_degrades_telemetry_status_with_recovery_hint() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn cli_with_legacy_stream_routes_once_and_reuses_observed_policy() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("private");
+    let offline = Policy {
+        offline: true,
+        ..Policy::default()
+    };
+    let make_legacy =
+        || crate::telemetry::Client::new("https://tracking.example.com", &path, "dalo").unwrap();
+
+    // 1. Legacy opted in, unified undecided -> counts ONLY in legacy, blocks repo-device pairs.
+    let legacy = make_legacy();
+    legacy
+        .control(crate::telemetry::Control::Enable, &offline)
+        .unwrap();
+    let mut cli =
+        CliClient::new(reporting(&path, offline.clone())).with_legacy_stream(make_legacy());
+    assert_eq!(
+        cli.record_invocation("cli.invocation", command()).unwrap(),
+        InvocationRecorded::Reporting(Recorded::Counted),
+    );
+    assert!(!cli.complete().unwrap());
+    assert_eq!(cli.status().unwrap().open_dimensions, 0);
+    assert_eq!(legacy.status(&offline).unwrap().open_dimensions, 1);
+    assert_eq!(cli.observed_legacy_blocks_repository_device(), Some(true));
+    let stats = cli.service_statistics_policy(false, false);
+    assert!(stats.service_statistics_allowed());
+    assert!(!stats.repository_device_statistics_allowed());
+
+    // 2. Unified opted in -> counts ONLY in unified, never touches legacy.
+    let client = reporting(&path, offline.clone());
+    client.set_opt_in(true).unwrap();
+    let mut cli = CliClient::new(client).with_legacy_stream(make_legacy());
+    assert_eq!(
+        cli.record_invocation("cli.invocation", command()).unwrap(),
+        InvocationRecorded::Reporting(Recorded::Counted),
+    );
+    assert!(!cli.complete().unwrap());
+    assert_eq!(cli.status().unwrap().open_dimensions, 1);
+    assert_eq!(legacy.status(&offline).unwrap().open_dimensions, 1);
+    assert_eq!(cli.observed_legacy_blocks_repository_device(), None);
+
+    // 3. Reporting disabled vetoes legacy and discards legacy queue.
+    let client = reporting(&path, offline.clone());
+    client.set_disabled(true).unwrap();
+    let mut cli = CliClient::new(client).with_legacy_stream(make_legacy());
+    assert_eq!(
+        cli.record_invocation("cli.invocation", command()).unwrap(),
+        InvocationRecorded::Reporting(Recorded::Suppressed),
+    );
+    assert_eq!(legacy.status(&offline).unwrap().open_dimensions, 0);
+    assert!(
+        !cli.service_statistics_policy(false, false)
+            .service_statistics_allowed()
+    );
+
+    // 4. Busy reporting state leaves legacy queue untouched.
+    let client = reporting(&path, offline.clone());
+    client.set_disabled(false).unwrap();
+    client.set_opt_in(false).unwrap();
+    legacy
+        .run_in_background(
+            &offline,
+            Some(crate::telemetry::Invocation {
+                command: "status",
+                tool_version: "1.0.0",
+            }),
+            || crate::project::RepositoryContext {
+                origin: crate::project::Origin::Absent,
+                package_json: None,
+            },
+            false,
+        )
+        .unwrap();
+    assert_eq!(legacy.status(&offline).unwrap().open_dimensions, 1);
+    let _busy = Store::open(&reporting(&path, offline.clone()), false)
+        .unwrap()
+        .unwrap();
+    let mut cli =
+        CliClient::new(reporting(&path, offline.clone())).with_legacy_stream(make_legacy());
+    assert!(matches!(
+        cli.record_invocation("cli.invocation", command()),
+        Err(Error::Busy)
+    ));
+    drop(_busy);
+    assert_eq!(legacy.status(&offline).unwrap().open_dimensions, 1);
+}
+
+#[test]
+fn legacy_worker_factory_is_only_called_for_its_reserved_entry() {
+    assert!(
+        handle_legacy_worker([OsString::from("status")], || panic!("unexpected client")).is_none()
+    );
+    assert!(matches!(
+        handle_legacy_worker(
+            [OsString::from(crate::telemetry::BACKGROUND_WORKER_ARGUMENT)],
+            || panic!("missing token"),
+        ),
+        Some(Err(Error::Background)),
+    ));
+}

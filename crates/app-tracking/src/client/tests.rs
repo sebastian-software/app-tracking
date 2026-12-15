@@ -770,33 +770,127 @@ fn inspection_and_vetoes_write_state_only_when_it_changes() {
     let directory = tempfile::tempdir().unwrap();
     let c = client(directory.path());
     c.set_opt_in(true).unwrap();
+    let after_opt_in = writes();
+
+    // Plain counts write only the unsynced queue file, never rewriting durable state.json.
     assert_eq!(c.record("rich", values).unwrap(), Recorded::Counted);
-    let counted = writes();
+    assert_eq!(writes(), after_opt_in);
+    assert!(c.directory.join("queue.json").exists());
 
     // Status and preview only read while nothing expires or is vetoed.
     c.status().unwrap();
     c.preview().unwrap();
     assert_eq!(c.status().unwrap().open_dimensions, 1);
-    assert_eq!(writes(), counted);
+    assert_eq!(writes(), after_opt_in);
 
-    // Counting still persists every observation.
-    assert_eq!(c.record("rich", values).unwrap(), Recorded::Counted);
-    assert_eq!(writes(), counted + 1);
+    // Repeated counts still skip durable state.json writes.
+    for _ in 0..10 {
+        assert_eq!(c.record("rich", values).unwrap(), Recorded::Counted);
+    }
+    assert_eq!(writes(), after_opt_in);
+    let preview: serde_json::Value = serde_json::from_str(&c.preview().unwrap()).unwrap();
+    assert_eq!(preview["open"][0]["count"], 11);
 
-    // A veto durably discards the queue once, then leaves the file alone.
+    // A veto removes the queue file once, then leaves both files alone.
     let vetoed = client(directory.path()).with_policy(Policy {
         do_not_track: true,
         ..Default::default()
     });
     assert_eq!(vetoed.status().unwrap().open_dimensions, 0);
-    assert_eq!(writes(), counted + 2);
+    assert!(!c.directory.join("queue.json").exists());
+    assert_eq!(writes(), after_opt_in);
     vetoed.status().unwrap();
     vetoed.preview().unwrap();
-    assert_eq!(writes(), counted + 2);
+    assert_eq!(writes(), after_opt_in);
 
     // The discard is what a later unvetoed process reads.
     assert_eq!(c.status().unwrap().open_dimensions, 0);
-    assert_eq!(writes(), counted + 2);
+    assert_eq!(writes(), after_opt_in);
+}
+
+#[test]
+fn split_queue_voids_on_withdrawal_heals_corruption_and_upgrades_embedded_open() {
+    let writes = || super::state::STATE_WRITES.with(std::cell::Cell::get);
+    let directory = tempfile::tempdir().unwrap();
+    let c = client(directory.path());
+    c.set_opt_in(true).unwrap();
+    let after_opt_in = writes();
+
+    for _ in 0..70 {
+        assert_eq!(c.record("rich", values).unwrap(), Recorded::Counted);
+    }
+    // Never stalls on a periodic durable fold into state.json.
+    assert_eq!(writes(), after_opt_in);
+    let preview: serde_json::Value = serde_json::from_str(&c.preview().unwrap()).unwrap();
+    assert_eq!(preview["open"][0]["count"], 70);
+
+    // Snapshot queue.json before withdrawal to simulate a power loss that undoes unlink.
+    let queue_path = c.directory.join("queue.json");
+    let saved_queue = std::fs::read(&queue_path).unwrap();
+    c.set_opt_in(false).unwrap();
+    assert!(!queue_path.exists());
+    // Restore the stale queue file with the older generation.
+    std::fs::write(&queue_path, &saved_queue).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&queue_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    // Generation mismatch voids the stale queue permanently.
+    assert_eq!(c.status().unwrap().open_dimensions, 0);
+
+    // Re-enable and simulate a truncated queue.json after power loss.
+    c.set_opt_in(true).unwrap();
+    assert_eq!(c.record("rich", values).unwrap(), Recorded::Counted);
+    std::fs::write(&queue_path, b"{truncated").unwrap();
+    // Authority in state.json remains intact; truncated queue is treated as empty.
+    let status = c.status().unwrap();
+    assert!(status.opt_in);
+    assert_eq!(status.open_dimensions, 0);
+    assert_eq!(c.record("rich", values).unwrap(), Recorded::Counted);
+    assert_eq!(c.status().unwrap().open_dimensions, 1);
+
+    // Symlinked or overly permissive queue.json is still rejected.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&queue_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(c.status(), Err(Error::State)));
+        std::fs::set_permissions(&queue_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    // Upgrade from a pre-split state.json containing embedded `open` rows.
+    let pre_split_dir = tempfile::tempdir().unwrap();
+    let legacy_shape = client(pre_split_dir.path());
+    legacy_shape.set_opt_in(true).unwrap();
+    assert_eq!(
+        legacy_shape.record("rich", values).unwrap(),
+        Recorded::Counted
+    );
+    let state_path = legacy_shape.directory.join("state.json");
+    let q_path = legacy_shape.directory.join("queue.json");
+    let mut state_val: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let queue_val: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&q_path).unwrap()).unwrap();
+    state_val["open"] = queue_val["open"].clone();
+    std::fs::write(&state_path, serde_json::to_vec(&state_val).unwrap()).unwrap();
+    std::fs::remove_file(&q_path).unwrap();
+
+    let before_inspect = writes();
+    // Pure inspection preserves embedded counts without rewriting state.json.
+    assert_eq!(legacy_shape.status().unwrap().open_dimensions, 1);
+    assert_eq!(writes(), before_inspect);
+    assert!(!q_path.exists());
+    // Recording increments cleanly to 2 in queue.json without double-counting.
+    assert_eq!(
+        legacy_shape.record("rich", values).unwrap(),
+        Recorded::Counted
+    );
+    assert_eq!(writes(), before_inspect);
+    let upgraded_preview: serde_json::Value =
+        serde_json::from_str(&legacy_shape.preview().unwrap()).unwrap();
+    assert_eq!(upgraded_preview["open"][0]["count"], 2);
 }
 
 #[test]
@@ -881,12 +975,14 @@ fn invalid_open_rows_are_dropped_and_privacy_controls_recover_corrupt_state() {
     c.set_opt_in(true).unwrap();
     assert_eq!(c.record("rich", values).unwrap(), Recorded::Counted);
     let state_file = c.directory.join("state.json");
+    let queue_file = c.directory.join("queue.json");
 
     // 1. An invalid open row is dropped on load (count added to dropped) instead of breaking load.
-    let mut json: serde_json::Value =
-        serde_json::from_slice(&fs::read(&state_file).unwrap()).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(&state_file).unwrap()).unwrap();
     let saved_id = json["identity"]["id"].as_str().unwrap().to_owned();
-    let mut bad_row = json["open"]
+    let mut queue_json: serde_json::Value =
+        serde_json::from_slice(&fs::read(&queue_file).unwrap()).unwrap();
+    let mut bad_row = queue_json["open"]
         .as_object()
         .unwrap()
         .values()
@@ -895,11 +991,11 @@ fn invalid_open_rows_are_dropped_and_privacy_controls_recover_corrupt_state() {
         .clone();
     bad_row["metric"] = serde_json::json!("obsolete.metric");
     bad_row["count"] = serde_json::json!(5);
-    json["open"]
+    queue_json["open"]
         .as_object_mut()
         .unwrap()
         .insert("obsolete-key".into(), bad_row);
-    fs::write(&state_file, serde_json::to_vec(&json).unwrap()).unwrap();
+    fs::write(&queue_file, serde_json::to_vec(&queue_json).unwrap()).unwrap();
     let after_drop = c.status().unwrap();
     assert_eq!(after_drop.open_dimensions, 1);
     assert_eq!(after_drop.dropped, 5);

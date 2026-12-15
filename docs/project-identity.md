@@ -134,3 +134,10 @@ can change identity. No history lookup merges them. A future normalization
 version cannot silently unify old and new hashes; it needs an explicit continuity
 plan and new conformance fixtures. Known URLs can be guessed and hashed, so
 these identifiers are pseudonymous, not guaranteed anonymous.
+
+When hosts use directory-based resolution (`Client::with_project_directory` in
+Rust or `projectDirectory` in Node), the SDK caches the normalized `project_id`
+in a private `0600` `project-cache.json` keyed by a salted SHA-256 hash of the
+repository/package path and validated against `stat` metadata of `.git`,
+`<commondir>/config`, `<gitdir>/config.worktree`, and any fallback `package.json`.
+Raw URLs and local paths are never written to disk; see [client parity](client-parity.md#cached-project-identity-and-single-spawn-git-lookup).

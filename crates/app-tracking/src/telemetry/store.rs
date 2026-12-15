@@ -1,13 +1,50 @@
-use super::{Error, policy, state::State};
+use super::{Error, Row, policy, state::State};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueueFile {
+    schema_version: u8,
+    scope: String,
+    generation: u64,
+    open: BTreeMap<String, Row>,
+    daily_counts: BTreeMap<String, u64>,
+    last_invocation_ms: u64,
+    next_close_ms: Option<u64>,
+    #[serde(default)]
+    dropped_invocations: u64,
+}
+
+#[derive(Serialize)]
+struct QueueFileRef<'a> {
+    schema_version: u8,
+    scope: &'a str,
+    generation: u64,
+    open: &'a BTreeMap<String, Row>,
+    daily_counts: &'a BTreeMap<String, u64>,
+    last_invocation_ms: u64,
+    next_close_ms: Option<u64>,
+    dropped_invocations: u64,
+}
+
+struct PersistedMeta {
+    durable_bytes: Option<Vec<u8>>,
+    queue_bytes: Option<Vec<u8>>,
+    durable_last_invocation_ms: u64,
+    durable_next_close_ms: Option<u64>,
+    durable_dropped: u64,
+    state_had_embedded_open: bool,
+    queue_file_present: bool,
+}
+
 pub(super) struct Store {
     _lock: Lock,
     dir: PathBuf,
-    /// `state.json` exactly as this store last read or wrote it.
-    persisted: std::cell::RefCell<Option<Vec<u8>>>,
+    meta: std::cell::RefCell<PersistedMeta>,
 }
 
 #[cfg(test)]
@@ -183,56 +220,230 @@ impl Store {
         Ok(Some(Self {
             _lock: lock,
             dir: dir.into(),
-            persisted: std::cell::RefCell::new(None),
+            meta: std::cell::RefCell::new(PersistedMeta {
+                durable_bytes: None,
+                queue_bytes: None,
+                durable_last_invocation_ms: 0,
+                durable_next_close_ms: None,
+                durable_dropped: 0,
+                state_had_embedded_open: false,
+                queue_file_present: false,
+            }),
         }))
+    }
+
+    fn serialize_durable(
+        state: &mut State,
+        last_invocation_ms: u64,
+        next_close_ms: Option<u64>,
+        dropped: u64,
+    ) -> Result<Vec<u8>, Error> {
+        let open = std::mem::take(&mut state.open);
+        let daily_counts = std::mem::take(&mut state.daily_counts);
+        let orig_last = state.last_invocation_ms;
+        let orig_next_close = state.next_close_ms;
+        let orig_dropped = state.dropped_invocations;
+        state.last_invocation_ms = last_invocation_ms;
+        state.next_close_ms = next_close_ms;
+        state.dropped_invocations = dropped;
+        let result = serde_json::to_vec(state).map_err(|_| Error::State);
+        state.open = open;
+        state.daily_counts = daily_counts;
+        state.last_invocation_ms = orig_last;
+        state.next_close_ms = orig_next_close;
+        state.dropped_invocations = orig_dropped;
+        result
     }
 
     pub fn load(&self, scope: &str) -> Result<State, Error> {
         let path = self.dir.join("state.json");
-        match fs::symlink_metadata(&path) {
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(State::new(scope)),
+        let mut meta = self.meta.borrow_mut();
+        let mut state = match fs::symlink_metadata(&path) {
+            Ok(_) => {
+                regular_private(&path)?;
+                let mut bytes = Vec::new();
+                File::open(&path)
+                    .map_err(|_| Error::State)?
+                    .take(policy::limits().max_local_bytes + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| Error::State)?;
+                if bytes.len() as u64 > policy::limits().max_local_bytes {
+                    return Err(Error::State);
+                }
+                let mut state: State = serde_json::from_slice(&bytes).map_err(|_| Error::State)?;
+                if state.schema_version != 1 || state.scope != scope {
+                    return Err(Error::State);
+                }
+                meta.state_had_embedded_open =
+                    !state.open.is_empty() || !state.daily_counts.is_empty();
+                meta.durable_last_invocation_ms = state.last_invocation_ms;
+                meta.durable_next_close_ms = state.next_close_ms;
+                meta.durable_dropped = state.dropped_invocations;
+                meta.durable_bytes = Some(if meta.state_had_embedded_open {
+                    Self::serialize_durable(
+                        &mut state,
+                        meta.durable_last_invocation_ms,
+                        meta.durable_next_close_ms,
+                        meta.durable_dropped,
+                    )?
+                } else {
+                    bytes
+                });
+                state
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::new(scope),
+            Err(_) => return Err(Error::State),
+        };
+
+        let queue_path = self.dir.join("queue.json");
+        match fs::symlink_metadata(&queue_path) {
+            Ok(_) => {
+                meta.queue_file_present = true;
+                regular_private(&queue_path)?;
+                let mut qbytes = Vec::new();
+                File::open(&queue_path)
+                    .map_err(|_| Error::State)?
+                    .take(policy::limits().max_local_bytes + 1)
+                    .read_to_end(&mut qbytes)
+                    .map_err(|_| Error::State)?;
+                if qbytes.len() as u64 <= policy::limits().max_local_bytes
+                    && let Ok(queue) = serde_json::from_slice::<QueueFile>(&qbytes)
+                    && queue.schema_version == 1
+                    && queue.scope == state.scope
+                    && queue.generation == state.generation
+                {
+                    state.open = queue.open;
+                    state.daily_counts = queue.daily_counts;
+                    state.last_invocation_ms =
+                        state.last_invocation_ms.max(queue.last_invocation_ms);
+                    if queue.next_close_ms.is_some() {
+                        state.next_close_ms = queue.next_close_ms;
+                    }
+                    state.dropped_invocations = meta
+                        .durable_dropped
+                        .saturating_add(queue.dropped_invocations);
+                    meta.queue_bytes = Some(qbytes);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err(Error::State),
         }
-        regular_private(&path)?;
-        let mut bytes = Vec::new();
-        File::open(path)
-            .map_err(|_| Error::State)?
-            .take(policy::limits().max_local_bytes + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| Error::State)?;
-        if bytes.len() as u64 > policy::limits().max_local_bytes {
-            return Err(Error::State);
+
+        if meta.state_had_embedded_open
+            && meta.queue_bytes.is_none()
+            && (!state.open.is_empty() || !state.daily_counts.is_empty())
+        {
+            meta.queue_bytes = serde_json::to_vec(&QueueFileRef {
+                schema_version: 1,
+                scope: &state.scope,
+                generation: state.generation,
+                open: &state.open,
+                daily_counts: &state.daily_counts,
+                last_invocation_ms: state.last_invocation_ms,
+                next_close_ms: state.next_close_ms,
+                dropped_invocations: 0,
+            })
+            .ok();
         }
-        let state: State = serde_json::from_slice(&bytes).map_err(|_| Error::State)?;
-        if state.schema_version != 1 || state.scope != scope {
-            return Err(Error::State);
-        }
-        *self.persisted.borrow_mut() = Some(bytes);
         Ok(state)
     }
 
     pub fn save(&self, state: &mut State) -> Result<(), Error> {
         state.bound()?;
-        let bytes = serde_json::to_vec(state).map_err(|_| Error::State)?;
-        // A vetoed or merely inspected invocation usually changes nothing.
-        // Leaving an identical file alone spares it the durable write.
-        if self.persisted.borrow().as_deref() == Some(bytes.as_slice()) {
-            return Ok(());
+        let mut meta = self.meta.borrow_mut();
+        let durable_dropped = meta.durable_dropped.min(state.dropped_invocations);
+        let durable_bytes = Self::serialize_durable(
+            state,
+            meta.durable_last_invocation_ms,
+            meta.durable_next_close_ms,
+            durable_dropped,
+        )?;
+        let has_queue_data = !state.open.is_empty()
+            || !state.daily_counts.is_empty()
+            || state.dropped_invocations > durable_dropped;
+
+        let need_durable_save = match &meta.durable_bytes {
+            None => true,
+            Some(persisted) => {
+                persisted.as_slice() != durable_bytes.as_slice()
+                    || (meta.state_had_embedded_open && !has_queue_data)
+            }
+        };
+
+        if need_durable_save {
+            let last_invocation_ms = state.last_invocation_ms;
+            let next_close_ms = state.next_close_ms;
+            let dropped_invocations = state.dropped_invocations;
+            let folded_bytes = Self::serialize_durable(
+                state,
+                last_invocation_ms,
+                next_close_ms,
+                dropped_invocations,
+            )?;
+            let pending = self.dir.join("state.new");
+            let mut file = open_private(&pending, true)?;
+            file.write_all(&folded_bytes).map_err(|_| Error::State)?;
+            file.sync_all().map_err(|_| Error::State)?;
+            drop(file);
+            fs::rename(pending, self.dir.join("state.json")).map_err(|_| Error::State)?;
+            #[cfg(unix)]
+            File::open(&self.dir)
+                .and_then(|d| d.sync_all())
+                .map_err(|_| Error::State)?;
+            #[cfg(test)]
+            STATE_WRITES.with(|writes| writes.set(writes.get() + 1));
+            meta.durable_bytes = Some(folded_bytes);
+            meta.durable_last_invocation_ms = state.last_invocation_ms;
+            meta.durable_next_close_ms = state.next_close_ms;
+            meta.durable_dropped = state.dropped_invocations;
+            meta.state_had_embedded_open = false;
         }
-        let pending = self.dir.join("state.new");
-        let mut file = open_private(&pending, true)?;
-        file.write_all(&bytes).map_err(|_| Error::State)?;
-        file.sync_all().map_err(|_| Error::State)?;
-        drop(file);
-        fs::rename(pending, self.dir.join("state.json")).map_err(|_| Error::State)?;
-        #[cfg(unix)]
-        File::open(&self.dir)
-            .and_then(|d| d.sync_all())
+
+        let queue_dropped = state
+            .dropped_invocations
+            .saturating_sub(meta.durable_dropped);
+        let has_live_queue =
+            !state.open.is_empty() || !state.daily_counts.is_empty() || queue_dropped > 0;
+        let queue_path = self.dir.join("queue.json");
+        if !has_live_queue {
+            if meta.queue_file_present {
+                if fs::symlink_metadata(&queue_path).is_ok() {
+                    regular_private(&queue_path)?;
+                    fs::remove_file(&queue_path).map_err(|_| Error::State)?;
+                    if !need_durable_save {
+                        #[cfg(unix)]
+                        File::open(&self.dir)
+                            .and_then(|d| d.sync_all())
+                            .map_err(|_| Error::State)?;
+                    }
+                }
+                meta.queue_file_present = false;
+                meta.queue_bytes = None;
+            }
+        } else {
+            let qbytes = serde_json::to_vec(&QueueFileRef {
+                schema_version: 1,
+                scope: &state.scope,
+                generation: state.generation,
+                open: &state.open,
+                daily_counts: &state.daily_counts,
+                last_invocation_ms: state.last_invocation_ms,
+                next_close_ms: state.next_close_ms,
+                dropped_invocations: queue_dropped,
+            })
             .map_err(|_| Error::State)?;
-        #[cfg(test)]
-        STATE_WRITES.with(|writes| writes.set(writes.get() + 1));
-        *self.persisted.borrow_mut() = Some(bytes);
+            if meta.queue_bytes.as_deref() != Some(qbytes.as_slice()) {
+                if fs::symlink_metadata(&queue_path).is_ok() {
+                    regular_private(&queue_path)?;
+                }
+                let mut temporary =
+                    tempfile::NamedTempFile::new_in(&self.dir).map_err(|_| Error::State)?;
+                temporary.write_all(&qbytes).map_err(|_| Error::State)?;
+                temporary.persist(&queue_path).map_err(|_| Error::State)?;
+                meta.queue_file_present = true;
+                meta.queue_bytes = Some(qbytes);
+            }
+        }
         Ok(())
     }
 }

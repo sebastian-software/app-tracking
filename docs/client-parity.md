@@ -101,17 +101,28 @@ package tests cover the same acknowledgement contention and pending deletion
 after its retry window. Node's existing retry implementation already satisfies
 this behavior; the production fix is in the Rust worker.
 
-## Unchanged state is not rewritten
+## Split authority and disposable count storage
 
-Both clients write the private reporting state only when an operation changed
-it. Status, preview, policy probes, and a repeated veto on an already empty
-queue read the file and leave it alone. Counting, settings, and a veto that
-discards queued usage still persist before they return, with the same atomic
-replacement and synchronization as before. Each client compares the serialized
-state with the bytes it loaded under the same lock, so the file format and the
-lock contract are unchanged. Rust covers its unified and legacy v1 stores; Node
-covers its unified store. Both have a regression test that observes the file
-across inspection, counting, and a repeated veto.
+Both clients separate durable authority state (`state.json`) from disposable open counts (`queue.json`):
+
+- `state.json` holds consent, identity, credentials, batches, delivery schedules, and the monotonic `generation` counter. It is written only when those durable fields change, keeping full atomic replacement and `sync_all` / `fsync` durability.
+- `queue.json` holds open counts (and open-queue drops), bound to the current `scope`, `generation`, and `opt_in_scope`. Plain invocations update `queue.json` atomically via temporary file + rename without forcing a disk cache flush (`F_FULLFSYNC`), avoiding periodic compaction pauses while keeping `state.json` untouched on the hot path.
+- Withdrawal, disabling, and deletion increment `generation` in the synced `state.json` and unlink `queue.json`, permanently voiding any leftover `queue.json` even if a power loss undoes the unlink. A veto that clears a queue-only backlog unlinks `queue.json` and syncs the directory once; subsequent vetoed runs perform no writes.
+- Truncated or corrupt `queue.json` after a power loss heals as an empty open queue without damaging `state.json`; permissive permissions or symlinks still fail closed with `Error::State`. Pre-split `state.json` files with embedded `open` rows upgrade seamlessly without rewriting on read.
+- Rust applies this split to both the unified `client` store and the legacy `telemetry` store; Node applies it to its unified store.
+
+## Cached project identity and single-spawn Git lookup
+
+Both clients read local Git origin configuration (`extensions.worktreeConfig` and `remote.origin.url`) in a single `git config --local --no-includes --null --get-regexp` call, spawning `--worktree` only when `extensions.worktreeConfig` is enabled.
+
+Both clients also offer directory-based project resolution (`Client::with_project_directory` in Rust; `ClientOptions.projectDirectory` in Node) backed by a private `0600` `project-cache.json` inside the state directory:
+
+- Keys are SHA-256 hashes of a per-profile random salt and the repository/package path; values store only the normalized SHA-256 `project_id` (or `null`), a `stat`-based metadata fingerprint of `.git`, `<commondir>/config`, `<gitdir>/config.worktree`, and any fallback `package.json`, plus a 24-hour check timestamp (capped at 64 LRU entries). Neither raw URLs nor filesystem paths are persisted.
+- Cache hits validate metadata via `stat` without spawning `git` on macOS, Linux, and Windows. Cache misses fall back to real `git`, preserving `safe.directory` and Windows ownership rules. Withdrawal, disabling, and deletion remove `project-cache.json`.
+
+## Legacy stream coordination in `CliClient`
+
+Rust's `CliClient::with_legacy_stream` and `cli::handle_legacy_worker` coordinate the unified reporting stream with a legacy `telemetry-v1` stream in a single reporting state access, and expose the observed `ServiceStatisticsPolicy` so hosts do not reopen state files for update checks or reminders. Both Rust and Node `CliClient::complete` skip `flush_in_background` / `flushInBackground` when `record_invocation` / `recordInvocation` already observed that no delivery or deletion is due. Node has no legacy `telemetry-v1` stream.
 
 ## Worker retries, batch caps, withdrawal confirmation, and clock rollback
 

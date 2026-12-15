@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { lstat, mkdir, open, rename, rm, rmdir, utimes } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { canonical, record } from "../../../src/telemetry/contract.ts";
@@ -248,8 +248,40 @@ async function readPrivateJson(path: string, limit: number): Promise<unknown> {
   return JSON.parse(await readPrivateText(path, limit));
 }
 
-// The state file exactly as each loaded state was last read or written.
-const persisted = new WeakMap<State, string>();
+interface QueueFile {
+  schemaVersion: 1;
+  scope: string;
+  generation: number;
+  optInScope: string | null;
+  open: Record<string, Record<string, unknown>>;
+  dropped: number;
+}
+
+interface PersistedMeta {
+  durableBody?: string;
+  queueBody?: string;
+  durableDropped: number;
+  stateHadEmbeddedOpen: boolean;
+  queueFilePresent: boolean;
+}
+
+// Per-loaded-state durability metadata for the split `state.json` / `queue.json` store.
+const persisted = new WeakMap<State, PersistedMeta>();
+
+function durableSnapshot(state: State, durableDropped: number): string {
+  const savedOpen = state.open;
+  const savedDropped = state.dropped;
+  state.open = {};
+  state.dropped = durableDropped;
+  try {
+    return JSON.stringify(state);
+  } finally {
+    state.open = savedOpen;
+    state.dropped = savedDropped;
+  }
+}
+
+export const queuePath = (dir: string) => join(dir, "queue.json");
 
 export async function load(
   path: string,
@@ -258,104 +290,178 @@ export async function load(
   metricScope: string,
 ): Promise<State> {
   try {
-    const text = await readPrivateText(path, MAX_STATE);
-    const value: unknown = JSON.parse(text);
-    if (
-      !record(value) ||
-      (value.schemaVersion !== 1 && value.schemaVersion !== 2) ||
-      value.scope !== scope ||
-      ![null, true, false].includes(value.optIn as null | boolean) ||
-      typeof value.disabled !== "boolean" ||
-      typeof value.deleting !== "boolean" ||
-      !(value.optInScope === null || typeof value.optInScope === "string") ||
-      !record(value.open) ||
-      !Array.isArray(value.batches) ||
-      Object.keys(value.open).length > 4096 ||
-      value.batches.length > 64
-    )
-      fail("State");
-    if (
-      ["generation", "failures", "nextAttempt", "dropped"].some(
-        (key) => !Number.isSafeInteger(value[key]) || Number(value[key]) < 0,
-      )
-    )
-      fail("State");
-    if (value.profile !== undefined) {
-      const p = value.profile;
+    let state: State;
+    let durableBody: string | undefined;
+    let stateHadEmbeddedOpen = false;
+    try {
+      const text = await readPrivateText(path, MAX_STATE);
+      const value: unknown = JSON.parse(text);
       if (
-        !record(p) ||
-        Object.keys(p).sort().join() !== "changedAt,confirmed,enabled,profileId,revision" ||
-        typeof p.revision !== "string" ||
-        !p.revision ||
-        p.revision.length > 64 ||
-        typeof p.enabled !== "boolean" ||
-        typeof p.confirmed !== "boolean" ||
-        !Number.isSafeInteger(p.changedAt) ||
-        Number(p.changedAt) < 0 ||
-        Number(p.changedAt) >= 253402300800000 ||
-        (p.enabled
-          ? typeof p.profileId !== "string" ||
-            !hex.test(p.profileId) ||
-            value.identity === null ||
-            value.optIn !== true ||
-            value.disabled ||
-            value.deleting
-          : p.profileId !== null)
+        !record(value) ||
+        (value.schemaVersion !== 1 && value.schemaVersion !== 2) ||
+        value.scope !== scope ||
+        ![null, true, false].includes(value.optIn as null | boolean) ||
+        typeof value.disabled !== "boolean" ||
+        typeof value.deleting !== "boolean" ||
+        !(value.optInScope === null || typeof value.optInScope === "string") ||
+        !record(value.open) ||
+        !Array.isArray(value.batches) ||
+        Object.keys(value.open).length > 4096 ||
+        value.batches.length > 64
       )
         fail("State");
-    }
-    for (const key of ["history", "publicUsage"]) {
-      const choice = value[key];
       if (
-        choice !== undefined &&
-        (!record(choice) ||
-          Object.keys(choice).sort().join() !== "changedAt,confirmed,enabled,revision" ||
-          typeof choice.revision !== "string" ||
-          typeof choice.enabled !== "boolean" ||
-          typeof choice.confirmed !== "boolean" ||
-          !Number.isSafeInteger(choice.changedAt) ||
-          Number(choice.changedAt) < 0 ||
-          Number(choice.changedAt) > 253_402_300_799_999 ||
-          (key === "publicUsage" && Buffer.byteLength(choice.revision) > 64) ||
-          (choice.enabled &&
-            (value.identity === null ||
-              value.optIn !== true ||
-              value.disabled === true ||
-              value.deleting === true ||
-              (key === "publicUsage" &&
-                (!record(value.history) || value.history.enabled !== true)))))
-      )
-        fail("State");
-    }
-    if (
-      value.lastPermissionPromptAt !== undefined &&
-      (!Number.isSafeInteger(value.lastPermissionPromptAt) ||
-        Number(value.lastPermissionPromptAt) < 0 ||
-        Number(value.lastPermissionPromptAt) >= 253_402_300_800_000)
-    )
-      fail("State");
-    if (value.identity !== null) {
-      if (
-        !record(value.identity) ||
-        !hex.test(String(value.identity.id)) ||
-        !hex.test(String(value.identity.token)) ||
-        ![value.identity.consentedAt, value.identity.lastAcceptedAt].every(
-          (n) => Number.isSafeInteger(n) && Number(n) >= 0,
+        ["generation", "failures", "nextAttempt", "dropped"].some(
+          (key) => !Number.isSafeInteger(value[key]) || Number(value[key]) < 0,
         )
       )
         fail("State");
-    } else if (value.optIn === true || value.deleting) fail("State");
-    if (
-      value.job !== null &&
-      (!record(value.job) ||
-        !hex.test(String(value.job.nonce)) ||
-        !Number.isSafeInteger(value.job.generation) ||
-        !Number.isSafeInteger(value.job.created) ||
-        typeof value.job.batch !== "string")
-    )
-      fail("State");
-    const state = value as unknown as State;
-    persisted.set(state, text);
+      if (value.profile !== undefined) {
+        const p = value.profile;
+        if (
+          !record(p) ||
+          Object.keys(p).sort().join() !== "changedAt,confirmed,enabled,profileId,revision" ||
+          typeof p.revision !== "string" ||
+          !p.revision ||
+          p.revision.length > 64 ||
+          typeof p.enabled !== "boolean" ||
+          typeof p.confirmed !== "boolean" ||
+          !Number.isSafeInteger(p.changedAt) ||
+          Number(p.changedAt) < 0 ||
+          Number(p.changedAt) >= 253402300800000 ||
+          (p.enabled
+            ? typeof p.profileId !== "string" ||
+              !hex.test(p.profileId) ||
+              value.identity === null ||
+              value.optIn !== true ||
+              value.disabled ||
+              value.deleting
+            : p.profileId !== null)
+        )
+          fail("State");
+      }
+      for (const key of ["history", "publicUsage"]) {
+        const choice = value[key];
+        if (
+          choice !== undefined &&
+          (!record(choice) ||
+            Object.keys(choice).sort().join() !== "changedAt,confirmed,enabled,revision" ||
+            typeof choice.revision !== "string" ||
+            typeof choice.enabled !== "boolean" ||
+            typeof choice.confirmed !== "boolean" ||
+            !Number.isSafeInteger(choice.changedAt) ||
+            Number(choice.changedAt) < 0 ||
+            Number(choice.changedAt) > 253_402_300_799_999 ||
+            (key === "publicUsage" && Buffer.byteLength(choice.revision) > 64) ||
+            (choice.enabled &&
+              (value.identity === null ||
+                value.optIn !== true ||
+                value.disabled === true ||
+                value.deleting === true ||
+                (key === "publicUsage" &&
+                  (!record(value.history) || value.history.enabled !== true)))))
+        )
+          fail("State");
+      }
+      if (
+        value.lastPermissionPromptAt !== undefined &&
+        (!Number.isSafeInteger(value.lastPermissionPromptAt) ||
+          Number(value.lastPermissionPromptAt) < 0 ||
+          Number(value.lastPermissionPromptAt) >= 253_402_300_800_000)
+      )
+        fail("State");
+      if (value.identity !== null) {
+        if (
+          !record(value.identity) ||
+          !hex.test(String(value.identity.id)) ||
+          !hex.test(String(value.identity.token)) ||
+          ![value.identity.consentedAt, value.identity.lastAcceptedAt].every(
+            (n) => Number.isSafeInteger(n) && Number(n) >= 0,
+          )
+        )
+          fail("State");
+      } else if (value.optIn === true || value.deleting) fail("State");
+      if (
+        value.job !== null &&
+        (!record(value.job) ||
+          !hex.test(String(value.job.nonce)) ||
+          !Number.isSafeInteger(value.job.generation) ||
+          !Number.isSafeInteger(value.job.created) ||
+          typeof value.job.batch !== "string")
+      )
+        fail("State");
+      state = value as unknown as State;
+      stateHadEmbeddedOpen = Object.keys(state.open).length > 0;
+      durableBody = stateHadEmbeddedOpen ? durableSnapshot(state, state.dropped) : text;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        const fresh = empty(scope);
+        persisted.set(fresh, {
+          durableDropped: 0,
+          stateHadEmbeddedOpen: false,
+          queueFilePresent: false,
+        });
+        return fresh;
+      }
+      throw error;
+    }
+
+    const durableDropped = state.dropped;
+    const qPath = queuePath(dirname(path));
+    let queueFilePresent = false;
+    let queueBody: string | undefined;
+    try {
+      const qMeta = await lstat(qPath);
+      queueFilePresent = true;
+      if (!qMeta.isFile() || qMeta.isSymbolicLink() || qMeta.size > MAX_STATE) fail("State");
+      privateMode(qMeta.mode);
+      const qText = await readPrivateText(qPath, MAX_STATE);
+      try {
+        const qVal: unknown = JSON.parse(qText);
+        if (
+          record(qVal) &&
+          qVal.schemaVersion === 1 &&
+          qVal.scope === state.scope &&
+          qVal.generation === state.generation &&
+          qVal.optInScope === state.optInScope &&
+          record(qVal.open) &&
+          Object.keys(qVal.open).length <= 4096 &&
+          Number.isSafeInteger(qVal.dropped) &&
+          Number(qVal.dropped) >= 0
+        ) {
+          state.open = qVal.open as Record<string, Record<string, unknown>>;
+          state.dropped = durableDropped + Number(qVal.dropped);
+          queueBody = qText;
+        }
+      } catch {
+        // Truncated or corrupt unsynced queue after power loss is ignored.
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        if (error instanceof TrackingError) throw error;
+        fail("State");
+      }
+    }
+
+    if (stateHadEmbeddedOpen && queueBody === undefined && Object.keys(state.open).length > 0) {
+      queueBody = JSON.stringify({
+        schemaVersion: 1,
+        scope: state.scope,
+        generation: state.generation,
+        optInScope: state.optInScope,
+        open: state.open,
+        dropped: 0,
+      } satisfies QueueFile);
+    }
+
+    persisted.set(state, {
+      durableBody,
+      queueBody,
+      durableDropped,
+      stateHadEmbeddedOpen,
+      queueFilePresent,
+    });
+
     // A new catalog must discard old optional payloads before validating them
     // against its changed vocabulary. The saved scope still requires a fresh
     // human grant; an old row cannot make permission/settings unusable.
@@ -407,7 +513,7 @@ export async function load(
     }
     return state;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty(scope);
+    if (error instanceof TrackingError) throw error;
     return fail("State");
   }
 }
@@ -468,6 +574,11 @@ export async function loadForPrivacyControl(
     } catch {
       /* corrupt JSON: fall back to fresh state */
     }
+    persisted.set(recovered, {
+      durableDropped: 0,
+      stateHadEmbeddedOpen: false,
+      queueFilePresent: true,
+    });
     return recovered;
   }
 }
@@ -508,26 +619,97 @@ export async function savePermissionReminder(
 
 export async function save(path: string, state: State): Promise<void> {
   if (state.profile || state.history || state.publicUsage) state.schemaVersion = 2;
-  const body = JSON.stringify(state);
-  // Inspection and policy probes usually change nothing. Leaving an identical
-  // file alone spares them the durable write.
-  if (persisted.get(state) === body) return;
-  await writePrivateText(path, body);
-  persisted.set(state, body);
+  const meta: PersistedMeta = persisted.get(state) ?? {
+    durableDropped: 0,
+    stateHadEmbeddedOpen: false,
+    queueFilePresent: false,
+  };
+  const openKeys = Object.keys(state.open);
+  let durableDropped = Math.min(meta.durableDropped, state.dropped);
+  const durableBody = durableSnapshot(state, durableDropped);
+
+  const needDurableSave =
+    meta.durableBody === undefined
+      ? durableBody !== JSON.stringify(empty(state.scope)) ||
+        openKeys.length > 0 ||
+        state.dropped > 0
+      : meta.durableBody !== durableBody || (meta.stateHadEmbeddedOpen && openKeys.length === 0);
+
+  if (needDurableSave) {
+    durableDropped = state.dropped;
+    const folded = durableSnapshot(state, durableDropped);
+    await writePrivateText(path, folded, true);
+    meta.durableBody = folded;
+    meta.durableDropped = durableDropped;
+    meta.stateHadEmbeddedOpen = false;
+  }
+
+  const queueDropped = Math.max(0, state.dropped - meta.durableDropped);
+  const qPath = queuePath(dirname(path));
+  if (openKeys.length === 0 && queueDropped === 0) {
+    if (meta.queueFilePresent) {
+      try {
+        const qMeta = await lstat(qPath);
+        if (!qMeta.isFile() || qMeta.isSymbolicLink()) fail("State");
+        privateMode(qMeta.mode);
+        await rm(qPath);
+        if (!needDurableSave && process.platform !== "win32") {
+          const dir = await open(dirname(path), constants.O_RDONLY);
+          try {
+            await dir.sync();
+          } finally {
+            await dir.close();
+          }
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          if (error instanceof TrackingError) throw error;
+          fail("State");
+        }
+      }
+      meta.queueFilePresent = false;
+      meta.queueBody = undefined;
+    }
+  } else {
+    const queueBody = JSON.stringify({
+      schemaVersion: 1,
+      scope: state.scope,
+      generation: state.generation,
+      optInScope: state.optInScope,
+      open: state.open,
+      dropped: queueDropped,
+    } satisfies QueueFile);
+    if (meta.queueBody !== queueBody) {
+      await writePrivateText(qPath, queueBody, false);
+      meta.queueFilePresent = true;
+      meta.queueBody = queueBody;
+    }
+  }
+  persisted.set(state, meta);
 }
 
 async function writePrivateJson(path: string, value: object): Promise<void> {
-  await writePrivateText(path, JSON.stringify(value));
+  await writePrivateText(path, JSON.stringify(value), true);
 }
 
-async function writePrivateText(path: string, body: string): Promise<void> {
+async function writePrivateText(path: string, body: string, sync: boolean): Promise<void> {
   if (Buffer.byteLength(body) > MAX_STATE) fail("State");
+  try {
+    const existing = await lstat(path);
+    if (!existing.isFile() || existing.isSymbolicLink()) fail("State");
+    privateMode(existing.mode);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      if (error instanceof TrackingError) throw error;
+      fail("State");
+    }
+  }
   const temporary = `${path}.${random()}.tmp`;
   let file;
   try {
     file = await open(temporary, "wx", 0o600);
     await file.writeFile(body);
-    await file.sync();
+    if (sync) await file.sync();
     await file.close();
     file = undefined;
     await renameWithRetry(temporary, path);

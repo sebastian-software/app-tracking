@@ -114,18 +114,28 @@ within that root, but not across tools, origins, profiles, or CI runs. The host
 must provide a different isolated root per CI run, not a developer profile or
 a shared CI cache. Never put this root in a repository.
 
-State schema 1 is one bounded `state.json`, a stable `state.lock`, a separate
-`network.lock`, and a reserved uncommitted `state.new`. Unix-created directories
+State schema 1 stores durable authority (`decision`, `grant`, `authority`,
+`batches`, retry claims, and `generation`) in `state.json`, disposable open
+counts (`open`, `daily_counts`, and open-queue timing/drops bound to
+`generation`) in `queue.json`, a stable `state.lock`, a separate `network.lock`,
+a reserved uncommitted `state.new`, and an optional private `project-cache.json`
+when directory-based project caching is used. Unix-created directories
 are 0700 and files 0600; permissive existing leaf directories/files and symlinks
 are rejected. On Windows, the host must select a profile/CI root with private
 inherited ACLs: std filesystem permissions do not verify arbitrary Windows ACLs.
 Administrators and processes running as the same user are outside this boundary.
 Use a local filesystem with working OS locks and atomic replacement.
 
-Writes flush and sync a complete private temporary file before rename; Unix
-also syncs the directory. A crashed uncommitted file is discarded under the
+Durable writes to `state.json` flush and sync a complete private temporary file
+before rename; Unix also syncs the directory. Plain invocation counts update
+`queue.json` via atomic temporary-file rename without forcing a disk cache
+flush (`sync_all`), so a power loss can lose unsent open counts while leaving
+`state.json` and its deletion credentials untouched. Withdrawal, disabling, and
+deletion increment `generation` in synced `state.json` and remove `queue.json`
+and `project-cache.json`, voiding any leftover `queue.json` even if a power
+loss undoes the unlink. A crashed uncommitted `state.new` is discarded under the
 state lock before another operation. Invalid, oversized, unknown-schema, or
-wrong-scope state fails closed and is preserved; it never silently creates a
+wrong-scope `state.json` fails closed and is preserved; it never silently creates a
 replacement identity. The original credential is needed to delete old remote
 data if state is lost. An explicit `ForgetUnverified` may discard a corrupt or
 unknown-schema private state file, acknowledging unverified remote deletion;

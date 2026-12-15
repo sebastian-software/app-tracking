@@ -200,6 +200,12 @@ pub struct Status {
 
 type ProjectSource = Box<dyn FnOnce() -> crate::project::RepositoryContext + Send>;
 
+pub(super) struct ObservedInvocation {
+    pub recorded: Recorded,
+    pub status: Status,
+    pub flush_due: bool,
+}
+
 /// A single tool/service/profile. Clone-free construction has no side effects.
 pub struct Client {
     origin: String,
@@ -214,6 +220,7 @@ pub struct Client {
     system: OnceLock<SystemInfo>,
     project: OnceLock<Option<crate::project::ProjectIdentity>>,
     project_source: Mutex<Option<ProjectSource>>,
+    project_directory: Option<PathBuf>,
     profile_root: Option<PathBuf>,
     profile_v2_root: Option<PathBuf>,
 }
@@ -292,23 +299,34 @@ impl Client {
         struct Catalog {
             tools: BTreeMap<String, BTreeMap<String, Definition>>,
         }
-        let mut catalog: Catalog =
-            serde_json::from_str(include_str!("../../fixtures/event-catalog.json"))
-                .map_err(|_| Error::Configuration)?;
-        let definitions = catalog.tools.remove(tool).ok_or(Error::Configuration)?;
-        let mut metrics = Vec::new();
-        for (id, definition) in definitions {
-            let mut metric =
-                Metric::counter(&id, definition.collection)?.system_context(definition.system);
-            if definition.project {
-                metric = metric.project_context()?;
-            }
-            for (name, values) in definition.dimensions {
-                let refs: Vec<_> = values.iter().map(String::as_str).collect();
-                metric = metric.dimension(&name, &refs)?;
-            }
-            metrics.push(metric);
-        }
+        static PARSED: OnceLock<Option<BTreeMap<String, Vec<Metric>>>> = OnceLock::new();
+        let tools = PARSED
+            .get_or_init(|| {
+                let catalog: Catalog =
+                    serde_json::from_str(include_str!("../../fixtures/event-catalog.json")).ok()?;
+                let mut parsed = BTreeMap::new();
+                for (tool_id, definitions) in catalog.tools {
+                    let mut metrics = Vec::new();
+                    for (id, definition) in definitions {
+                        let mut metric = Metric::counter(&id, definition.collection)
+                            .ok()?
+                            .system_context(definition.system);
+                        if definition.project {
+                            metric = metric.project_context().ok()?;
+                        }
+                        for (name, values) in definition.dimensions {
+                            let refs: Vec<_> = values.iter().map(String::as_str).collect();
+                            metric = metric.dimension(&name, &refs).ok()?;
+                        }
+                        metrics.push(metric);
+                    }
+                    parsed.insert(tool_id, metrics);
+                }
+                Some(parsed)
+            })
+            .as_ref()
+            .ok_or(Error::Configuration)?;
+        let metrics = tools.get(tool).ok_or(Error::Configuration)?.clone();
         Self::new(origin, state_root, tool, version, metrics)
     }
 
@@ -368,6 +386,7 @@ impl Client {
             system: OnceLock::new(),
             project: OnceLock::new(),
             project_source: Mutex::new(None),
+            project_directory: None,
             profile_root: None,
             profile_v2_root: None,
         })
@@ -394,6 +413,17 @@ impl Client {
         source: impl FnOnce() -> crate::project::RepositoryContext + Send + 'static,
     ) -> Self {
         self.project_source = Mutex::new(Some(Box::new(source)));
+        self.project_directory = None;
+        self.project = OnceLock::new();
+        self
+    }
+
+    /// Resolve the consuming project lazily from `directory` after effective opt-in,
+    /// using a private stat-validated cache of normalized project hashes.
+    /// Raw URLs and local paths are never written to disk.
+    pub fn with_project_directory(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.project_directory = Some(directory.into());
+        self.project_source = Mutex::new(None);
         self.project = OnceLock::new();
         self
     }
@@ -452,6 +482,9 @@ impl Client {
         if self.apply_choice(&mut store.state, enabled)? {
             store.save()?;
         }
+        if !enabled {
+            crate::project::cache::remove_cache(&self.directory);
+        }
         Ok(())
     }
 
@@ -502,7 +535,11 @@ impl Client {
         if enabled {
             store.state.disabled = false;
         }
-        store.save()
+        store.save()?;
+        if !enabled {
+            crate::project::cache::remove_cache(&self.directory);
+        }
+        Ok(())
     }
 
     /// Stop collection and request authenticated deletion. The background worker
@@ -522,7 +559,9 @@ impl Client {
         store.state.deleting = store.state.identity.is_some();
         store.state.generation = store.state.generation.saturating_add(1);
         store.state.next_attempt = 0;
-        store.save()
+        store.save()?;
+        crate::project::cache::remove_cache(&self.directory);
+        Ok(())
     }
 
     /// Persist an analytics opt-out covering both collection routes.
@@ -541,13 +580,20 @@ impl Client {
             store.state.withdraw_profile()?;
             store.state.clear();
         }
-        store.save()
+        store.save()?;
+        if disabled {
+            crate::project::cache::remove_cache(&self.directory);
+        }
+        Ok(())
     }
 
     pub fn status(&self) -> Result<Status, Error> {
         let store = self.inspect()?;
-        let state = store.as_ref().map(|s| &s.state);
-        Ok(Status {
+        Ok(self.status_of(store.as_ref().map(|s| &s.state)))
+    }
+
+    fn status_of(&self, state: Option<&State>) -> Status {
+        Status {
             opt_in: state.is_some_and(|s| s.opt_in == Some(true)),
             decision: OptInDecision::from(state.and_then(|s| s.opt_in)),
             collect_opt_in: state.is_some_and(|s| self.allowed(s, Collection::OptIn)),
@@ -556,7 +602,7 @@ impl Client {
             open_dimensions: state.map_or(0, |s| s.open.len()),
             queued_batches: state.map_or(0, |s| s.batches.len()),
             dropped: state.map_or(0, |s| s.dropped),
-        })
+        }
     }
 
     /// Local payload inspection. Never includes the reporting credential.
@@ -648,6 +694,38 @@ impl Client {
         })
     }
 
+    pub(super) fn resolve_project_for_legacy(&self) -> crate::project::RepositoryContext {
+        if let Some(source) = self.project_source.lock().ok().and_then(|mut s| s.take()) {
+            return source();
+        }
+        if let Some(dir) = &self.project_directory {
+            return crate::project::discover_repository_context(dir);
+        }
+        crate::project::RepositoryContext {
+            origin: crate::project::Origin::Unavailable,
+            package_json: None,
+        }
+    }
+
+    pub(super) fn project_directory(&self) -> Option<&std::path::Path> {
+        self.project_directory.as_deref()
+    }
+
+    pub(super) fn resolve_project(&self) -> Option<&crate::project::ProjectIdentity> {
+        self.project
+            .get_or_init(|| {
+                if let Some(dir) = &self.project_directory {
+                    return crate::project::cache::cached_identify(&self.directory, dir);
+                }
+                self.project_source.lock().ok().and_then(|mut source| {
+                    source
+                        .take()
+                        .and_then(|source| crate::project::identify(true, source))
+                })
+            })
+            .as_ref()
+    }
+
     /// Count locally. The closure and system collectors run only after gating.
     /// Network delivery is scheduled separately with `flush_in_background`.
     pub fn record(
@@ -655,17 +733,74 @@ impl Client {
         metric: &str,
         values: impl FnOnce() -> Dimensions,
     ) -> Result<Recorded, Error> {
+        self.record_inner(metric, values, false)
+            .map(|observed| observed.recorded)
+    }
+
+    /// Perform one state access that applies vetoes, records when permitted,
+    /// and returns the observed status and whether background delivery is due.
+    pub(super) fn record_observed(
+        &self,
+        metric: &str,
+        values: impl FnOnce() -> Dimensions,
+    ) -> Result<ObservedInvocation, Error> {
+        self.record_inner(metric, values, true)
+    }
+
+    fn record_inner(
+        &self,
+        metric: &str,
+        values: impl FnOnce() -> Dimensions,
+        observe_on_veto: bool,
+    ) -> Result<ObservedInvocation, Error> {
         let definition = self.metrics.get(metric).ok_or(Error::Configuration)?;
-        if self.veto() || self.is_background_worker() {
-            return Ok(Recorded::Suppressed);
+        if self.is_background_worker() {
+            return Ok(ObservedInvocation {
+                recorded: Recorded::Suppressed,
+                status: self.status_of(None),
+                flush_due: false,
+            });
+        }
+        if self.veto() {
+            if !observe_on_veto {
+                return Ok(ObservedInvocation {
+                    recorded: Recorded::Suppressed,
+                    status: self.status_of(None),
+                    flush_due: false,
+                });
+            }
+            let store = self.inspect()?;
+            let status = self.status_of(store.as_ref().map(|s| &s.state));
+            let flush_due = !self.policy.offline
+                && store.as_ref().is_some_and(|s| {
+                    s.state.deleting && now().is_ok_and(|t| t >= s.state.next_attempt)
+                });
+            return Ok(ObservedInvocation {
+                recorded: Recorded::Suppressed,
+                status,
+                flush_due,
+            });
         }
         // Opt-out metrics may create state, but opt-in probes never do so.
         let Some(mut store) = Store::open(self, definition.collection == Collection::OptOut)?
         else {
-            return Ok(Recorded::Suppressed);
+            return Ok(ObservedInvocation {
+                recorded: Recorded::Suppressed,
+                status: self.status_of(None),
+                flush_due: false,
+            });
         };
+        let timestamp = now()?;
         if !self.allowed(&store.state, definition.collection) {
-            return Ok(Recorded::Suppressed);
+            let status = self.status_of(Some(&store.state));
+            let flush_due = !self.policy.offline
+                && store.state.deleting
+                && timestamp >= store.state.next_attempt;
+            return Ok(ObservedInvocation {
+                recorded: Recorded::Suppressed,
+                status,
+                flush_due,
+            });
         }
         let values = values();
         if !definition.valid(&values) {
@@ -676,7 +811,7 @@ impl Client {
             SystemContext::Platform => Some(system::platform_context()),
             SystemContext::Full => Some(self.system.get_or_init(system::detect).clone()),
         };
-        let day = now()? / 86_400_000;
+        let day = timestamp / 86_400_000;
         if store.state.open.values().any(|row| row.day > day)
             || store.state.batches.iter().any(|batch| batch.day > day)
         {
@@ -684,15 +819,7 @@ impl Client {
         }
         store.state.prune(day);
         let project = if definition.project && definition.collection == Collection::OptIn {
-            self.project
-                .get_or_init(|| {
-                    self.project_source.lock().ok().and_then(|mut source| {
-                        source
-                            .take()
-                            .and_then(|source| crate::project::identify(true, source))
-                    })
-                })
-                .as_ref()
+            self.resolve_project()
         } else {
             None
         };
@@ -734,7 +861,17 @@ impl Client {
             store.state.dropped = store.state.dropped.saturating_add(1);
         }
         store.save()?;
-        Ok(outcome)
+        let status = self.status_of(Some(&store.state));
+        let flush_due = !self.policy.offline
+            && timestamp >= store.state.next_attempt
+            && (store.state.deleting
+                || !store.state.batches.is_empty()
+                || !store.state.open.is_empty());
+        Ok(ObservedInvocation {
+            recorded: outcome,
+            status,
+            flush_due,
+        })
     }
 }
 

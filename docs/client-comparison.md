@@ -240,22 +240,29 @@ alone does not execute either callback.
 ```rust
 use app_tracking::project::{Origin, RepositoryContext};
 
+// Supply explicit context lazily, or let the SDK cache normalized hashes by directory:
 let client = client.with_project_context(|| RepositoryContext {
     origin: Origin::Present("https://github.com/example-org/example-project".into()),
     package_json: None,
 });
+let client = client.with_project_directory("/path/to/checkout");
 ```
 
 **Node.js**
 
 ```ts
+// Supply explicit context lazily, or let the SDK cache normalized hashes by directory:
 clientOptions.projectContext = () => ({ origin: "https://github.com/example-org/example-project" });
+clientOptions.projectDirectory = "/path/to/checkout";
 client = new Client(clientOptions);
 ```
 
 An unavailable origin is Rust `Origin::Unavailable` or an omitted Node `origin`;
 a confirmed absence is `Origin::Absent` or `origin: null`. Only confirmed absence
-permits a package.json fallback. See [project identity](project-identity.md).
+permits a package.json fallback. `with_project_directory` / `projectDirectory`
+stores only salted path hashes and normalized `project_id` hashes in a private
+`stat`-validated `project-cache.json` (never raw URLs or local paths). See
+[project identity](project-identity.md) and [client parity](client-parity.md#cached-project-identity-and-single-spawn-git-lookup).
 
 ## Ask for reporting permission
 
@@ -541,10 +548,15 @@ independently.
 use app_tracking::cli::CliClient;
 
 let mut services = CliClient::new(reporting);
+// Hosts still honoring legacy `telemetry-v1` grants can attach `.with_legacy_stream(legacy)`
+// and dispatch the legacy worker with `cli::handle_legacy_worker`.
 let _ = services.record_invocation(
     "cli.invocation",
     [("command".into(), "build".into())].into(),
 );
+// Reuse the observed policy for update checks without reopening state files:
+let stats_policy = services.service_statistics_policy(false, false);
+let _ = stats_policy.service_statistics_allowed();
 // Run the host command here and check for updates when its output policy allows.
 let _ = services.complete();
 ```

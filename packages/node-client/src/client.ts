@@ -9,7 +9,13 @@ import schema from "../../../contracts/telemetry-v1.schema.json" with { type: "j
 import { canonical, record as object } from "../../../src/telemetry/contract.ts";
 import { eventBatch, type EventCatalog } from "../../../src/telemetry/events.ts";
 import { strictJSON } from "../../../src/telemetry/json.ts";
-import { hash, projectIdentity, systemContext } from "./context.ts";
+import {
+  cachedProjectIdentity,
+  hash,
+  projectIdentity,
+  removeProjectCache,
+  systemContext,
+} from "./context.ts";
 import { download, downloadSigned } from "./download.ts";
 import { withProfile } from "./profile.ts";
 import { reportingVeto, resolvePolicy } from "./policy.ts";
@@ -138,6 +144,9 @@ const LEGACY_REMINDER_STEP = 3;
 // Option objects for clients that must act on personal state even in CI.
 const personalStateOptions = new WeakSet<ClientOptions>();
 
+/** @internal Tracks whether the last `record()` observed a due delivery or deletion. */
+export const observedFlushDue = new WeakMap<Client, boolean>();
+
 /** @internal Build a client bound to personal (non-CI) state regardless of CI
  * environment detection. Only for withdrawals, disabling, and deletion. */
 export function personalStateClient(options: ClientOptions): Client {
@@ -176,6 +185,8 @@ export class Client {
     if (options.interaction !== undefined && !["never", "terminal"].includes(options.interaction))
       fail("Configuration");
     if (options.projectContext !== undefined && typeof options.projectContext !== "function")
+      fail("Configuration");
+    if (options.projectDirectory !== undefined && typeof options.projectDirectory !== "string")
       fail("Configuration");
     const policy = resolvePolicy(options.policy);
     if (personalStateOptions.has(options)) {
@@ -353,6 +364,8 @@ export class Client {
           ),
         undefined,
       );
+      if (!enabled) await removeProjectCache(this.#directory);
+      observedFlushDue.delete(this);
     });
   }
   setDisabled(disabled: boolean): Promise<void> {
@@ -378,12 +391,14 @@ export class Client {
           ),
         undefined,
       );
+      if (disabled) await removeProjectCache(this.#directory);
+      observedFlushDue.delete(this);
     });
   }
   /** Disable collection, discard unsent data, and queue authenticated deletion. */
   delete(): Promise<void> {
-    return this.#queue(() =>
-      this.#network(
+    return this.#queue(async () => {
+      await this.#network(
         true,
         () =>
           this.#state(
@@ -404,8 +419,10 @@ export class Client {
             true,
           ),
         undefined,
-      ),
-    );
+      );
+      await removeProjectCache(this.#directory);
+      observedFlushDue.delete(this);
+    });
   }
   #permission(state: State | undefined, reconsider = false): PermissionOutcome | undefined {
     if (!state) return;
@@ -1189,7 +1206,14 @@ ${HOSTED_REPORTING_NOTICE}`);
       if (!Object.hasOwn(definitions[this.#options.tool], metric)) fail("Configuration");
       if (this.#veto()) return "suppressed";
       return this.#state(false, async (state) => {
-        if (!state || !this.#allowed(state)) return "suppressed";
+        if (!state || !this.#allowed(state)) {
+          const ts = now();
+          observedFlushDue.set(
+            this,
+            !this.#options.policy!.offline && !!state?.deleting && ts >= (state?.nextAttempt ?? 0),
+          );
+          return "suppressed";
+        }
         if (!validDimensions(definition.dimensions, dimensions)) fail("Configuration");
         const timestamp = now();
         const day = Math.floor(timestamp / DAY);
@@ -1201,12 +1225,19 @@ ${HOSTED_REPORTING_NOTICE}`);
         prune(state, timestamp);
         const system = await (this.#system ??= systemContext(definition.system));
         let project: string | undefined;
-        if (definition.project && this.#options.projectContext) {
-          const source = this.#options.projectContext;
-          project = await (this.#project ??= Promise.resolve()
-            .then(source)
-            .then(projectIdentity)
-            .catch(() => undefined));
+        if (definition.project) {
+          if (this.#options.projectContext) {
+            const source = this.#options.projectContext;
+            project = await (this.#project ??= Promise.resolve()
+              .then(source)
+              .then(projectIdentity)
+              .catch(() => undefined));
+          } else if (this.#options.projectDirectory) {
+            const dir = this.#options.projectDirectory;
+            project = await (this.#project ??= cachedProjectIdentity(this.#directory, dir).catch(
+              () => undefined,
+            ));
+          }
         }
         const row = {
           day,
@@ -1227,9 +1258,19 @@ ${HOSTED_REPORTING_NOTICE}`);
           (!Object.hasOwn(state.open, key) && Object.keys(state.open).length >= 4096)
         ) {
           state.dropped++;
+          observedFlushDue.set(
+            this,
+            !this.#options.policy!.offline &&
+              timestamp >= state.nextAttempt &&
+              (state.deleting || state.batches.length > 0 || Object.keys(state.open).length > 0),
+          );
           return "capacityReached";
         }
         state.open[key] = { ...row, count: Number(state.open[key]?.count ?? 0) + 1 };
+        observedFlushDue.set(
+          this,
+          !this.#options.policy!.offline && timestamp >= state.nextAttempt,
+        );
         return "counted";
       });
     });
@@ -1298,7 +1339,7 @@ ${HOSTED_REPORTING_NOTICE}`);
       }
       const job = await this.#schedule();
       if (!job) return false;
-      const { projectContext: _project, ...options } = this.#options;
+      const { projectContext: _project, projectDirectory: _projectDir, ...options } = this.#options;
       const handoff = JSON.stringify({
         options: { ...options, interaction: "never" },
         nonce: job.nonce,

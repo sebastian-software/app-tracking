@@ -456,12 +456,45 @@ pub(super) struct PermissionReminder {
     pub step: usize,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueueFile {
+    schema_version: u8,
+    scope: String,
+    generation: u64,
+    #[serde(default)]
+    opt_in_scope: Option<String>,
+    open: BTreeMap<String, Row>,
+    #[serde(default)]
+    dropped: u64,
+}
+
+#[derive(Serialize)]
+struct QueueFileRef<'a> {
+    schema_version: u8,
+    scope: &'a str,
+    generation: u64,
+    opt_in_scope: &'a Option<String>,
+    open: &'a BTreeMap<String, Row>,
+    dropped: u64,
+}
+
 pub(super) struct Store {
     _lock: Guard,
     directory: PathBuf,
-    /// `state.json` exactly as this store last read or wrote it. `None` while
-    /// the file does not exist.
-    persisted: Option<Vec<u8>>,
+    /// Durable portion of `state.json` (with empty `open` and `durable_dropped`)
+    /// as last read or written. `None` while `state.json` does not exist.
+    persisted_state: Option<Vec<u8>>,
+    /// Exact `queue.json` bytes last read or written (or initial embedded-open
+    /// baseline when inspecting an older `state.json` without rewriting).
+    persisted_queue: Option<Vec<u8>>,
+    /// Portion of `state.dropped` persisted durably in `state.json`.
+    durable_dropped: u64,
+    /// True when the loaded `state.json` had non-empty `open` rows from an
+    /// earlier client version.
+    state_had_embedded_open: bool,
+    /// True when `queue.json` exists on disk (even if stale or truncated).
+    queue_file_present: bool,
     pub state: State,
 }
 
@@ -469,6 +502,16 @@ pub(super) struct Store {
 thread_local! {
     /// Durable writes of `state.json` made by the current test thread.
     pub(super) static STATE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn serialize_durable(state: &mut State, durable_dropped: u64) -> Result<Vec<u8>, Error> {
+    let saved_open = std::mem::take(&mut state.open);
+    let saved_dropped = state.dropped;
+    state.dropped = durable_dropped;
+    let result = serde_json::to_vec(state).map_err(|_| Error::State);
+    state.open = saved_open;
+    state.dropped = saved_dropped;
+    result
 }
 
 impl Store {
@@ -504,7 +547,8 @@ impl Store {
         }
         let guard = lock(&directory.join("state.lock"))?;
         let path = directory.join("state.json");
-        let mut persisted = None;
+        let mut persisted_state = None;
+        let mut state_had_embedded_open = false;
         let mut state = match fs::symlink_metadata(&path) {
             Ok(_) => {
                 let mut bytes = Vec::new();
@@ -515,13 +559,66 @@ impl Store {
                 if bytes.len() as u64 > MAX_BYTES {
                     return Err(Error::State);
                 }
-                let state = serde_json::from_slice::<State>(&bytes).map_err(|_| Error::State)?;
-                persisted = Some(bytes);
+                let mut state =
+                    serde_json::from_slice::<State>(&bytes).map_err(|_| Error::State)?;
+                state_had_embedded_open = !state.open.is_empty();
+                let loaded_dropped = state.dropped;
+                let durable = if state_had_embedded_open {
+                    serialize_durable(&mut state, loaded_dropped)?
+                } else {
+                    bytes
+                };
+                persisted_state = Some(durable);
                 state
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::new(client.scope()),
             Err(_) => return Err(Error::State),
         };
+        let durable_dropped = state.dropped;
+
+        // Overlay disposable open counts from `queue.json` when it matches the
+        // current authority generation and opt-in scope.
+        let queue_path = directory.join("queue.json");
+        let mut queue_file_present = false;
+        let mut persisted_queue = None;
+        match fs::symlink_metadata(&queue_path) {
+            Ok(_) => {
+                queue_file_present = true;
+                let mut qbytes = Vec::new();
+                private_file(&queue_path, false)?
+                    .take(MAX_BYTES + 1)
+                    .read_to_end(&mut qbytes)
+                    .map_err(|_| Error::State)?;
+                if qbytes.len() as u64 <= MAX_BYTES
+                    && let Ok(queue) = serde_json::from_slice::<QueueFile>(&qbytes)
+                    && queue.schema_version == 1
+                    && queue.scope == state.scope
+                    && queue.generation == state.generation
+                    && queue.opt_in_scope == state.opt_in_scope
+                    && queue.open.len() <= 4096
+                {
+                    state.open = queue.open;
+                    state.dropped = durable_dropped.saturating_add(queue.dropped);
+                    persisted_queue = Some(qbytes);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(Error::State),
+        }
+
+        if state_had_embedded_open && persisted_queue.is_none() && !state.open.is_empty() {
+            // Avoid rewriting on pure inspection of an upgraded pre-split state file.
+            persisted_queue = serde_json::to_vec(&QueueFileRef {
+                schema_version: 1,
+                scope: &state.scope,
+                generation: state.generation,
+                opt_in_scope: &state.opt_in_scope,
+                open: &state.open,
+                dropped: 0,
+            })
+            .ok();
+        }
+
         if state.schema_version != 1
             || state.scope != client.scope()
             || state.open.len() > 4096
@@ -543,7 +640,11 @@ impl Store {
         Ok(Some(Self {
             _lock: guard,
             directory: directory.clone(),
-            persisted,
+            persisted_state,
+            persisted_queue,
+            durable_dropped,
+            state_had_embedded_open,
+            queue_file_present,
             state,
         }))
     }
@@ -554,6 +655,11 @@ impl Store {
     /// keeping only a valid matching-scope identity and bumped generation so
     /// users can always opt out or request deletion.
     pub fn open_for_privacy_control(client: &Client) -> Result<Self, Error> {
+        match Self::open(client, true) {
+            Ok(Some(store)) => return Ok(store),
+            Err(Error::Busy) => return Err(Error::Busy),
+            Ok(None) | Err(_) => {}
+        }
         let directory = &client.directory;
         match fs::symlink_metadata(directory) {
             Ok(meta) => {
@@ -581,6 +687,7 @@ impl Store {
             Err(_) => return Err(Error::State),
         }
         let guard = lock(&directory.join("state.lock"))?;
+        let queue_file_present = fs::symlink_metadata(directory.join("queue.json")).is_ok();
         let path = directory.join("state.json");
         let bytes = match fs::symlink_metadata(&path) {
             Ok(_) => {
@@ -597,41 +704,12 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => return Err(Error::State),
         };
-        let Some(bytes) = bytes else {
-            return Ok(Self {
-                _lock: guard,
-                directory: directory.clone(),
-                persisted: None,
-                state: State::new(client.scope()),
-            });
-        };
-        if let Ok(mut state) = serde_json::from_slice::<State>(&bytes)
-            && state.schema_version == 1
-            && state.scope == client.scope()
-            && state.open.len() <= 4096
-            && state.batches.len() <= 64
-            && !(state.opt_in == Some(true) && state.identity.is_none())
-            && !state
-                .batches
-                .iter()
-                .any(|b| b.body.len() > 60_000 || hash(b.body.as_bytes()) != b.sha256)
-        {
-            if state.opt_in_scope.as_ref() != Some(&client.opt_in_scope) {
-                state.retain(Collection::OptOut);
-            }
-            if state.validate(client).is_ok() {
-                return Ok(Self {
-                    _lock: guard,
-                    directory: directory.clone(),
-                    persisted: Some(bytes),
-                    state,
-                });
-            }
-        }
         // Strict validation failed: salvage only a valid matching-scope identity
         // and bumped generation so opt-out and remote deletion remain possible.
         let mut recovered = State::new(client.scope());
-        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+        if let Some(bytes) = bytes
+            && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        {
             if let Some(gen_value) = value.get("generation").and_then(serde_json::Value::as_u64) {
                 recovered.generation = gen_value.saturating_add(1);
             }
@@ -657,7 +735,11 @@ impl Store {
         Ok(Self {
             _lock: guard,
             directory: directory.clone(),
-            persisted: None,
+            persisted_state: None,
+            persisted_queue: None,
+            durable_dropped: 0,
+            state_had_embedded_open: false,
+            queue_file_present,
             state: recovered,
         })
     }
@@ -696,8 +778,19 @@ impl Store {
     }
 
     pub fn save(&mut self) -> Result<(), Error> {
-        let bytes = loop {
-            let bytes = serde_json::to_vec(&self.state).map_err(|_| Error::State)?;
+        // Bound open rows so the queue file and any combined state remain <= MAX_BYTES.
+        let mut durable_dropped = self.durable_dropped.min(self.state.dropped);
+        let mut queue_bytes = loop {
+            let queue_dropped = self.state.dropped.saturating_sub(durable_dropped);
+            let bytes = serde_json::to_vec(&QueueFileRef {
+                schema_version: 1,
+                scope: &self.state.scope,
+                generation: self.state.generation,
+                opt_in_scope: &self.state.opt_in_scope,
+                open: &self.state.open,
+                dropped: queue_dropped,
+            })
+            .map_err(|_| Error::State)?;
             if bytes.len() as u64 <= MAX_BYTES {
                 break bytes;
             }
@@ -706,15 +799,73 @@ impl Store {
             };
             self.state.dropped = self.state.dropped.saturating_add(u64::from(row.count));
         };
-        // Inspection and policy probes usually change nothing. Leaving an
-        // identical file alone spares them the durable write and its syncs.
-        if self.persisted.as_deref() == Some(bytes.as_slice()) {
-            return Ok(());
+
+        let durable_bytes = serialize_durable(&mut self.state, durable_dropped)?;
+        if durable_bytes.len() as u64 > MAX_BYTES {
+            return Err(Error::State);
         }
-        self.write_file("state.json", &bytes)?;
-        #[cfg(test)]
-        STATE_WRITES.with(|writes| writes.set(writes.get() + 1));
-        self.persisted = Some(bytes);
+
+        let need_durable_save = match &self.persisted_state {
+            None => {
+                let empty = serde_json::to_vec(&State::new(self.state.scope.clone()))
+                    .map_err(|_| Error::State)?;
+                durable_bytes != empty || !self.state.open.is_empty() || self.state.dropped > 0
+            }
+            Some(persisted) => {
+                persisted.as_slice() != durable_bytes.as_slice()
+                    || (self.state_had_embedded_open && self.state.open.is_empty())
+            }
+        };
+
+        if need_durable_save {
+            durable_dropped = self.state.dropped;
+            let folded_bytes = serialize_durable(&mut self.state, durable_dropped)?;
+            if folded_bytes.len() as u64 > MAX_BYTES {
+                return Err(Error::State);
+            }
+            self.write_file("state.json", &folded_bytes)?;
+            #[cfg(test)]
+            STATE_WRITES.with(|writes| writes.set(writes.get() + 1));
+            self.durable_dropped = durable_dropped;
+            self.persisted_state = Some(folded_bytes);
+            self.state_had_embedded_open = false;
+            // Recompute queue bytes now that `dropped` was folded into `state.json`.
+            queue_bytes = serde_json::to_vec(&QueueFileRef {
+                schema_version: 1,
+                scope: &self.state.scope,
+                generation: self.state.generation,
+                opt_in_scope: &self.state.opt_in_scope,
+                open: &self.state.open,
+                dropped: 0,
+            })
+            .map_err(|_| Error::State)?;
+        }
+
+        let queue_dropped = self.state.dropped.saturating_sub(self.durable_dropped);
+        if self.state.open.is_empty() && queue_dropped == 0 {
+            if self.queue_file_present {
+                let target = self.directory.join("queue.json");
+                if fs::symlink_metadata(&target).is_ok() {
+                    drop(private_file(&target, false)?);
+                    fs::remove_file(&target).map_err(|_| Error::State)?;
+                    if !need_durable_save {
+                        // A veto or expiry cleared a queue-only backlog without
+                        // changing `state.json`; sync the directory once so the
+                        // removal survives a power loss.
+                        #[cfg(unix)]
+                        File::open(&self.directory)
+                            .and_then(|f| f.sync_all())
+                            .map_err(|_| Error::State)?;
+                    }
+                }
+                self.queue_file_present = false;
+                self.persisted_queue = None;
+            }
+        } else if self.persisted_queue.as_deref() != Some(queue_bytes.as_slice()) {
+            self.write_file_unsynced("queue.json", &queue_bytes)?;
+            self.queue_file_present = true;
+            self.persisted_queue = Some(queue_bytes);
+        }
         Ok(())
     }
 
@@ -733,6 +884,19 @@ impl Store {
         File::open(&self.directory)
             .and_then(|f| f.sync_all())
             .map_err(|_| Error::State)?;
+        Ok(())
+    }
+
+    fn write_file_unsynced(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
+        let target = self.directory.join(name);
+        // Validate the existing target, including a dangling symlink.
+        if fs::symlink_metadata(&target).is_ok() {
+            drop(private_file(&target, false)?);
+        }
+        let mut temporary =
+            tempfile::NamedTempFile::new_in(&self.directory).map_err(|_| Error::State)?;
+        temporary.write_all(bytes).map_err(|_| Error::State)?;
+        temporary.persist(target).map_err(|_| Error::State)?;
         Ok(())
     }
 }
