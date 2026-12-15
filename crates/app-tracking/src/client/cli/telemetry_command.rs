@@ -473,14 +473,16 @@ fn usage_disclosure(config: &HostedCliConfig) -> String {
     format!("{}\n\n{}", config.purpose.trim(), hosted_reporting_notice())
 }
 
-fn build_snapshot(
-    config: &HostedCliConfig,
-    client: &Client,
-) -> Result<TelemetryStatusSnapshot, Error> {
+struct SnapshotView {
+    snapshot: TelemetryStatusSnapshot,
+    profile_lock_busy: bool,
+}
+
+fn build_snapshot(config: &HostedCliConfig, client: &Client) -> Result<SnapshotView, Error> {
     let usage = client.status()?;
     let history = client.history_status()?;
     let publication = client.public_usage_status()?;
-    let (profile, profile_reset_pending) = if is_ci_environment() {
+    let (profile, profile_reset_pending, profile_lock_busy) = if is_ci_environment() {
         (
             ProfilePermissionStatus {
                 decision: OptInDecision::Undecided,
@@ -488,23 +490,41 @@ fn build_snapshot(
                 reset_pending: false,
             },
             false,
+            false,
         )
     } else {
-        let profile = client.profile_status_v2()?;
-        let reset_pending = client.profile_reset_pending_v2().unwrap_or(false);
-        (profile, reset_pending)
+        match client.profile_status_v2() {
+            Ok(profile) => {
+                let reset_pending = client.profile_reset_pending_v2().unwrap_or(false);
+                (profile, reset_pending, false)
+            }
+            Err(Error::Busy) => (
+                ProfilePermissionStatus {
+                    decision: OptInDecision::Undecided,
+                    pending: false,
+                    reset_pending: false,
+                },
+                false,
+                true,
+            ),
+            Err(error) => return Err(error),
+        }
     };
     let stats_policy = config.service_statistics_policy();
-    Ok(TelemetryStatusSnapshot {
-        tool: config.tool.clone(),
-        ci: is_ci_environment(),
-        usage,
-        history,
-        publication,
-        profile,
-        profile_reset_pending,
-        service_statistics_allowed: stats_policy.service_statistics_allowed(),
-        repository_device_statistics_allowed: stats_policy.repository_device_statistics_allowed(),
+    Ok(SnapshotView {
+        snapshot: TelemetryStatusSnapshot {
+            tool: config.tool.clone(),
+            ci: is_ci_environment(),
+            usage,
+            history,
+            publication,
+            profile,
+            profile_reset_pending,
+            service_statistics_allowed: stats_policy.service_statistics_allowed(),
+            repository_device_statistics_allowed: stats_policy
+                .repository_device_statistics_allowed(),
+        },
+        profile_lock_busy,
     })
 }
 
@@ -516,7 +536,18 @@ fn decision_label(decision: OptInDecision) -> &'static str {
     }
 }
 
-fn format_status_human(snapshot: &TelemetryStatusSnapshot, command_name: &str) -> String {
+fn format_status_human(view: &SnapshotView, command_name: &str) -> String {
+    let snapshot = &view.snapshot;
+    let profile_line = if view.profile_lock_busy {
+        "  Cross-tool profile linking: unavailable (shared profile lock is busy; if no other tool is running, remove the stale profile.lock directory in the shared profile root)".into()
+    } else {
+        format!(
+            "  Cross-tool profile linking: {} (pending sync: {}, reset pending: {})",
+            decision_label(snapshot.profile.decision),
+            snapshot.profile.pending,
+            snapshot.profile_reset_pending
+        )
+    };
     let mut lines = vec![
         format!("Telemetry status for {}:", snapshot.tool),
         format!(
@@ -540,12 +571,7 @@ fn format_status_human(snapshot: &TelemetryStatusSnapshot, command_name: &str) -
             decision_label(snapshot.publication.decision),
             snapshot.publication.pending
         ),
-        format!(
-            "  Cross-tool profile linking: {} (pending sync: {}, reset pending: {})",
-            decision_label(snapshot.profile.decision),
-            snapshot.profile.pending,
-            snapshot.profile_reset_pending
-        ),
+        profile_line,
         format!(
             "  Service statistics: allowed={}, repository-device pairs allowed={}",
             snapshot.service_statistics_allowed, snapshot.repository_device_statistics_allowed
@@ -603,10 +629,10 @@ pub fn execute_telemetry(
     match action {
         TelemetryAction::Status => {
             let client = config.reporting_client()?;
-            let snapshot = build_snapshot(config, &client)?;
+            let view = build_snapshot(config, &client)?;
             match output_mode {
-                OutputMode::Json => format_json(&snapshot),
-                OutputMode::Human => Ok(format_status_human(&snapshot, &config.command_name)),
+                OutputMode::Json => format_json(&view.snapshot),
+                OutputMode::Human => Ok(format_status_human(&view, &config.command_name)),
             }
         }
         TelemetryAction::Preview => {
@@ -647,12 +673,12 @@ pub fn execute_telemetry(
                 match client.request_opt_in_in_settings(&disclosure)? {
                     PermissionOutcome::Granted => {}
                     PermissionOutcome::Declined => {
-                        let snapshot = build_snapshot(config, &client)?;
+                        let view = build_snapshot(config, &client)?;
                         return match output_mode {
-                            OutputMode::Json => format_json(&snapshot),
+                            OutputMode::Json => format_json(&view.snapshot),
                             OutputMode::Human => Ok(format!(
                                 "Optional usage reporting remains declined.\n\n{}",
-                                format_status_human(&snapshot, &config.command_name)
+                                format_status_human(&view, &config.command_name)
                             )),
                         };
                     }
@@ -664,12 +690,12 @@ pub fn execute_telemetry(
                     }
                 }
             }
-            let snapshot = build_snapshot(config, &client)?;
+            let view = build_snapshot(config, &client)?;
             match output_mode {
-                OutputMode::Json => format_json(&snapshot),
+                OutputMode::Json => format_json(&view.snapshot),
                 OutputMode::Human => Ok(format!(
                     "{disclosure}\n\nOptional usage reporting enabled.\n\n{}",
-                    format_status_human(&snapshot, &config.command_name)
+                    format_status_human(&view, &config.command_name)
                 )),
             }
         }
@@ -684,12 +710,12 @@ pub fn execute_telemetry(
                 ))
             })?;
             client.enable_ci_reporting(CiConsent::Informed)?;
-            let snapshot = build_snapshot(config, &client)?;
+            let view = build_snapshot(config, &client)?;
             match output_mode {
-                OutputMode::Json => format_json(&snapshot),
+                OutputMode::Json => format_json(&view.snapshot),
                 OutputMode::Human => Ok(format!(
                     "CI usage reporting enabled for this isolated state directory.\n\n{}",
-                    format_status_human(&snapshot, &config.command_name)
+                    format_status_human(&view, &config.command_name)
                 )),
             }
         }
@@ -697,19 +723,19 @@ pub fn execute_telemetry(
             let client = config.withdrawal_client()?;
             client.set_disabled(true)?;
             best_effort_sync_withdrawals(config, &client);
-            let snapshot = build_snapshot(config, &client)?;
+            let view = build_snapshot(config, &client)?;
             match output_mode {
-                OutputMode::Json => format_json(&snapshot),
+                OutputMode::Json => format_json(&view.snapshot),
                 OutputMode::Human => Ok(format!(
                     "Usage reporting, optional scopes, and service statistics disabled. Unsent local usage data was discarded.\n\n{}",
-                    format_status_human(&snapshot, &config.command_name)
+                    format_status_human(&view, &config.command_name)
                 )),
             }
         }
         TelemetryAction::Delete => {
             let client = config.withdrawal_client()?;
             client.delete()?;
-            let snapshot = build_snapshot(config, &client)?;
+            let view = build_snapshot(config, &client)?;
             let handed_off = if config.offline {
                 false
             } else {
@@ -717,12 +743,12 @@ pub fn execute_telemetry(
             };
             match output_mode {
                 OutputMode::Json => format_json(&serde_json::json!({
-                    "deletion_pending": snapshot.usage.deletion_pending,
+                    "deletion_pending": view.snapshot.usage.deletion_pending,
                     "handed_off": handed_off,
-                    "status": snapshot,
+                    "status": view.snapshot,
                 })),
                 OutputMode::Human => {
-                    let message = if snapshot.usage.deletion_pending {
+                    let message = if view.snapshot.usage.deletion_pending {
                         if handed_off {
                             "Deletion requested and handed off to the background worker. Check status later for server acknowledgement."
                         } else {
@@ -733,7 +759,7 @@ pub fn execute_telemetry(
                     };
                     Ok(format!(
                         "{message}\n\n{}",
-                        format_status_human(&snapshot, &config.command_name)
+                        format_status_human(&view, &config.command_name)
                     ))
                 }
             }
@@ -769,7 +795,7 @@ pub fn execute_telemetry(
                 (linked, reset)
             };
             let worker_handed_off = client.flush_in_background()?;
-            let snapshot = build_snapshot(config, &client)?;
+            let view = build_snapshot(config, &client)?;
             match output_mode {
                 OutputMode::Json => format_json(&serde_json::json!({
                     "history_synced": history_synced,
@@ -777,11 +803,11 @@ pub fn execute_telemetry(
                     "profile_synced": profile_synced,
                     "profile_reset_synced": profile_reset_synced,
                     "worker_handed_off": worker_handed_off,
-                    "status": snapshot,
+                    "status": view.snapshot,
                 })),
                 OutputMode::Human => Ok(format!(
                     "Synchronization complete (history: {history_synced}, publication: {publication_synced}, profile: {profile_synced}, profile reset: {profile_reset_synced}, worker handed off: {worker_handed_off}).\n\n{}",
-                    format_status_human(&snapshot, &config.command_name)
+                    format_status_human(&view, &config.command_name)
                 )),
             }
         }

@@ -17,6 +17,7 @@ import {
 import { CI_CONSENT_REVISION, isCiEnvironment, resolvePolicy } from "./policy.ts";
 import {
   fail,
+  TrackingError,
   type AdditionalPermissionStatus,
   type ClientOptions,
   type PermissionOutcome,
@@ -220,6 +221,8 @@ async function evaluateServiceStatistics(config: HostedCliConfig) {
   });
 }
 
+const busyProfileLocks = new WeakSet<TelemetryStatusSnapshot>();
+
 async function buildSnapshot(
   config: HostedCliConfig,
   client: Client,
@@ -228,11 +231,24 @@ async function buildSnapshot(
   const usage = await client.status();
   const history = await client.historyStatus();
   const publication = await client.publicUsageStatus();
-  const profile: ProfilePermissionStatus = ci
-    ? { decision: "undecided", pending: false, resetPending: false }
-    : await client.profileStatus();
+  let profileLockBusy = false;
+  let profile: ProfilePermissionStatus;
+  if (ci) {
+    profile = { decision: "undecided", pending: false, resetPending: false };
+  } else {
+    try {
+      profile = await client.profileStatus();
+    } catch (error) {
+      if (error instanceof TrackingError && error.code === "Busy") {
+        profileLockBusy = true;
+        profile = { decision: "undecided", pending: false, resetPending: false };
+      } else {
+        throw error;
+      }
+    }
+  }
   const stats = await evaluateServiceStatistics(config);
-  return {
+  const snapshot: TelemetryStatusSnapshot = {
     tool: config.tool,
     ci,
     usage,
@@ -243,16 +259,21 @@ async function buildSnapshot(
     serviceStatisticsAllowed: stats.serviceStatisticsAllowed,
     repositoryDeviceStatisticsAllowed: stats.repositoryDeviceStatisticsAllowed,
   };
+  if (profileLockBusy) busyProfileLocks.add(snapshot);
+  return snapshot;
 }
 
 function formatStatusHuman(snapshot: TelemetryStatusSnapshot, commandName: string): string {
+  const profileLine = busyProfileLocks.has(snapshot)
+    ? "  Cross-tool profile linking: unavailable (shared profile lock is busy; if no other tool is running, remove the stale profile.lock directory in the shared profile root)"
+    : `  Cross-tool profile linking: ${snapshot.profile.decision} (pending sync: ${snapshot.profile.pending}, reset pending: ${snapshot.profileResetPending})`;
   const lines = [
     `Telemetry status for ${snapshot.tool}:`,
     `  Usage reporting: ${snapshot.usage.decision} (collecting: ${snapshot.usage.collectOptIn}, disabled: ${snapshot.usage.disabled}, deletion pending: ${snapshot.usage.deletionPending})`,
     `  Local queue: ${snapshot.usage.openDimensions} open dimension(s), ${snapshot.usage.queuedBatches} queued batch(es), ${snapshot.usage.dropped} dropped`,
     `  Monthly history: ${snapshot.history.decision} (pending sync: ${snapshot.history.pending})`,
     `  Public usage totals: ${snapshot.publication.decision} (pending sync: ${snapshot.publication.pending})`,
-    `  Cross-tool profile linking: ${snapshot.profile.decision} (pending sync: ${snapshot.profile.pending}, reset pending: ${snapshot.profileResetPending})`,
+    profileLine,
     `  Service statistics: allowed=${snapshot.serviceStatisticsAllowed}, repository-device pairs allowed=${snapshot.repositoryDeviceStatisticsAllowed}`,
   ];
   if (snapshot.ci) lines.push("  Environment: CI detected");

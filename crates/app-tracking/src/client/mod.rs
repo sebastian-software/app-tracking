@@ -435,7 +435,11 @@ impl Client {
     /// Persist an explicit decision. False selects the baseline route and
     /// removes unsent opt-in data; it never enables a declined metric by fallback.
     pub fn set_opt_in(&self, enabled: bool) -> Result<(), Error> {
-        let mut store = Store::open(self, true)?.ok_or(Error::State)?;
+        let mut store = if enabled {
+            Store::open(self, true)?.ok_or(Error::State)?
+        } else {
+            Store::open_for_privacy_control(self)?
+        };
         let _network = store.network_guard()?;
         if enabled || store.state.deleting {
             self.save_choice(&mut store, enabled)
@@ -505,7 +509,7 @@ impl Client {
     /// retries bounded deletion pages; settings remain disabled afterward. A
     /// pending request keeps its current retry schedule.
     pub fn delete(&self) -> Result<(), Error> {
-        let mut store = Store::open(self, true)?.ok_or(Error::State)?;
+        let mut store = Store::open_for_privacy_control(self)?;
         let _network = store.network_guard()?;
         if store.state.deleting {
             return Ok(());
@@ -523,7 +527,11 @@ impl Client {
 
     /// Persist an analytics opt-out covering both collection routes.
     pub fn set_disabled(&self, disabled: bool) -> Result<(), Error> {
-        let mut store = Store::open(self, true)?.ok_or(Error::State)?;
+        let mut store = if disabled {
+            Store::open_for_privacy_control(self)?
+        } else {
+            Store::open(self, true)?.ok_or(Error::State)?
+        };
         let _network = store.network_guard()?;
         store.state.disabled = disabled;
         store.state.generation = store.state.generation.saturating_add(1);

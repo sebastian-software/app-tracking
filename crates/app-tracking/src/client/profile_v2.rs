@@ -399,7 +399,7 @@ impl Client {
         if self.policy.offline || self.policy.ci {
             return Ok(false);
         }
-        let Some(mut store) = Store::open(self, false)? else {
+        let Some(store) = Store::open(self, false)? else {
             return Ok(false);
         };
         let _network = store.network_guard()?;
@@ -418,26 +418,29 @@ impl Client {
         {
             return Ok(false);
         }
-        let profile = if choice.enabled {
-            ProfileFile::open(self, false)?
+        let token = if choice.enabled {
+            let profile = ProfileFile::open(self, false)?;
+            let Some(profile) = profile.filter(|profile| {
+                !profile.state.reset_pending
+                    && Some(&profile.state.profile_id) == choice.profile_id.as_ref()
+            }) else {
+                return Ok(false);
+            };
+            Some(profile.state.token.clone())
         } else {
             None
         };
-        if choice.enabled
-            && profile.as_ref().is_none_or(|profile| {
-                profile.state.reset_pending
-                    || Some(&profile.state.profile_id) != choice.profile_id.as_ref()
-            })
-        {
-            return Ok(false);
-        }
         if choice.confirmed {
             return Ok(true);
         }
-        let Some(identity) = store.state.identity.as_ref() else {
+        let Some(identity) = store.state.identity.clone() else {
             return Ok(false);
         };
-        let token = profile.as_ref().map(|profile| profile.state.token.clone());
+        let generation = store.state.generation;
+        // Release state.lock (and profile.lock above) before the network call
+        // while keeping network.lock so concurrent controls/recording never block
+        // on HTTP and a killed process cannot leave a stale profile.lock behind.
+        drop(store);
         let body=serde_json::json!({"schema_version":1,"revision":PROFILE_CONSENT_REVISION,"enabled":choice.enabled,"changed_at":choice.changed_at,"profile_id":choice.profile_id,"profile_token":token}).to_string();
         let Some((200, receipt)) = send(
             &format!("{}/v1/profile-links/events/{}", self.origin, identity.id),
@@ -451,17 +454,27 @@ impl Client {
             revision: PROFILE_CONSENT_REVISION.into(),
             enabled: choice.enabled,
             changed_at: choice.changed_at,
-            profile_id: choice.profile_id,
+            profile_id: choice.profile_id.clone(),
         };
         if serde_json::from_str::<LinkReceipt>(&receipt).ok().as_ref() != Some(&expected) {
             return Ok(false);
         }
-        store
-            .state
-            .profile_v2
-            .as_mut()
-            .ok_or(Error::State)?
-            .confirmed = true;
+        let Some(mut store) = Store::open(self, false)? else {
+            return Ok(false);
+        };
+        if store.state.generation != generation {
+            return Ok(false);
+        }
+        let Some(current) = store.state.profile_v2.as_mut() else {
+            return Ok(false);
+        };
+        if current.enabled != choice.enabled
+            || current.changed_at != choice.changed_at
+            || current.profile_id != choice.profile_id
+        {
+            return Ok(false);
+        }
+        current.confirmed = true;
         store.save()?;
         Ok(true)
     }
@@ -492,7 +505,7 @@ impl Client {
         if self.policy.ci {
             return Ok(false);
         }
-        let Some(mut profile) = ProfileFile::open(self, false)? else {
+        let Some(profile) = ProfileFile::open(self, false)? else {
             return Ok(false);
         };
         if !profile.state.reset_pending {
@@ -501,24 +514,32 @@ impl Client {
         if self.policy.offline {
             return Ok(false);
         }
+        let profile_id = profile.state.profile_id.clone();
+        let token = profile.state.token.clone();
+        // Release profile.lock before network I/O so interruption cannot strand
+        // the shared lock across tools.
+        drop(profile);
         let Some((status, body)) = send(
-            &format!(
-                "{}/v1/shared-profiles/{}",
-                self.origin, profile.state.profile_id
-            ),
-            &profile.state.token,
+            &format!("{}/v1/shared-profiles/{}", self.origin, profile_id),
+            &token,
         ) else {
             return Ok(false);
         };
         let expected = ResetReceipt {
             schema_version: 1,
             revision: PROFILE_CONSENT_REVISION.into(),
-            profile_id: profile.state.profile_id.clone(),
+            profile_id: profile_id.clone(),
             status: "deleted".into(),
         };
         let deleted = status == 200
             && serde_json::from_str::<ResetReceipt>(&body).ok().as_ref() == Some(&expected);
         if !deleted {
+            return Ok(false);
+        }
+        let Some(mut profile) = ProfileFile::open(self, false)? else {
+            return Ok(false);
+        };
+        if profile.state.profile_id != profile_id || !profile.state.reset_pending {
             return Ok(false);
         }
         profile.state = SharedState::new(&self.origin)?;
@@ -890,5 +911,41 @@ mod tests {
         let state = ProfileFile::open(&copied, false).unwrap().unwrap();
         assert_eq!(state.state.profile_id, id);
         assert!(state.state.reset_pending);
+    }
+    #[test]
+    fn profile_sync_and_reset_release_locks_before_network_io() {
+        let root = tempfile::tempdir().unwrap();
+        let shared = root.path().join("shared");
+        let c = client(&root.path().join("tool"), &shared, "dalo");
+        c.set_opt_in(true).unwrap();
+        c.set_profile_linking_v2(true).unwrap();
+        // During sync, both state.lock and profile.lock are released so status() and
+        // profile_status_v2() do not fail with Busy.
+        assert!(
+            c.sync_profile_with_v2(|url, token, body| {
+                assert!(c.status().is_ok());
+                assert!(c.profile_status_v2().is_ok());
+                acknowledge(url, token, body)
+            })
+            .unwrap()
+        );
+        c.request_profile_reset_v2().unwrap();
+        assert!(
+            c.reset_profile_with_v2(|url, _| {
+                assert!(c.profile_status_v2().is_ok());
+                let profile_id = url.rsplit('/').next().unwrap();
+                Some((
+                    200,
+                    serde_json::json!({
+                        "schema_version": 1,
+                        "revision": PROFILE_CONSENT_REVISION,
+                        "profile_id": profile_id,
+                        "status": "deleted"
+                    })
+                    .to_string(),
+                ))
+            })
+            .unwrap()
+        );
     }
 }

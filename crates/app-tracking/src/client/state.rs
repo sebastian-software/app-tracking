@@ -84,7 +84,7 @@ pub(super) struct State {
 }
 
 impl State {
-    fn validate(&self, client: &Client) -> Result<(), Error> {
+    fn validate(&mut self, client: &Client) -> Result<(), Error> {
         if self
             .last_permission_prompt_at
             .is_some_and(|at| at > 253402300799999)
@@ -185,11 +185,22 @@ impl State {
                     }
             })
         };
+        let mut invalid_keys = Vec::new();
         for (key, row) in &self.open {
             let mut one = row.clone();
             one.count = 1;
-            if !valid_row(row) || serde_json::to_string(&one).map_err(|_| Error::State)? != *key {
-                return Err(Error::State);
+            let key_matches = serde_json::to_string(&one)
+                .ok()
+                .is_some_and(|expected| expected == *key);
+            if !valid_row(row) || !key_matches {
+                invalid_keys.push(key.clone());
+            }
+        }
+        for key in invalid_keys {
+            if let Some(row) = self.open.remove(&key)
+                && (1..=1_000_000).contains(&row.count)
+            {
+                self.dropped = self.dropped.saturating_add(u64::from(row.count));
             }
         }
         #[derive(Deserialize)]
@@ -535,6 +546,120 @@ impl Store {
             persisted,
             state,
         }))
+    }
+
+    /// Open private state for privacy-protective controls (`set_disabled(true)`,
+    /// `delete()`, `set_opt_in(false)`). Enforces all filesystem safety and lock
+    /// invariants, but recovers from unreadable/unknown-schema JSON content by
+    /// keeping only a valid matching-scope identity and bumped generation so
+    /// users can always opt out or request deletion.
+    pub fn open_for_privacy_control(client: &Client) -> Result<Self, Error> {
+        let directory = &client.directory;
+        match fs::symlink_metadata(directory) {
+            Ok(meta) => {
+                if !meta.is_dir() || meta.file_type().is_symlink() {
+                    return Err(Error::State);
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if meta.permissions().mode() & 0o077 != 0 {
+                        return Err(Error::State);
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let mut builder = fs::DirBuilder::new();
+                builder.recursive(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(0o700);
+                }
+                builder.create(directory).map_err(|_| Error::State)?;
+            }
+            Err(_) => return Err(Error::State),
+        }
+        let guard = lock(&directory.join("state.lock"))?;
+        let path = directory.join("state.json");
+        let bytes = match fs::symlink_metadata(&path) {
+            Ok(_) => {
+                let mut bytes = Vec::new();
+                private_file(&path, false)?
+                    .take(MAX_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| Error::State)?;
+                if bytes.len() as u64 > MAX_BYTES {
+                    return Err(Error::State);
+                }
+                Some(bytes)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return Err(Error::State),
+        };
+        let Some(bytes) = bytes else {
+            return Ok(Self {
+                _lock: guard,
+                directory: directory.clone(),
+                persisted: None,
+                state: State::new(client.scope()),
+            });
+        };
+        if let Ok(mut state) = serde_json::from_slice::<State>(&bytes)
+            && state.schema_version == 1
+            && state.scope == client.scope()
+            && state.open.len() <= 4096
+            && state.batches.len() <= 64
+            && !(state.opt_in == Some(true) && state.identity.is_none())
+            && !state
+                .batches
+                .iter()
+                .any(|b| b.body.len() > 60_000 || hash(b.body.as_bytes()) != b.sha256)
+        {
+            if state.opt_in_scope.as_ref() != Some(&client.opt_in_scope) {
+                state.retain(Collection::OptOut);
+            }
+            if state.validate(client).is_ok() {
+                return Ok(Self {
+                    _lock: guard,
+                    directory: directory.clone(),
+                    persisted: Some(bytes),
+                    state,
+                });
+            }
+        }
+        // Strict validation failed: salvage only a valid matching-scope identity
+        // and bumped generation so opt-out and remote deletion remain possible.
+        let mut recovered = State::new(client.scope());
+        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+            if let Some(gen_value) = value.get("generation").and_then(serde_json::Value::as_u64) {
+                recovered.generation = gen_value.saturating_add(1);
+            }
+            if value.get("scope").and_then(serde_json::Value::as_str)
+                == Some(client.scope().as_str())
+                && let Some(id_val) = value.get("identity")
+                && let Ok(identity) = serde_json::from_value::<Identity>(id_val.clone())
+            {
+                let hex = |s: &str| {
+                    s.len() == 64
+                        && s.bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                };
+                if hex(&identity.id)
+                    && hex(&identity.token)
+                    && identity.consented_at <= 253402300799999
+                    && identity.last_accepted_at <= 253402300799999
+                {
+                    recovered.identity = Some(identity);
+                }
+            }
+        }
+        Ok(Self {
+            _lock: guard,
+            directory: directory.clone(),
+            persisted: None,
+            state: recovered,
+        })
     }
 
     pub fn network_guard(&self) -> Result<Guard, Error> {

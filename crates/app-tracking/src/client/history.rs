@@ -212,7 +212,7 @@ impl Client {
         if self.policy.offline {
             return Ok(false);
         }
-        let Some(mut store) = Store::open(self, false)? else {
+        let Some(store) = Store::open(self, false)? else {
             return Ok(false);
         };
         let _network = store.network_guard()?;
@@ -231,9 +231,11 @@ impl Client {
         if choice.enabled && !self.allowed(&store.state, Collection::OptIn) {
             return Ok(false);
         }
-        let Some(identity) = store.state.identity.as_ref() else {
+        let Some(identity) = store.state.identity.clone() else {
             return Ok(false);
         };
+        let generation = store.state.generation;
+        drop(store);
         let body=serde_json::json!({"schema_version":1,"revision":HISTORY_CONSENT_REVISION,"enabled":choice.enabled,"changed_at":choice.changed_at}).to_string();
         let Some(receipt) = send(
             &format!(
@@ -263,7 +265,19 @@ impl Client {
         {
             return Ok(false);
         }
-        store.state.history.as_mut().ok_or(Error::State)?.confirmed = true;
+        let Some(mut store) = Store::open(self, false)? else {
+            return Ok(false);
+        };
+        if store.state.generation != generation {
+            return Ok(false);
+        }
+        let Some(current) = store.state.history.as_mut() else {
+            return Ok(false);
+        };
+        if current.enabled != choice.enabled || current.changed_at != choice.changed_at {
+            return Ok(false);
+        }
+        current.confirmed = true;
         store.save()?;
         Ok(true)
     }

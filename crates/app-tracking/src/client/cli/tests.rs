@@ -1141,3 +1141,64 @@ fn hosted_update_client_applies_saved_and_shared_service_statistics_vetoes() {
 }
 
 const CONS_REV_STR: &str = crate::telemetry::CONSENT_REVISION;
+
+#[test]
+fn stale_profile_lock_degrades_telemetry_status_with_recovery_hint() {
+    const CHILD_ENV: &str = "APP_TRACKING_TEST_STALE_PROFILE_LOCK_CHILD";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        let config = HostedCliConfig::new("dalo", "1.0.0", "dalo telemetry", "Understand usage.")
+            .with_state_root(dir.path().join("state"))
+            .with_shared_profile_root(&shared)
+            .with_offline(true);
+        let client = config.reporting_client().unwrap();
+        client.set_opt_in(true).unwrap();
+        client.set_profile_linking_v2(true).unwrap();
+        let lock = shared
+            .join("profiles-v2")
+            .join(super::super::hash(
+                super::super::hosted_reporting_origin().as_bytes(),
+            ))
+            .join("profile.lock");
+        std::fs::create_dir_all(&lock).unwrap();
+        let human = execute_telemetry(&config, TelemetryAction::Status, OutputMode::Human).unwrap();
+        assert!(human.contains("profile.lock"), "expected hint in: {human}");
+        let json_text =
+            execute_telemetry(&config, TelemetryAction::Status, OutputMode::Json).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&json_text).unwrap();
+        assert_eq!(json["profile"]["decision"], "undecided");
+        std::fs::remove_dir(&lock).unwrap();
+        return;
+    }
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args([
+        "--exact",
+        "client::cli::tests::stale_profile_lock_degrades_telemetry_status_with_recovery_hint",
+    ]);
+    for key in [
+        "CI",
+        "CONTINUOUS_INTEGRATION",
+        "GITHUB_ACTIONS",
+        "GITLAB_CI",
+        "BUILDKITE",
+        "CIRCLECI",
+        "JENKINS_URL",
+        "TF_BUILD",
+        "DO_NOT_TRACK",
+        "APP_TRACKING_TELEMETRY",
+        "APP_TRACKING_CI",
+        "APP_TRACKING_CI_STATE_DIR",
+        "APP_TRACKING_STATE_DIR",
+    ] {
+        cmd.env_remove(key);
+    }
+    cmd.env(CHILD_ENV, "1");
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

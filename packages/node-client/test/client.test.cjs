@@ -1666,7 +1666,7 @@ test("profile sync requires exact acknowledgements and never rotates on missing 
   }
 });
 
-test("Rust and Node contend on the same v2 lock in both runtime orders", async () => {
+test("Rust and Node release locks across profile sync and contend on an active v2 lock", async () => {
   const repo = resolve(__dirname, "../../..");
   const binary = join(
     repo,
@@ -1715,19 +1715,33 @@ test("Rust and Node contend on the same v2 lock in both runtime orders", async (
       if (rustFirst) {
         const child = bound(spawn(binary, ["profile-sync"], { cwd: repo, env, stdio: "ignore" }));
         await arrived;
-        await assert.rejects(c.profileStatus(), { code: "Busy" });
-        await assert.rejects(c.requestProfileReset(), { code: "Busy" });
+        // Neither profile.lock nor state.lock is held across the HTTP call.
+        assert.equal((await c.profileStatus()).decision, "granted");
         release();
         const [code] = await once(child, "exit");
         assert.equal(code, 0);
       } else {
         const syncing = c.syncProfileLinking();
         await arrived;
-        assert.throws(() => run("profile-status"));
-        assert.throws(() => run("profile-reset"));
+        assert.match(run("profile-status"), /Granted/);
         release();
         assert.equal(await syncing, true);
       }
+      // An active/stale profile.lock still makes both runtimes fail closed with Busy.
+      const lock = join(
+        shared,
+        "profiles-v2",
+        createHash("sha256").update(s.origin).digest("hex"),
+        "profile.lock",
+      );
+      await fs.mkdir(lock, { mode: 0o700 });
+      await assert.rejects(c.profileStatus(), { code: "Busy" });
+      await assert.rejects(c.requestProfileReset(), { code: "Busy" });
+      assert.throws(() => run("profile-status"));
+      assert.throws(() => run("profile-reset"));
+      await fs.rmdir(lock);
+      assert.equal((await c.profileStatus()).decision, "granted");
+      assert.match(run("profile-status"), /Granted/);
     } finally {
       release();
       await s.close();
@@ -1858,7 +1872,7 @@ test("a never-registered profile remains pending while offline", async () => {
   assert.equal(await c.profileResetPending(), true);
 });
 
-test("a killed Rust holder leaves the v2 lock busy until explicit recovery", async () => {
+test("killing Rust profile sync mid-request leaves no stale v2 lock, and stale locks degrade telemetry status", async () => {
   const repo = resolve(__dirname, "../../..");
   const binary = join(
     repo,
@@ -1906,13 +1920,46 @@ test("a killed Rust holder leaves the v2 lock busy until explicit recovery", asy
     const exit = once(child, "exit");
     child.kill();
     await exit;
-    await assert.rejects(c.profileStatus(), { code: "Busy" });
+    // Because profile.lock was released before HTTP I/O, killing mid-request leaves it clean.
+    assert.equal((await c.profileStatus()).decision, "granted");
+
+    // If a crash during a local write does leave profile.lock behind, direct calls
+    // still fail closed while delegated telemetry status degrades with a recovery hint.
     const lock = join(
       shared,
       "profiles-v2",
       createHash("sha256").update(s.origin).digest("hex"),
       "profile.lock",
     );
+    await fs.mkdir(lock, { mode: 0o700 });
+    await assert.rejects(c.profileStatus(), { code: "Busy" });
+    const { runTelemetryCommand } = require(installed);
+    const status = await runTelemetryCommand(
+      {
+        tool: "ferriki",
+        version: "1.0.0",
+        commandName: "ferriki telemetry",
+        purpose: "Understand usage.",
+        origin: s.origin,
+        stateRoot: join(root, "node"),
+        sharedProfileRoot: shared,
+      },
+      ["status"],
+    );
+    assert.match(status.output, /profile\.lock/);
+    const statusJson = await runTelemetryCommand(
+      {
+        tool: "ferriki",
+        version: "1.0.0",
+        commandName: "ferriki telemetry",
+        purpose: "Understand usage.",
+        origin: s.origin,
+        stateRoot: join(root, "node"),
+        sharedProfileRoot: shared,
+      },
+      ["status", "--json"],
+    );
+    assert.equal(statusJson.json.profile.decision, "undecided");
     await fs.rmdir(lock);
     assert.equal((await c.profileStatus()).decision, "granted");
   } finally {
@@ -3697,4 +3744,62 @@ test("multi-page 202 deletion, withdrawal confirmation, and clock rollback", asy
   } finally {
     await s.close();
   }
+});
+
+test("invalid open rows are dropped on load and privacy controls recover corrupt state while preserving identity for delete", async () => {
+  await installedFixture;
+  const root = await fs.mkdtemp(join(fixture, "corrupt-recovery-"));
+  const origin = "https://updates.example.com";
+  const c = new Client({
+    origin,
+    stateRoot: root,
+    tool: "ferriki",
+    version: "1.0.0",
+  });
+  await c.setOptIn(true);
+  await c.record("language.use", { language: "rust", source: "explicit" });
+  const stateFile = join(
+    root,
+    createHash("sha256").update(origin).digest("hex"),
+    "ferriki",
+    "node-events-v1",
+    "state.json",
+  );
+
+  // 1. An invalid open row is dropped instead of breaking load/status.
+  const withBadRow = JSON.parse(await fs.readFile(stateFile, "utf8"));
+  withBadRow.open["stale-row-key"] = {
+    day: Math.floor(Date.now() / 86_400_000),
+    metric: "unknown.metric",
+    collection: "opt_in",
+    tool_version: "1.0.0",
+    dimensions: { kind: "obsolete" },
+    count: 7,
+  };
+  await fs.writeFile(stateFile, JSON.stringify(withBadRow), { mode: 0o600 });
+  const afterDrop = await c.status();
+  assert.equal(afterDrop.openDimensions, 1);
+  assert.equal(afterDrop.dropped, 7);
+
+  // 2. Corrupt/incompatible state blocks opt-in enable, but delete() salvages identity.
+  const original = JSON.parse(await fs.readFile(stateFile, "utf8"));
+  const savedId = original.identity.id;
+  const futureSchema = { ...original, schemaVersion: 99, unknownFutureField: true };
+  await fs.writeFile(stateFile, JSON.stringify(futureSchema), { mode: 0o600 });
+  await assert.rejects(c.setOptIn(true), { code: "State" });
+  await assert.rejects(c.setDisabled(false), { code: "State" });
+  await c.delete();
+  const afterDelete = await c.status();
+  assert.equal(afterDelete.disabled, true);
+  assert.equal(afterDelete.deletionPending, true);
+  assert.equal(JSON.parse(await fs.readFile(stateFile, "utf8")).identity.id, savedId);
+
+  // 3. Truncated corrupt JSON still lets setDisabled(true) and setOptIn(false) succeed.
+  await fs.writeFile(stateFile, "{not-valid-json", { mode: 0o600 });
+  await c.setDisabled(true);
+  assert.equal((await c.status()).disabled, true);
+
+  await fs.writeFile(stateFile, "{not-valid-json", { mode: 0o600 });
+  await c.setOptIn(false);
+  assert.equal((await c.status()).decision, "declined");
 });

@@ -274,9 +274,19 @@ export async function load(
       rows,
     });
     for (const [key, row] of Object.entries(state.open)) {
-      eventBatch(batch([row]));
-      const { count: _count, ...dimensions } = row;
-      if (key !== hash(canonical(dimensions))) fail("State");
+      let valid = false;
+      try {
+        eventBatch(batch([row]));
+        const { count: _count, ...dimensions } = row;
+        valid = key === hash(canonical(dimensions));
+      } catch {
+        valid = false;
+      }
+      if (!valid) {
+        const count = record(row) && Number.isSafeInteger(row.count) ? Number(row.count) : 0;
+        if (count >= 1 && count <= 1_000_000) state.dropped += count;
+        delete state.open[key];
+      }
     }
     for (const pending of state.batches) {
       if (
@@ -302,6 +312,66 @@ export async function load(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty(scope);
     return fail("State");
+  }
+}
+
+/**
+ * Load state for privacy-protective controls (`setDisabled(true)`, `delete()`,
+ * `setOptIn(false)`). Preserves all filesystem safety checks (no symlinks,
+ * private mode, size bound) while salvaging only a valid matching-scope
+ * identity and bumped generation if the JSON content is corrupt or from a
+ * newer/incompatible schema.
+ */
+export async function loadForPrivacyControl(
+  path: string,
+  scope: string,
+  tool: string,
+  metricScope: string,
+): Promise<State> {
+  let text: string;
+  try {
+    text = await readPrivateText(path, MAX_STATE);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty(scope);
+    return fail("State");
+  }
+  try {
+    return await load(path, scope, tool, metricScope);
+  } catch {
+    const recovered = empty(scope);
+    try {
+      const value: unknown = JSON.parse(text);
+      if (record(value)) {
+        if (Number.isSafeInteger(value.generation) && Number(value.generation) >= 0) {
+          recovered.generation = Number(value.generation) + 1;
+        }
+        if (value.scope === scope && record(value.identity)) {
+          const id = value.identity;
+          if (
+            typeof id.id === "string" &&
+            hex.test(id.id) &&
+            typeof id.token === "string" &&
+            hex.test(id.token) &&
+            Number.isSafeInteger(id.consentedAt) &&
+            Number(id.consentedAt) >= 0 &&
+            Number(id.consentedAt) <= 253_402_300_799_999 &&
+            Number.isSafeInteger(id.lastAcceptedAt) &&
+            Number(id.lastAcceptedAt) >= 0 &&
+            Number(id.lastAcceptedAt) <= 253_402_300_799_999
+          ) {
+            recovered.identity = {
+              id: id.id,
+              token: id.token,
+              consentedAt: Number(id.consentedAt),
+              lastAcceptedAt: Number(id.lastAcceptedAt),
+            };
+          }
+        }
+      }
+    } catch {
+      /* corrupt JSON: fall back to fresh state */
+    }
+    return recovered;
   }
 }
 

@@ -40,8 +40,16 @@ impl State {
 
 pub(crate) struct Store {
     // Keep a stable inode for the lifetime of every check. Never delete the lock.
-    _lock: File,
+    lock: File,
     path: PathBuf,
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        // Explicitly release the flock so a concurrently forked subprocess
+        // inheriting a duplicate descriptor cannot keep the lock held after drop.
+        let _ = self.lock.unlock();
+    }
 }
 
 impl Store {
@@ -56,7 +64,7 @@ impl Store {
             .map_err(|_| Error::Cache)?;
         match lock.try_lock() {
             Ok(()) => Ok(Some(Self {
-                _lock: lock,
+                lock,
                 path: dir.join(format!("{name}.json")),
             })),
             Err(TryLockError::WouldBlock) => Ok(None),
@@ -99,5 +107,26 @@ impl Store {
         temp.flush().map_err(|_| Error::Cache)?;
         temp.persist(&self.path).map_err(|_| Error::Cache)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_cache_lock_ownership_ends_even_if_a_descriptor_was_duplicated() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::claim(dir.path(), "dalo.npm.stable")
+            .unwrap()
+            .unwrap();
+        let duplicated = store.lock.try_clone().unwrap();
+        drop(store);
+        assert!(
+            Store::claim(dir.path(), "dalo.npm.stable")
+                .unwrap()
+                .is_some()
+        );
+        drop(duplicated);
     }
 }

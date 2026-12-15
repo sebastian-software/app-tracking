@@ -67,16 +67,18 @@ current server link regardless of which format created it. Shared-profile reset
 uses its profile ID and does not reset the other format. Hosts upgrading from v1
 should keep legacy controls accessible.
 
-The v2 lock is an atomic directory created by either runtime. It never expires
-or gets stolen: a paused process must not resume after another writer takes its
-lock. If a crash leaves it behind, stop every participating tool first, then
-remove the empty `profile.lock` directory. Do not remove it while a participant
-may still be running. Network filesystems are unsupported. On Windows use a
-private ACL for the root. An offline reset or a 404 response stays pending,
-including for a profile that was never registered: another copy may have been
-linked, or a timed-out registration may still arrive. Only an exact deleted
-receipt rotates v2 state. Service-side recovery may be needed for a profile that
-was never registered.
+The v2 lock is an atomic directory created by either runtime and held only
+during short local file reads and writes, never across network requests. It
+never expires or gets stolen: a paused process must not resume after another
+writer takes its lock. If a crash leaves it behind, `telemetry status` still
+reports the rest of the tool's status and shows the recovery instruction: stop
+every participating tool first, then remove the empty `profile.lock` directory.
+Do not remove it while a participant may still be running. Network filesystems
+are unsupported. On Windows use a private ACL for the root. An offline reset or
+a 404 response stays pending, including for a profile that was never registered:
+another copy may have been linked, or a timed-out registration may still arrive.
+Only an exact deleted receipt rotates v2 state. Service-side recovery may be
+needed for a profile that was never registered.
 
 Node exposes `requestProfileLinking`, `setProfileLinking`, `profileStatus`,
 `syncProfileLinking`, `profileResetPending`, `requestProfileReset`, and
