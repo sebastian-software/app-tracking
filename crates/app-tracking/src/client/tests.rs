@@ -872,3 +872,61 @@ fn clock_rollback_clamps_next_attempt_and_keeps_future_grant_effective() {
     assert!(store.state.next_attempt <= before + 86_400_000 + 5_000);
     assert!(store.state.next_attempt >= before + 86_400_000 - 5_000);
 }
+
+#[test]
+fn invalid_open_rows_are_dropped_and_privacy_controls_recover_corrupt_state() {
+    use std::fs;
+    let directory = tempfile::tempdir().unwrap();
+    let c = client(directory.path());
+    c.set_opt_in(true).unwrap();
+    assert_eq!(c.record("rich", values).unwrap(), Recorded::Counted);
+    let state_file = c.directory.join("state.json");
+
+    // 1. An invalid open row is dropped on load (count added to dropped) instead of breaking load.
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&fs::read(&state_file).unwrap()).unwrap();
+    let saved_id = json["identity"]["id"].as_str().unwrap().to_owned();
+    let mut bad_row = json["open"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    bad_row["metric"] = serde_json::json!("obsolete.metric");
+    bad_row["count"] = serde_json::json!(5);
+    json["open"]
+        .as_object_mut()
+        .unwrap()
+        .insert("obsolete-key".into(), bad_row);
+    fs::write(&state_file, serde_json::to_vec(&json).unwrap()).unwrap();
+    let after_drop = c.status().unwrap();
+    assert_eq!(after_drop.open_dimensions, 1);
+    assert_eq!(after_drop.dropped, 5);
+
+    // 2. An unknown future field blocks enabling, but delete() recovers and preserves identity.
+    let mut future = json;
+    future["future_sdk_field"] = serde_json::json!(true);
+    fs::write(&state_file, serde_json::to_vec(&future).unwrap()).unwrap();
+    assert!(matches!(c.set_opt_in(true), Err(Error::State)));
+    assert!(matches!(c.set_disabled(false), Err(Error::State)));
+    c.delete().unwrap();
+    let after_delete = c.status().unwrap();
+    assert!(after_delete.disabled);
+    assert!(after_delete.deletion_pending);
+    let recovered: serde_json::Value =
+        serde_json::from_slice(&fs::read(&state_file).unwrap()).unwrap();
+    assert_eq!(
+        recovered["identity"]["id"].as_str(),
+        Some(saved_id.as_str())
+    );
+
+    // 3. Truncated JSON still lets set_disabled(true) and set_opt_in(false) succeed.
+    fs::write(&state_file, b"{broken").unwrap();
+    c.set_disabled(true).unwrap();
+    assert!(c.status().unwrap().disabled);
+
+    fs::write(&state_file, b"{broken").unwrap();
+    c.set_opt_in(false).unwrap();
+    assert_eq!(c.status().unwrap().decision, OptInDecision::Declined);
+}

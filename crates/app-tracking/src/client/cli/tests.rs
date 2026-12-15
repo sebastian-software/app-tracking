@@ -1141,3 +1141,29 @@ fn hosted_update_client_applies_saved_and_shared_service_statistics_vetoes() {
 }
 
 const CONS_REV_STR: &str = crate::telemetry::CONSENT_REVISION;
+
+#[test]
+fn stale_profile_lock_degrades_telemetry_status_with_recovery_hint() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = dir.path().join("shared");
+    let config = HostedCliConfig::new("dalo", "1.0.0", "dalo telemetry", "Understand usage.")
+        .with_state_root(dir.path().join("state"))
+        .with_shared_profile_root(&shared)
+        .with_offline(true);
+    let client = config.reporting_client().unwrap();
+    client.set_opt_in(true).unwrap();
+    client.set_profile_linking_v2(true).unwrap();
+    let lock = shared
+        .join("profiles-v2")
+        .join(super::super::hash(
+            super::super::hosted_reporting_origin().as_bytes(),
+        ))
+        .join("profile.lock");
+    std::fs::create_dir_all(&lock).unwrap();
+    let human = execute_telemetry(&config, TelemetryAction::Status, OutputMode::Human).unwrap();
+    assert!(human.contains("profile.lock"), "expected hint in: {human}");
+    let json_text = execute_telemetry(&config, TelemetryAction::Status, OutputMode::Json).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&json_text).unwrap();
+    assert_eq!(json["profile"]["decision"], "undecided");
+    std::fs::remove_dir(&lock).unwrap();
+}

@@ -134,6 +134,28 @@ Both clients share the worker retry contract in `contracts/worker-retry.json`
   clock rollback and treat future identity activity timestamps as current so
   active grants and uploads do not stall.
 
+## Lock release across network calls and corrupt-state recovery
+
+Both clients hold `state.lock` and the shared v2 `profile.lock` only across
+short local reads and writes, never across 5-second HTTP sync or reset requests:
+
+- `sync_profile_linking_v2` / `syncProfileLinking`, `sync_profile_reset_v2` /
+  `syncProfileReset`, `sync_history_permission`, and
+  `sync_public_usage_permission` snapshot the required request fields, drop the
+  file lock before HTTP I/O, and re-check `generation` (or `profile_id` and
+  `reset_pending`) before committing the receipt.
+- If a stale `profile.lock` directory is present, delegated `telemetry status`
+  degrades profile status gracefully (preserving the `--json` contract shape and
+  printing the manual recovery instruction in human output) instead of failing
+  for every tool sharing the profile root.
+- Both clients drop invalid open rows on load (adding valid counts to `dropped`)
+  instead of rejecting the entire state file, and allow privacy-protective
+  controls (`set_disabled(true)` / `setDisabled(true)`, `delete()`, and
+  `set_opt_in(false)` / `setOptIn(false)`) to recover from corrupt or
+  unknown-schema JSON content while preserving any valid matching-scope
+  reporting identity so remote deletion still works. Filesystem safety checks
+  (non-symlink, private permissions, size limit) still fail closed.
+
 ## Intentional legacy v1 exception
 
 Rust retains its legacy v1 profile controls and files. That format uses an OS

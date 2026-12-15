@@ -32,6 +32,7 @@ import {
   empty,
   lock,
   load,
+  loadForPrivacyControl,
   loadPermissionReminder,
   now,
   parseRetryAfterMs,
@@ -178,11 +179,13 @@ export class Client {
     create: boolean,
     action: (state: State | undefined) => T | Promise<T>,
     waitForLock = false,
+    recoverable = false,
   ): Promise<T> {
     if (!(await directory(this.#directory, create))) return action(undefined);
     const release = await this.#lock(statePath(this.#directory), waitForLock);
     try {
-      const state = await load(
+      const loader = recoverable ? loadForPrivacyControl : load;
+      const state = await loader(
         statePath(this.#directory),
         this.#scope,
         this.#options.tool,
@@ -289,10 +292,15 @@ export class Client {
       await this.#network(
         true,
         () =>
-          this.#state(true, (state) => {
-            if (enabled || state!.deleting) this.#choice(state!, enabled);
-            else this.#settingsChoice(state!, false);
-          }),
+          this.#state(
+            true,
+            (state) => {
+              if (enabled || state!.deleting) this.#choice(state!, enabled);
+              else this.#settingsChoice(state!, false);
+            },
+            false,
+            !enabled,
+          ),
         undefined,
       );
     });
@@ -303,16 +311,21 @@ export class Client {
       await this.#network(
         true,
         () =>
-          this.#state(true, (state) => {
-            state!.disabled = disabled;
-            state!.generation++;
-            state!.job = null;
-            if (disabled) {
-              this.#withdrawAdditional(state!, "history");
-              this.#withdrawProfile(state!);
-              clear(state!);
-            }
-          }),
+          this.#state(
+            true,
+            (state) => {
+              state!.disabled = disabled;
+              state!.generation++;
+              state!.job = null;
+              if (disabled) {
+                this.#withdrawAdditional(state!, "history");
+                this.#withdrawProfile(state!);
+                clear(state!);
+              }
+            },
+            false,
+            disabled,
+          ),
         undefined,
       );
     });
@@ -323,18 +336,23 @@ export class Client {
       this.#network(
         true,
         () =>
-          this.#state(true, (state) => {
-            if (state!.deleting) return;
-            this.#withdrawAdditional(state!, "history");
-            this.#withdrawProfile(state!);
-            state!.optIn = false;
-            state!.optInScope = null;
-            state!.disabled = true;
-            clear(state!);
-            state!.deleting = state!.identity !== null;
-            state!.generation++;
-            state!.nextAttempt = 0;
-          }),
+          this.#state(
+            true,
+            (state) => {
+              if (state!.deleting) return;
+              this.#withdrawAdditional(state!, "history");
+              this.#withdrawProfile(state!);
+              state!.optIn = false;
+              state!.optInScope = null;
+              state!.disabled = true;
+              clear(state!);
+              state!.deleting = state!.identity !== null;
+              state!.generation++;
+              state!.nextAttempt = 0;
+            },
+            false,
+            true,
+          ),
         undefined,
       ),
     );
@@ -982,8 +1000,8 @@ ${HOSTED_REPORTING_NOTICE}`);
       if (this.#options.policy!.offline || this.#options.policy!.ci) return false;
       return this.#network(
         false,
-        () =>
-          this.#state(false, async (state) => {
+        async (check) => {
+          const prepared = await this.#state(false, (state) => {
             const choice = state?.profile;
             if (
               !state ||
@@ -994,64 +1012,93 @@ ${HOSTED_REPORTING_NOTICE}`);
                   !this.#allowed(state) ||
                   (!choice.confirmed && Math.max(0, now() - choice.changedAt) >= 90 * DAY)))
             )
-              return false;
-            const send = async (profile?: import("./profile.ts").SharedProfile) => {
-              if (
-                choice.enabled &&
-                (!profile || profile.reset_pending || profile.profile_id !== choice.profileId)
-              )
-                return false;
-              if (choice.confirmed) return true;
-              const body = JSON.stringify({
-                schema_version: 1,
-                revision: PROFILE_CONSENT_REVISION,
-                enabled: choice.enabled,
-                changed_at: choice.changedAt,
-                profile_id: choice.profileId,
-                profile_token: profile?.token ?? null,
-              });
-              try {
-                const connection = await request(
-                  new URL(`/v1/profile-links/events/${state.identity!.id}`, this.#options.origin),
-                  "PUT",
-                  {
-                    Authorization: `Bearer ${state.identity!.token}`,
-                    "App-Tracking-Tool": this.#options.tool,
-                    "Content-Type": "application/json",
-                    "Accept-Encoding": "identity",
-                  },
-                  body,
-                  5000,
-                );
-                try {
-                  const response = connection.response;
-                  const receipt: unknown = strictJSON(await readBody(response, 2048));
-                  if (
-                    response.statusCode !== 200 ||
-                    response.headers["cache-control"] !== "no-store" ||
-                    !object(receipt) ||
-                    Object.keys(receipt).sort().join() !==
-                      "changed_at,enabled,profile_id,revision,schema_version" ||
-                    receipt.schema_version !== 1 ||
-                    receipt.revision !== PROFILE_CONSENT_REVISION ||
-                    receipt.enabled !== choice.enabled ||
-                    receipt.changed_at !== choice.changedAt ||
-                    receipt.profile_id !== choice.profileId
-                  )
-                    return false;
-                  choice.confirmed = true;
-                  return true;
-                } finally {
-                  connection.close();
-                }
-              } catch {
-                return false;
-              }
+              return undefined;
+            return {
+              generation: state.generation,
+              identity: { id: state.identity.id, token: state.identity.token },
+              choice: { ...choice },
             };
-            return choice.enabled
-              ? withProfile(this.#profileRoot(), this.#options.origin, false, send)
-              : send();
-          }),
+          });
+          if (!prepared) return false;
+          let profileToken: string | null = null;
+          if (prepared.choice.enabled) {
+            const matched = await withProfile(
+              this.#profileRoot(),
+              this.#options.origin,
+              false,
+              async (profile) => {
+                if (
+                  !profile ||
+                  profile.reset_pending ||
+                  profile.profile_id !== prepared.choice.profileId
+                )
+                  return undefined;
+                return profile.token;
+              },
+            );
+            if (matched === undefined) return false;
+            profileToken = matched;
+          }
+          if (prepared.choice.confirmed) return true;
+          check();
+          const body = JSON.stringify({
+            schema_version: 1,
+            revision: PROFILE_CONSENT_REVISION,
+            enabled: prepared.choice.enabled,
+            changed_at: prepared.choice.changedAt,
+            profile_id: prepared.choice.profileId,
+            profile_token: profileToken,
+          });
+          let confirmed = false;
+          try {
+            const connection = await request(
+              new URL(`/v1/profile-links/events/${prepared.identity.id}`, this.#options.origin),
+              "PUT",
+              {
+                Authorization: `Bearer ${prepared.identity.token}`,
+                "App-Tracking-Tool": this.#options.tool,
+                "Content-Type": "application/json",
+                "Accept-Encoding": "identity",
+              },
+              body,
+              5000,
+            );
+            try {
+              const response = connection.response;
+              const receipt: unknown = strictJSON(await readBody(response, 2048));
+              confirmed =
+                response.statusCode === 200 &&
+                response.headers["cache-control"] === "no-store" &&
+                object(receipt) &&
+                Object.keys(receipt).sort().join() ===
+                  "changed_at,enabled,profile_id,revision,schema_version" &&
+                receipt.schema_version === 1 &&
+                receipt.revision === PROFILE_CONSENT_REVISION &&
+                receipt.enabled === prepared.choice.enabled &&
+                receipt.changed_at === prepared.choice.changedAt &&
+                receipt.profile_id === prepared.choice.profileId;
+            } finally {
+              connection.close();
+            }
+          } catch {
+            return false;
+          }
+          if (!confirmed) return false;
+          check();
+          return this.#state(false, (state) => {
+            if (
+              !state ||
+              state.generation !== prepared.generation ||
+              !state.profile ||
+              state.profile.enabled !== prepared.choice.enabled ||
+              state.profile.changedAt !== prepared.choice.changedAt ||
+              state.profile.profileId !== prepared.choice.profileId
+            )
+              return false;
+            state.profile.confirmed = true;
+            return true;
+          });
+        },
         false,
       );
     });
@@ -1082,43 +1129,58 @@ ${HOSTED_REPORTING_NOTICE}`);
   syncProfileReset(): Promise<boolean> {
     return this.#queue(async () => {
       if (this.#options.policy!.ci) return false;
-      return withProfile(this.#profileRoot(), this.#options.origin, false, async (p, save) => {
-        if (!p) return false;
-        if (!p.reset_pending) return true;
-        if (this.#options.policy!.offline) return false;
+      const prepared = await withProfile(
+        this.#profileRoot(),
+        this.#options.origin,
+        false,
+        async (p) => {
+          if (!p) return { status: "missing" as const };
+          if (!p.reset_pending) return { status: "clean" as const };
+          return {
+            status: "pending" as const,
+            profileId: p.profile_id,
+            token: p.token,
+          };
+        },
+      );
+      if (prepared.status === "missing") return false;
+      if (prepared.status === "clean") return true;
+      if (this.#options.policy!.offline) return false;
+      let deleted = false;
+      try {
+        const connection = await request(
+          new URL(`/v1/shared-profiles/${prepared.profileId}`, this.#options.origin),
+          "DELETE",
+          { Authorization: `Bearer ${prepared.token}`, "Accept-Encoding": "identity" },
+          undefined,
+          5000,
+        );
         try {
-          const connection = await request(
-            new URL(`/v1/shared-profiles/${p.profile_id}`, this.#options.origin),
-            "DELETE",
-            { Authorization: `Bearer ${p.token}`, "Accept-Encoding": "identity" },
-            undefined,
-            5000,
-          );
-          try {
-            const response = connection.response;
-            const receipt: unknown = strictJSON(await readBody(response, 2048));
-            if (
-              response.statusCode !== 200 ||
-              response.headers["cache-control"] !== "no-store" ||
-              !object(receipt) ||
-              Object.keys(receipt).sort().join() !== "profile_id,revision,schema_version,status" ||
-              receipt.schema_version !== 1 ||
-              receipt.revision !== PROFILE_CONSENT_REVISION ||
-              receipt.status !== "deleted" ||
-              receipt.profile_id !== p.profile_id
-            )
-              return false;
-            p.profile_id = random();
-            p.token = random();
-            p.reset_pending = false;
-            await save();
-            return true;
-          } finally {
-            connection.close();
-          }
-        } catch {
-          return false;
+          const response = connection.response;
+          const receipt: unknown = strictJSON(await readBody(response, 2048));
+          deleted =
+            response.statusCode === 200 &&
+            response.headers["cache-control"] === "no-store" &&
+            object(receipt) &&
+            Object.keys(receipt).sort().join() === "profile_id,revision,schema_version,status" &&
+            receipt.schema_version === 1 &&
+            receipt.revision === PROFILE_CONSENT_REVISION &&
+            receipt.status === "deleted" &&
+            receipt.profile_id === prepared.profileId;
+        } finally {
+          connection.close();
         }
+      } catch {
+        return false;
+      }
+      if (!deleted) return false;
+      return withProfile(this.#profileRoot(), this.#options.origin, false, async (p, save) => {
+        if (!p || p.profile_id !== prepared.profileId || !p.reset_pending) return false;
+        p.profile_id = random();
+        p.token = random();
+        p.reset_pending = false;
+        await save();
+        return true;
       });
     });
   }
