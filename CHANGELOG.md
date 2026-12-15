@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.12.0...app-tracking-v0.12.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **project:** isolate git config subprocess from ambient HOME and global config ([#249](https://github.com/sebastian-software/app-tracking/issues/249)) ([b520724](https://github.com/sebastian-software/app-tracking/commit/b520724669919eed1bc8ede9dacff57659e9db97))
+
 ## [0.12.0](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.11.2...app-tracking-v0.12.0) (2026-12-15)
 
 
