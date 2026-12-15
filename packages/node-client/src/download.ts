@@ -89,6 +89,17 @@ export function download(resource: Resource, options: DownloadOptions, offline: 
 }
 
 /** @internal */
+export function isValidSignedUrl(url: string, prefix: string): boolean {
+  if (typeof url !== "string" || !url.startsWith(prefix)) return false;
+  const parameters = url.slice(prefix.length).split("&");
+  return (
+    parameters.length === 2 &&
+    parameters.some((parameter) => /^token=HS256-[A-Za-z0-9_-]{43}$/.test(parameter)) &&
+    parameters.some((parameter) => /^expires=[1-9][0-9]{0,12}$/.test(parameter))
+  );
+}
+
+/** @internal */
 export async function downloadSignedWithOffline(
   resource: SignedResource,
   buildToken: string,
@@ -161,16 +172,10 @@ export async function downloadSignedWithOffline(
     (resource.bytes !== undefined && resource.bytes !== bytes) ||
     sha256 !== resource.sha256 ||
     typeof signed !== "string" ||
-    !signed.startsWith(prefix)
+    !isValidSignedUrl(signed, prefix)
   )
     fail("Integrity");
   const parameters = signed.slice(prefix.length).split("&");
-  if (
-    parameters.length !== 2 ||
-    !parameters.some((parameter) => /^token=HS256-[A-Za-z0-9_-]{43}$/.test(parameter)) ||
-    !parameters.some((parameter) => /^expires=[1-9][0-9]{0,12}$/.test(parameter))
-  )
-    fail("Integrity");
   const timeout = Math.floor(timeoutMs - (performance.now() - started));
   if (options.signal?.aborted) fail("Cancelled");
   if (timeout <= 0) fail("Network");

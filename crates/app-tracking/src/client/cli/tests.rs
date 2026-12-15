@@ -583,10 +583,7 @@ fn execute_telemetry_manages_full_lifecycle_and_scopes() {
 }
 
 fn telemetry_contract() -> serde_json::Value {
-    serde_json::from_str(include_str!(
-        "../../../../../contracts/telemetry-command.json"
-    ))
-    .unwrap()
+    serde_json::from_str(include_str!("../../../fixtures/telemetry-command.json")).unwrap()
 }
 
 fn assert_telemetry_shape(
@@ -1538,5 +1535,87 @@ fn dry_run_status_preview_and_policy_probe_never_mutate_or_discard_state() {
         assert_eq!(fs::read(&state_file).unwrap(), state_before);
         assert_eq!(fs::read(&queue_file).unwrap(), queue_before);
         assert_eq!(fs::read(&project_cache_file).unwrap(), cache_before);
+    }
+}
+
+#[test]
+fn shared_cli_settings_scenarios_run_through_cli_client() {
+    let contract: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/cli-settings.json")).unwrap();
+    for case in contract["scenarios"].as_array().unwrap() {
+        let directory = tempfile::tempdir().unwrap();
+        let p = &case["policy"];
+        let client = Client::registered("http://127.0.0.1:1", directory.path(), "ardo", "1.0.0")
+            .unwrap()
+            .with_policy(Policy {
+                offline: p["offline"].as_bool().unwrap_or(false),
+                do_not_track: p["doNotTrack"].as_bool().unwrap_or(false),
+                host_disabled: p["hostDisabled"].as_bool().unwrap_or(false),
+                telemetry: p["telemetry"].as_str().map(str::to_owned),
+                ci: p["ci"].as_bool().unwrap_or(false),
+                ci_revision: p["ciRevision"].as_str().map(str::to_owned),
+                isolated_ci_state: p["isolatedCiState"].as_bool().unwrap_or(false),
+                ..Default::default()
+            });
+        let mut cli = CliClient::new(client);
+        for action in case["actions"].as_array().unwrap() {
+            match action.as_str().unwrap() {
+                "enable" => {
+                    cli.reporting.set_opt_in(true).unwrap();
+                    cli.reporting.set_disabled(false).unwrap();
+                }
+                "record" => {
+                    cli.record_invocation(
+                        "cli.invocation",
+                        [("command".into(), "build".into())].into(),
+                    )
+                    .unwrap();
+                }
+                "withdraw" => {
+                    cli.withdraw_reporting().unwrap();
+                }
+                "disable" => {
+                    cli.disable_reporting().unwrap();
+                }
+                "delete" => {
+                    let deletion = cli.delete_reporting().unwrap();
+                    assert_eq!(
+                        deletion.status.deletion_pending,
+                        case["pending"].as_bool().unwrap(),
+                        "{case}"
+                    );
+                    assert!(!deletion.handed_off.unwrap(), "{case}");
+                }
+                other => panic!("unknown fixture action: {other}"),
+            }
+        }
+        let status = serde_json::to_value(cli.status().unwrap()).unwrap();
+        assert_eq!(status["decision"], case["decision"], "{case}");
+        assert_eq!(status["collect_opt_in"], case["collect"], "{case}");
+        assert_eq!(status["deletion_pending"], case["pending"], "{case}");
+        assert_eq!(status["disabled"], case["disabled"], "{case}");
+        let preview_text = cli.preview().unwrap();
+        let preview: serde_json::Value = serde_json::from_str(&preview_text).unwrap();
+        assert_eq!(
+            preview["open"].as_array().unwrap().len() as u64,
+            case["rows"].as_u64().unwrap(),
+            "{case}"
+        );
+        assert!(!preview_text.contains("token"));
+        assert_eq!(
+            cli.reporting.history_status().unwrap().decision,
+            OptInDecision::Undecided,
+            "{case}"
+        );
+        assert_eq!(
+            cli.reporting.public_usage_status().unwrap().decision,
+            OptInDecision::Undecided,
+            "{case}"
+        );
+        assert_eq!(
+            cli.reporting.profile_status().unwrap().decision,
+            OptInDecision::Undecided,
+            "{case}"
+        );
     }
 }

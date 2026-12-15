@@ -2695,6 +2695,41 @@ test("shared CLI settings scenarios preserve Rust decisions and privacy boundari
   }
 });
 
+test("shared CLI settings scenarios match low-level Client behavior", async () => {
+  for (const c of settingsContract.scenarios) {
+    const root = join(await fs.mkdtemp(join(fixture, "client-settings-")), "private");
+    const client = new Client({
+      origin: "http://127.0.0.1:1",
+      stateRoot: root,
+      tool: "ardo",
+      version: "1.0.0",
+      interaction: "never",
+      policy: c.policy,
+    });
+    for (const action of c.actions) {
+      if (action === "enable") {
+        await client.setOptIn(true);
+        await client.setDisabled(false);
+      } else if (action === "record") {
+        await client.record("cli.invocation", { command: "build" });
+      } else if (action === "withdraw") {
+        await client.setOptIn(false);
+      } else if (action === "disable") {
+        await client.setDisabled(true);
+      } else if (action === "delete") {
+        await client.delete();
+      }
+    }
+    const status = await client.status();
+    assert.equal(status.decision, c.decision, c.name);
+    assert.equal(status.collectOptIn, c.collect, c.name);
+    assert.equal(status.disabled, c.disabled, c.name);
+    assert.equal(status.deletionPending, c.pending, c.name);
+    assert.equal((await client.preview()).open.length, c.rows, c.name);
+    assert.ok(!JSON.stringify(await client.preview()).includes("token"));
+  }
+});
+
 test("explicit settings can reconsider a refusal and reject a stale or unsubmitted answer", async () => {
   const stateRoot = join(fixture, "reporting-settings-prompt");
   const options = cliOptions("http://127.0.0.1:1", stateRoot, { interaction: "terminal" });

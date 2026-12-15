@@ -293,34 +293,111 @@ fn platform() -> (String, String) {
     (String::new(), String::new())
 }
 
+fn format_update_platform(os: &str, version: &str, linux_distribution: Option<&str>) -> String {
+    let (label, raw_version) = match os {
+        "macos" => ("macos".to_owned(), version),
+        "windows" => ("windows".to_owned(), version),
+        "linux" => match linux_distribution {
+            Some(dist) if !matches!(dist, "" | "other" | "unknown") => {
+                (format!("linux-{dist}"), version)
+            }
+            _ => ("linux".to_owned(), ""),
+        },
+        _ => ("other".to_owned(), ""),
+    };
+    let version = numeric_version(raw_version);
+    let version = version.split('.').take(3).collect::<Vec<_>>().join(".");
+    format!("{label}/{version}")
+}
+
 /// Collect only a bounded OS label for an eligible functional update request.
 pub(crate) fn update_platform() -> String {
     #[cfg(target_os = "macos")]
-    let (label, version) = ("macos".to_owned(), macos_value("kern.osproductversion"));
+    {
+        format_update_platform("macos", &macos_value("kern.osproductversion"), None)
+    }
     #[cfg(windows)]
-    let (label, version) = ("windows".to_owned(), windows_version());
+    {
+        format_update_platform("windows", &windows_version(), None)
+    }
     #[cfg(target_os = "linux")]
-    let (label, version) = {
+    {
         let info = linux_context("");
-        if matches!(info.distribution.as_str(), "other" | "unknown") {
-            ("linux".into(), String::new())
-        } else {
-            (
-                format!("linux-{}", info.distribution),
-                info.distribution_version,
-            )
-        }
-    };
+        format_update_platform(
+            "linux",
+            &info.distribution_version,
+            Some(&info.distribution),
+        )
+    }
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    let (label, version) = ("other".to_owned(), String::new());
-    let version = numeric_version(&version);
-    let version = version.split('.').take(3).collect::<Vec<_>>().join(".");
-    format!("{label}/{version}")
+    {
+        format_update_platform("other", "", None)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_system_context_fixtures() {
+        let contract: serde_json::Value =
+            serde_json::from_str(include_str!("../../fixtures/system-context.json")).unwrap();
+        for case in contract["numeric_version"].as_array().unwrap() {
+            assert_eq!(
+                numeric_version(case["input"].as_str().unwrap()),
+                case["expected"].as_str().unwrap(),
+                "numeric_version: {}",
+                case["name"]
+            );
+        }
+        for case in contract["cpu_family"].as_array().unwrap() {
+            assert_eq!(
+                cpu_family(case["input"].as_str().unwrap()),
+                case["expected"].as_str().unwrap(),
+                "cpu_family: {}",
+                case["name"]
+            );
+        }
+        for case in contract["os_release"].as_array().unwrap() {
+            let info = parse_linux(
+                case["content"].as_str().unwrap(),
+                case["kernel"].as_str().unwrap(),
+            );
+            let expected = &case["expected"];
+            assert_eq!(
+                info.distribution,
+                expected["distribution"].as_str().unwrap(),
+                "os_release distribution: {}",
+                case["name"]
+            );
+            assert_eq!(
+                info.distribution_version,
+                expected["distribution_version"].as_str().unwrap(),
+                "os_release distribution_version: {}",
+                case["name"]
+            );
+            assert_eq!(
+                info.kernel_version,
+                expected["kernel_version"].as_str().unwrap(),
+                "os_release kernel_version: {}",
+                case["name"]
+            );
+        }
+        for case in contract["update_platform"].as_array().unwrap() {
+            assert_eq!(
+                format_update_platform(
+                    case["os"].as_str().unwrap(),
+                    case["version"].as_str().unwrap(),
+                    case["linux_distribution"].as_str(),
+                ),
+                case["expected"].as_str().unwrap(),
+                "update_platform: {}",
+                case["name"]
+            );
+        }
+    }
+
     #[test]
     fn linux_distribution_is_separate_from_kernel_and_has_no_private_names() {
         let info = parse_linux(
