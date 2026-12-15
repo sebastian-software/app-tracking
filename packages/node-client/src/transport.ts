@@ -1,17 +1,31 @@
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { isIP } from "node:net";
 import { fail, TrackingError } from "./types.ts";
 
 export function endpoint(input: string, originOnly: boolean): URL {
   try {
+    if (typeof input !== "string" || !/^https?:\/\/[^/]/.test(input) || /[?#\\\s]/.test(input))
+      fail("Configuration");
     const url = new URL(input);
     const host = url.hostname.replace(/^\[|\]$/g, "");
-    const loopback = host === "::1" || /^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(host);
+    let loopback = false;
+    if (url.protocol === "http:") {
+      const authority = input.slice(7).split("/", 1)[0];
+      const rawHost = authority.startsWith("[")
+        ? authority.endsWith("]") || authority.includes("]:")
+          ? authority.slice(1, authority.indexOf("]"))
+          : ""
+        : authority.split(":")[0];
+      // Check the unnormalized host so shortened/encoded IPv4 loopback forms
+      // such as http://127.1:8787 are rejected just like in Rust.
+      loopback =
+        isIP(rawHost) !== 0 && (host === "::1" || /^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(host));
+    }
     if (
       (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) ||
       url.username ||
       url.password ||
-      /[?#]/.test(input) ||
       (originOnly && url.pathname !== "/")
     )
       fail("Configuration");

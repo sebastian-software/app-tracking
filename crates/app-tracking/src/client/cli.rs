@@ -395,6 +395,27 @@ pub fn handle_worker(
     )
 }
 
+fn map_telemetry_error(error: crate::telemetry::Error) -> Error {
+    match error {
+        crate::telemetry::Error::Busy => Error::Busy,
+        crate::telemetry::Error::Clock => Error::Clock,
+        crate::telemetry::Error::Randomness => Error::Randomness,
+        crate::telemetry::Error::Configuration => Error::Configuration,
+        crate::telemetry::Error::Background => Error::Background,
+        _ => Error::State,
+    }
+}
+
+fn map_update_error(error: crate::Error) -> Error {
+    match error {
+        crate::Error::InvalidConfiguration => Error::Configuration,
+        crate::Error::Cache => Error::State,
+        crate::Error::Network | crate::Error::InvalidResponse => Error::Network,
+        crate::Error::HttpStatus(status) => Error::HttpStatus(status),
+        crate::Error::Background => Error::Background,
+    }
+}
+
 /// Run this before the host parses normal CLI options when supporting a legacy
 /// `telemetry-v1` stream alongside unified reporting. Arguments start after
 /// `argv[0]`. Applies the reporting client's saved `disabled` opt-out before
@@ -417,10 +438,10 @@ pub fn handle_legacy_worker(
             .and_then(|token| {
                 let (reporting, legacy) = clients()?;
                 let mut policy = reporting.policy.clone();
-                policy.host_disabled |= reporting.status().map_or(true, |s| s.disabled);
+                policy.host_disabled |= reporting.status_read_only().map_or(true, |s| s.disabled);
                 legacy
                     .run_background_worker(&policy, token)
-                    .map_err(|_| Error::Background)
+                    .map_err(map_telemetry_error)
             }),
     )
 }
@@ -455,7 +476,7 @@ pub fn handle_internal_workers(
         return Some(
             update_worker()
                 .map(|()| WorkerDispatch::Update)
-                .map_err(|_| Error::Background),
+                .map_err(map_update_error),
         );
     }
     None
@@ -609,14 +630,7 @@ impl CliClient {
                 },
                 false,
             )
-            .map_err(|error| match error {
-                crate::telemetry::Error::Busy => Error::Busy,
-                crate::telemetry::Error::Clock => Error::Clock,
-                crate::telemetry::Error::Randomness => Error::Randomness,
-                crate::telemetry::Error::Configuration => Error::Configuration,
-                crate::telemetry::Error::Background => Error::Background,
-                _ => Error::State,
-            })?;
+            .map_err(map_telemetry_error)?;
         self.legacy_handled = true;
         self.flush_due = false;
         self.observed_legacy_blocks_repo_device = Some(blocks_repo_device);
@@ -664,16 +678,42 @@ impl CliClient {
             .enable_ci_reporting(super::CiConsent::Informed)
     }
 
-    /// Withdraw ordinary permission and discard unsent usage.
+    /// Withdraw ordinary permission and discard unsent usage, synchronizing
+    /// any pending additional-permission withdrawals best-effort when online.
     pub fn withdraw_reporting(&self) -> Result<Status, Error> {
         self.reporting.set_opt_in(false)?;
+        self.sync_withdrawals();
         self.status()
     }
 
-    /// Disable reporting and discard unsent usage.
+    /// Disable reporting and discard unsent usage, synchronizing any pending
+    /// additional-permission withdrawals best-effort when online.
     pub fn disable_reporting(&self) -> Result<Status, Error> {
         self.reporting.set_disabled(true)?;
+        self.sync_withdrawals();
         self.status()
+    }
+
+    fn sync_withdrawals(&self) {
+        if self.reporting.policy.offline {
+            return;
+        }
+        if self
+            .reporting
+            .public_usage_status()
+            .is_ok_and(|s| s.pending)
+        {
+            let _ = self.reporting.sync_public_usage_permission();
+        }
+        if self.reporting.history_status().is_ok_and(|s| s.pending) {
+            let _ = self.reporting.sync_history_permission();
+        }
+        if !self.reporting.policy.ci
+            && self.reporting.profile_v2_root.is_some()
+            && self.reporting.profile_status_v2().is_ok_and(|s| s.pending)
+        {
+            let _ = self.reporting.sync_profile_linking_v2();
+        }
     }
 
     /// Persist deletion before attempting a worker handoff. Retry an existing

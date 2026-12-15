@@ -32,6 +32,8 @@ pub use profile::{PROFILE_CONSENT_REVISION, PROFILE_NOTICE, ProfilePermissionSta
 pub use public_usage::{
     PUBLIC_USAGE_CONSENT_REVISION, PUBLIC_USAGE_NOTICE, PublicUsagePermissionStatus,
 };
+#[cfg(unix)]
+pub(crate) use state::check_parent_safety;
 pub(crate) use system::update_platform;
 pub use system::{LinuxInfo, SystemInfo};
 pub use worker::BACKGROUND_WORKER_ARGUMENT;
@@ -592,6 +594,11 @@ impl Client {
         Ok(self.status_of(store.as_ref().map(|s| &s.state)))
     }
 
+    pub(super) fn status_read_only(&self) -> Result<Status, Error> {
+        let store = self.inspect_with_save(false)?;
+        Ok(self.status_of(store.as_ref().map(|s| &s.state)))
+    }
+
     fn status_of(&self, state: Option<&State>) -> Status {
         Status {
             opt_in: state.is_some_and(|s| s.opt_in == Some(true)),
@@ -607,7 +614,15 @@ impl Client {
 
     /// Local payload inspection. Never includes the reporting credential.
     pub fn preview(&self) -> Result<String, Error> {
-        let store = self.inspect()?;
+        self.preview_with_save(true)
+    }
+
+    pub(super) fn preview_read_only(&self) -> Result<String, Error> {
+        self.preview_with_save(false)
+    }
+
+    fn preview_with_save(&self, save: bool) -> Result<String, Error> {
+        let store = self.inspect_with_save(save)?;
         let open: Vec<_> = store
             .as_ref()
             .map(|s| s.state.open.values().collect())
@@ -628,6 +643,10 @@ impl Client {
     }
 
     fn inspect(&self) -> Result<Option<Store>, Error> {
+        self.inspect_with_save(true)
+    }
+
+    fn inspect_with_save(&self, save: bool) -> Result<Option<Store>, Error> {
         let Some(mut store) = Store::open(self, false)? else {
             return Ok(None);
         };
@@ -639,7 +658,9 @@ impl Client {
                 store.state.retain(Collection::OptOut);
             }
         }
-        store.save()?;
+        if save {
+            store.save()?;
+        }
         Ok(Some(store))
     }
 

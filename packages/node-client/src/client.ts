@@ -16,7 +16,7 @@ import {
   removeProjectCache,
   systemContext,
 } from "./context.ts";
-import { download, downloadSigned } from "./download.ts";
+import { download, downloadSignedWithOffline } from "./download.ts";
 import { withProfile } from "./profile.ts";
 import { reportingVeto, resolvePolicy } from "./policy.ts";
 import {
@@ -24,6 +24,7 @@ import {
   formatUsageReportingPrompt,
   HOSTED_REPORTING_NOTICE,
   HOSTED_REPORTING_ORIGIN,
+  hostedReportingReminderMessage,
   HISTORY_CONSENT_REVISION,
   PROFILE_CONSENT_REVISION,
   promptTerminalAnswer,
@@ -137,12 +138,42 @@ const bool = (value: unknown) => {
   if (typeof value !== "boolean") fail("Configuration");
   return value;
 };
+function validReason(reason: unknown): reason is string {
+  return (
+    typeof reason === "string" &&
+    reason.trim().length > 0 &&
+    Buffer.byteLength(reason) <= 4096 &&
+    !/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(reason)
+  );
+}
 
 const REMINDER_DELAYS = [1, 3, 7, 14, 30, 90] as const;
 const LEGACY_REMINDER_STEP = 3;
 
 // Option objects for clients that must act on personal state even in CI.
 const personalStateOptions = new WeakSet<ClientOptions>();
+
+interface ReadOnlyInspector {
+  status(): Promise<Status>;
+  preview(): Promise<{ open: unknown[]; batches: unknown[] }>;
+}
+const readOnlyInspectors = new WeakMap<Client, ReadOnlyInspector>();
+
+/** @internal Inspect client status without writing, pruning, or discarding state on disk. */
+export function inspectClientStatusReadOnly(client: Client): Promise<Status> {
+  const inspector = readOnlyInspectors.get(client);
+  if (!inspector) fail("State");
+  return inspector.status();
+}
+
+/** @internal Inspect queued payloads without writing, pruning, or discarding state on disk. */
+export function inspectClientPreviewReadOnly(
+  client: Client,
+): Promise<{ open: unknown[]; batches: unknown[] }> {
+  const inspector = readOnlyInspectors.get(client);
+  if (!inspector) fail("State");
+  return inspector.preview();
+}
 
 /** @internal Tracks whether the last `record()` observed a due delivery or deletion. */
 export const observedFlushDue = new WeakMap<Client, boolean>();
@@ -163,7 +194,7 @@ export class Client {
   #tail: Promise<unknown> = Promise.resolve();
   #pending = 0;
   #worker = false;
-  #system?: Promise<Record<string, unknown> | undefined>;
+  #system = new Map<string, Promise<Record<string, unknown> | undefined>>();
   #project?: Promise<string | undefined>;
 
   /** Validate configuration only. No collection, filesystem access, or network. */
@@ -204,6 +235,10 @@ export class Client {
       "node-events-v1",
       ...(policy.ci ? ["ci"] : []),
     );
+    readOnlyInspectors.set(this, {
+      status: () => this.#statusWithSave(false),
+      preview: () => this.#previewWithSave(false),
+    });
   }
 
   #veto(): boolean {
@@ -241,6 +276,7 @@ export class Client {
     action: (state: State | undefined) => T | Promise<T>,
     waitForLock = false,
     recoverable = false,
+    readOnly = false,
   ): Promise<T> {
     if (!(await directory(this.#directory, create))) return action(undefined);
     const release = await this.#lock(statePath(this.#directory), waitForLock);
@@ -254,7 +290,7 @@ export class Client {
       );
       const result = await action(state);
       release.check();
-      await save(statePath(this.#directory), state);
+      if (!readOnly) await save(statePath(this.#directory), state);
       return result;
     } finally {
       await release();
@@ -296,34 +332,52 @@ export class Client {
     if (!value.deleting && !this.#allowed(value)) clear(value);
     return value;
   }
-  status(): Promise<Status> {
+  #statusWithSave(persist: boolean): Promise<Status> {
     return this.#queue(() =>
-      this.#state(false, (stored) => {
-        const state = this.#inspect(stored);
-        return {
-          decision: state.optIn === null ? "undecided" : state.optIn ? "granted" : "declined",
-          optIn: state.optIn === true,
-          collectOptIn: this.#allowed(state),
-          disabled: state.disabled,
-          deletionPending: state.deleting,
-          openDimensions: Object.keys(state.open).length,
-          queuedBatches: state.batches.length,
-          dropped: state.dropped,
-        };
-      }),
+      this.#state(
+        false,
+        (stored) => {
+          const state = this.#inspect(stored);
+          return {
+            decision: state.optIn === null ? "undecided" : state.optIn ? "granted" : "declined",
+            optIn: state.optIn === true,
+            collectOptIn: this.#allowed(state),
+            disabled: state.disabled,
+            deletionPending: state.deleting,
+            openDimensions: Object.keys(state.open).length,
+            queuedBatches: state.batches.length,
+            dropped: state.dropped,
+          };
+        },
+        false,
+        false,
+        !persist,
+      ),
+    );
+  }
+  status(): Promise<Status> {
+    return this.#statusWithSave(true);
+  }
+  #previewWithSave(persist: boolean): Promise<{ open: unknown[]; batches: unknown[] }> {
+    return this.#queue(() =>
+      this.#state(
+        false,
+        (stored) => {
+          const state = this.#inspect(stored);
+          return {
+            open: Object.values(state.open),
+            batches: state.batches.map((batch) => JSON.parse(batch.body)),
+          };
+        },
+        false,
+        false,
+        !persist,
+      ),
     );
   }
   /** Inspect unsent data; reporting credentials never appear in this value. */
   preview(): Promise<{ open: unknown[]; batches: unknown[] }> {
-    return this.#queue(() =>
-      this.#state(false, (stored) => {
-        const state = this.#inspect(stored);
-        return {
-          open: Object.values(state.open),
-          batches: state.batches.map((batch) => JSON.parse(batch.body)),
-        };
-      }),
-    );
+    return this.#previewWithSave(true);
   }
   #choice(state: State, enabled: boolean): void {
     if (
@@ -455,19 +509,29 @@ ${HOSTED_REPORTING_NOTICE}`);
   async requestOptInReminder(reason: string): Promise<PermissionOutcome> {
     return this.#requestOptIn(reason, "reminder");
   }
+  /** Offer an optional reminder using the hosted disclosure, product purpose,
+   * and host telemetry command prefix (for example `"dalo telemetry"`). */
+  async requestHostedOptInReminder(
+    purpose: string,
+    commandName: string,
+  ): Promise<PermissionOutcome> {
+    if (
+      this.#options.origin !== HOSTED_REPORTING_ORIGIN ||
+      typeof purpose !== "string" ||
+      !purpose.trim() ||
+      typeof commandName !== "string" ||
+      !commandName.trim()
+    )
+      fail("Configuration");
+    return this.requestOptInReminder(hostedReportingReminderMessage(purpose, commandName));
+  }
   async #requestOptIn(
     reason: string,
     mode: "once" | "reminder" | "settings",
   ): Promise<PermissionOutcome> {
     const reminder = mode === "reminder";
     const reconsider = mode === "settings";
-    if (
-      typeof reason !== "string" ||
-      !reason.trim() ||
-      Buffer.byteLength(reason) > 4096 ||
-      /[\x00-\x08\x0b-\x1f\x7f]/.test(reason)
-    )
-      fail("Configuration");
+    if (!validReason(reason)) fail("Configuration");
     if (this.#veto() || this.#worker || !isMainThread) return "unavailable";
     let saved = await this.#queue(() =>
       this.#state(
@@ -648,18 +712,24 @@ ${HOSTED_REPORTING_NOTICE}`);
   }
   #additionalStatus(kind: "history" | "publicUsage"): Promise<AdditionalPermissionStatus> {
     return this.#queue(() =>
-      this.#state(false, (state) => {
-        const choice = state?.[kind];
-        return {
-          decision:
-            !choice || (choice.enabled && choice.revision !== this.#revision(kind))
-              ? "undecided"
-              : choice.enabled
-                ? "granted"
-                : "declined",
-          pending: !!choice && !choice.confirmed,
-        };
-      }),
+      this.#state(
+        false,
+        (state) => {
+          const choice = state?.[kind];
+          return {
+            decision:
+              !choice || (choice.enabled && choice.revision !== this.#revision(kind))
+                ? "undecided"
+                : choice.enabled
+                  ? "granted"
+                  : "declined",
+            pending: !!choice && !choice.confirmed,
+          };
+        },
+        false,
+        false,
+        true,
+      ),
     );
   }
   historyStatus(): Promise<AdditionalPermissionStatus> {
@@ -672,13 +742,7 @@ ${HOSTED_REPORTING_NOTICE}`);
     kind: "history" | "publicUsage",
     reason: string,
   ): Promise<PermissionOutcome> {
-    if (
-      typeof reason !== "string" ||
-      !reason.trim() ||
-      Buffer.byteLength(reason) > 4096 ||
-      /[\x00-\x08\x0b-\x1f\x7f]/.test(reason)
-    )
-      fail("Configuration");
+    if (!validReason(reason)) fail("Configuration");
     const saved = await this.#queue(() =>
       this.#state(false, (state) => {
         if (!state || !this.#additionalAllowed(state, kind) || this.#worker || !isMainThread)
@@ -890,39 +954,39 @@ ${HOSTED_REPORTING_NOTICE}`);
     return this.#queue(async () => {
       const empty = { decision: "undecided" as const, pending: false, resetPending: false };
       if (this.#options.policy!.ci) return empty;
-      return this.#state(false, async (state) => {
-        const choice = state?.profile;
-        if (!choice || !choice.enabled)
-          return {
-            decision: choice ? "declined" : "undecided",
-            pending: !!choice && !choice.confirmed,
-            resetPending: false,
-          };
-        return withProfile(this.#profileRoot(), this.#options.origin, false, async (profile) => {
-          const resetPending = profile?.reset_pending === true;
-          const matches =
-            !!profile &&
-            !resetPending &&
-            choice.revision === PROFILE_CONSENT_REVISION &&
-            choice.profileId === profile.profile_id &&
-            (choice.confirmed || Math.max(0, now() - choice.changedAt) < 90 * DAY);
-          return {
-            decision: matches ? "granted" : "undecided",
-            pending: !choice.confirmed || resetPending,
-            resetPending,
-          };
-        });
-      });
+      return this.#state(
+        false,
+        async (state) => {
+          const choice = state?.profile;
+          if (!choice || !choice.enabled)
+            return {
+              decision: choice ? "declined" : "undecided",
+              pending: !!choice && !choice.confirmed,
+              resetPending: false,
+            };
+          return withProfile(this.#profileRoot(), this.#options.origin, false, async (profile) => {
+            const resetPending = profile?.reset_pending === true;
+            const matches =
+              !!profile &&
+              !resetPending &&
+              choice.revision === PROFILE_CONSENT_REVISION &&
+              choice.profileId === profile.profile_id &&
+              (choice.confirmed || Math.max(0, now() - choice.changedAt) < 90 * DAY);
+            return {
+              decision: matches ? "granted" : "undecided",
+              pending: !choice.confirmed || resetPending,
+              resetPending,
+            };
+          });
+        },
+        false,
+        false,
+        true,
+      );
     });
   }
   async requestProfileLinking(reason: string): Promise<PermissionOutcome> {
-    if (
-      typeof reason !== "string" ||
-      !reason.trim() ||
-      Buffer.byteLength(reason) > 4096 ||
-      /[\x00-\x08\x0b-\x1f\x7f]/.test(reason)
-    )
-      fail("Configuration");
+    if (!validReason(reason)) fail("Configuration");
     if (
       this.#options.policy!.ci ||
       !this.#options.sharedProfileRoot ||
@@ -1223,7 +1287,15 @@ ${HOSTED_REPORTING_NOTICE}`);
         )
           fail("Clock");
         prune(state, timestamp);
-        const system = await (this.#system ??= systemContext(definition.system));
+        let system: Record<string, unknown> | undefined;
+        if (definition.system !== "none") {
+          let cached = this.#system.get(definition.system);
+          if (!cached) {
+            cached = systemContext(definition.system);
+            this.#system.set(definition.system, cached);
+          }
+          system = await cached;
+        }
         let project: string | undefined;
         if (definition.project) {
           if (this.#options.projectContext) {
@@ -1288,8 +1360,12 @@ ${HOSTED_REPORTING_NOTICE}`);
     buildToken: string,
     options: DownloadOptions = {},
   ) {
-    if (this.#options.policy!.offline) fail("Offline");
-    const result = await downloadSigned(resource, buildToken, options);
+    const result = await downloadSignedWithOffline(
+      resource,
+      buildToken,
+      options,
+      this.#options.policy!.offline === true,
+    );
     if (resource.reporting)
       await this.record(resource.reporting.metric, resource.reporting.dimensions).catch(() => {});
     return result;
@@ -1498,6 +1574,7 @@ ${HOSTED_REPORTING_NOTICE}`);
 }
 
 /**
+ * @internal
  * Internal read-only inspection of the personal (non-CI) reporting state
  * directory, even when CI environment variables are set. Never exported
  * publicly or used for CI reporting collection.

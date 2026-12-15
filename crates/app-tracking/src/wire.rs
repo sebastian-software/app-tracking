@@ -63,9 +63,13 @@ impl Release {
             || self.channel != tool.channel
             || !version.pre.is_empty()
             || url.scheme_str() != Some("https")
+            || !self.release_url.starts_with("https://")
+            || self.release_url.starts_with("https:///")
             || url.authority().is_none_or(|a| a.as_str().contains('@'))
-            || self.release_url.contains('#')
-            || self.release_url.chars().any(char::is_control)
+            || self
+                .release_url
+                .bytes()
+                .any(|b| !(0x21..=0x7e).contains(&b) || b == b'\\' || b == b'#')
             || checked > now.saturating_add(CLOCK_SKEW)
             || published > checked.saturating_add(CLOCK_SKEW)
             || now.saturating_sub(checked) >= DAY

@@ -124,6 +124,8 @@ pub enum Error {
     HttpStatus(u16),
     #[error("invalid update response")]
     InvalidResponse,
+    #[error("background update worker unavailable")]
+    Background,
 }
 
 /// One service origin, tool, distribution, and channel. No request occurs on construction.
@@ -274,7 +276,7 @@ impl UpdateClient {
             return Ok(false);
         }
         telemetry::background::spawn_update_worker(cli::UPDATE_WORKER_ARGUMENT)
-            .map_err(|_| Error::Network)?;
+            .map_err(|_| Error::Background)?;
         Ok(true)
     }
 

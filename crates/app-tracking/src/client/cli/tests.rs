@@ -1305,3 +1305,238 @@ fn legacy_worker_factory_is_only_called_for_its_reserved_entry() {
         Some(Err(Error::Background)),
     ));
 }
+
+#[test]
+fn internal_worker_preserves_update_error_categories() {
+    assert!(matches!(
+        handle_internal_workers(
+            [OsString::from(UPDATE_WORKER_ARGUMENT)],
+            || panic!("unexpected reporting"),
+            || Err(crate::Error::InvalidConfiguration),
+        ),
+        Some(Err(Error::Configuration)),
+    ));
+    assert!(matches!(
+        handle_internal_workers(
+            [OsString::from(UPDATE_WORKER_ARGUMENT)],
+            || panic!("unexpected reporting"),
+            || Err(crate::Error::Cache),
+        ),
+        Some(Err(Error::State)),
+    ));
+    assert!(matches!(
+        handle_internal_workers(
+            [OsString::from(UPDATE_WORKER_ARGUMENT)],
+            || panic!("unexpected reporting"),
+            || Err(crate::Error::HttpStatus(503)),
+        ),
+        Some(Err(Error::HttpStatus(503))),
+    ));
+    assert!(matches!(
+        handle_internal_workers(
+            [OsString::from(UPDATE_WORKER_ARGUMENT)],
+            || panic!("unexpected reporting"),
+            || Err(crate::Error::Network),
+        ),
+        Some(Err(Error::Network)),
+    ));
+    assert!(matches!(
+        handle_internal_workers(
+            [OsString::from(UPDATE_WORKER_ARGUMENT)],
+            || panic!("unexpected reporting"),
+            || Err(crate::Error::Background),
+        ),
+        Some(Err(Error::Background)),
+    ));
+}
+
+#[test]
+fn cli_withdraw_and_disable_sync_pending_additional_withdrawals() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    for disable in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let root = tempfile::tempdir().unwrap();
+        let client = Client::registered(&origin, root.path(), "dalo", "1.0.0").unwrap();
+        client.set_opt_in(true).unwrap();
+        client.set_history_opt_in(true).unwrap();
+        client.set_public_usage_opt_in(true).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+                let mut headers = Vec::new();
+                let mut byte = [0];
+                while !headers.ends_with(b"\r\n\r\n") {
+                    socket.read_exact(&mut byte).unwrap();
+                    headers.push(byte[0]);
+                }
+                let headers = String::from_utf8(headers).unwrap();
+                let first_line = headers.lines().next().unwrap().to_owned();
+                paths.push(first_line);
+                let length = headers
+                    .to_ascii_lowercase()
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap();
+                let mut body = vec![0; length];
+                socket.read_exact(&mut body).unwrap();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                socket.write_all(&body).unwrap();
+            }
+            paths
+        });
+
+        let cli = CliClient::new(client);
+        if disable {
+            cli.disable_reporting().unwrap();
+        } else {
+            cli.withdraw_reporting().unwrap();
+        }
+        let paths = server.join().unwrap();
+        assert_eq!(paths.len(), 2);
+        assert!(paths[0].starts_with("PUT /v1/public-permissions/events/"));
+        assert!(paths[1].starts_with("PUT /v1/history-permissions/events/"));
+        assert!(!cli.reporting.history_status().unwrap().pending);
+        assert!(!cli.reporting.public_usage_status().unwrap().pending);
+    }
+}
+
+#[test]
+fn dry_run_status_preview_and_policy_probe_never_mutate_or_discard_state() {
+    if !run_in_clean_local_env(
+        "APP_TRACKING_DRY_RUN_READONLY_TEST",
+        "client::cli::tests::dry_run_status_preview_and_policy_probe_never_mutate_or_discard_state",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let state_root = dir.path().join("state");
+    let client = Client::registered("http://127.0.0.1:1", &state_root, "dalo", "1.4.2")
+        .unwrap()
+        .with_policy(Policy {
+            offline: true,
+            ..Policy::default()
+        });
+    client.set_opt_in(true).unwrap();
+    assert_eq!(
+        client.record("cli.invocation", command).unwrap(),
+        Recorded::Counted
+    );
+
+    // Also add an expired row in queue.json and a project-cache.json file.
+    let state_dir = client.directory.clone();
+    let state_file = state_dir.join("state.json");
+    let queue_file = state_dir.join("queue.json");
+    let project_cache_file = state_dir.join("project-cache.json");
+    {
+        let mut queue_json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&queue_file).unwrap()).unwrap();
+        let mut expired = queue_json["open"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        expired["day"] = serde_json::json!(1);
+        let expired_key = serde_json::to_string(&expired).unwrap();
+        queue_json["open"]
+            .as_object_mut()
+            .unwrap()
+            .insert(expired_key, expired);
+        fs::write(&queue_file, serde_json::to_vec(&queue_json).unwrap()).unwrap();
+    }
+    fs::write(
+        &project_cache_file,
+        br#"{"schema_version":1,"salt":"0000000000000000000000000000000000000000000000000000000000000000","entries":{}}"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&project_cache_file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    let state_before = fs::read(&state_file).unwrap();
+    let queue_before = fs::read(&queue_file).unwrap();
+    let cache_before = fs::read(&project_cache_file).unwrap();
+
+    // Configure an active veto (host_telemetry_disabled = true).
+    let vetoed_config = HostedCliConfig::new(
+        "dalo",
+        "1.4.2",
+        "dalo telemetry",
+        "Help prioritize Dalo commands.",
+    )
+    .with_origin("http://127.0.0.1:1")
+    .with_state_root(&state_root)
+    .with_shared_profile_root(dir.path().join("profile"))
+    .with_offline(true)
+    .with_host_telemetry_disabled(true)
+    .with_interactive(false);
+
+    // 1. Policy probe must not write or prune state/queue/cache.
+    let policy = vetoed_config.service_statistics_policy();
+    assert!(!policy.service_statistics_allowed());
+    assert_eq!(fs::read(&state_file).unwrap(), state_before);
+    assert_eq!(fs::read(&queue_file).unwrap(), queue_before);
+    assert_eq!(fs::read(&project_cache_file).unwrap(), cache_before);
+
+    // 2. --dry-run status and preview must not write, prune, or discard queued rows.
+    let status_out = super::telemetry_command::execute_telemetry_with_dry_run(
+        &vetoed_config,
+        TelemetryAction::Status,
+        OutputMode::Json,
+        true,
+    )
+    .unwrap();
+    let status_json: serde_json::Value = serde_json::from_str(&status_out).unwrap();
+    assert_eq!(status_json["usage"]["open_dimensions"], 0);
+    assert_eq!(fs::read(&state_file).unwrap(), state_before);
+    assert_eq!(fs::read(&queue_file).unwrap(), queue_before);
+    assert_eq!(fs::read(&project_cache_file).unwrap(), cache_before);
+
+    let preview_out = super::telemetry_command::execute_telemetry_with_dry_run(
+        &vetoed_config,
+        TelemetryAction::Preview,
+        OutputMode::Json,
+        true,
+    )
+    .unwrap();
+    let preview_json: serde_json::Value = serde_json::from_str(&preview_out).unwrap();
+    assert_eq!(preview_json["open"].as_array().unwrap().len(), 0);
+    assert_eq!(fs::read(&state_file).unwrap(), state_before);
+    assert_eq!(fs::read(&queue_file).unwrap(), queue_before);
+    assert_eq!(fs::read(&project_cache_file).unwrap(), cache_before);
+
+    #[cfg(feature = "clap")]
+    {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct TestCli {
+            #[command(flatten)]
+            telemetry: TelemetryCommand,
+        }
+        let parsed_status = TestCli::parse_from(["dalo", "status"]);
+        run_telemetry(&vetoed_config, &parsed_status.telemetry, true, true).unwrap();
+        let parsed_preview = TestCli::parse_from(["dalo", "preview"]);
+        run_telemetry(&vetoed_config, &parsed_preview.telemetry, true, true).unwrap();
+        assert_eq!(fs::read(&state_file).unwrap(), state_before);
+        assert_eq!(fs::read(&queue_file).unwrap(), queue_before);
+        assert_eq!(fs::read(&project_cache_file).unwrap(), cache_before);
+    }
+}

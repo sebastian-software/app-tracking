@@ -1,4 +1,10 @@
-import { Client, inspectPersonalStatus, personalStateClient } from "./client.ts";
+import {
+  Client,
+  inspectClientPreviewReadOnly,
+  inspectClientStatusReadOnly,
+  inspectPersonalStatus,
+  personalStateClient,
+} from "./client.ts";
 import {
   defaultReportingStateRoot,
   defaultSharedProfileRoot,
@@ -203,7 +209,7 @@ async function evaluateServiceStatistics(config: HostedCliConfig) {
     }
     if (ci) {
       try {
-        activeStatus = await ci.status();
+        activeStatus = await inspectClientStatusReadOnly(ci);
       } catch {
         return serviceStatisticsPolicy({
           hostTelemetryDisabled: hostTelemetryVetoed(config),
@@ -226,9 +232,10 @@ const busyProfileLocks = new WeakSet<TelemetryStatusSnapshot>();
 async function buildSnapshot(
   config: HostedCliConfig,
   client: Client,
+  readOnly = false,
 ): Promise<TelemetryStatusSnapshot> {
   const ci = isCiEnvironment();
-  const usage = await client.status();
+  const usage = readOnly ? await inspectClientStatusReadOnly(client) : await client.status();
   const history = await client.historyStatus();
   const publication = await client.publicUsageStatus();
   let profileLockBusy = false;
@@ -384,16 +391,69 @@ export async function runTelemetryCommand(
   }
 
   const command = positional[0] ?? "status";
-  const subcommand = positional[1];
+  const singleLevelCommands = new Set([
+    "status",
+    "preview",
+    "enable",
+    "enable-ci",
+    "disable",
+    "delete",
+    "sync",
+  ]);
+  const scopeSubcommands = new Set(["status", "enable", "disable", "sync"]);
+  const profileSubcommands = new Set(["status", "enable", "disable", "sync", "reset"]);
+
+  let subcommand: string | undefined;
+  if (singleLevelCommands.has(command)) {
+    if (positional.length > 1) {
+      throw new Error(`Unexpected telemetry argument: ${positional[1]}`);
+    }
+  } else if (command === "history" || command === "publication") {
+    if (positional.length > 2) {
+      throw new Error(`Unexpected telemetry argument: ${positional[2]}`);
+    }
+    subcommand = positional[1];
+    if (subcommand !== undefined && !scopeSubcommands.has(subcommand)) {
+      throw new Error(`Unknown telemetry ${command} action: ${subcommand}`);
+    }
+  } else if (command === "profile") {
+    if (positional.length > 2) {
+      throw new Error(`Unexpected telemetry argument: ${positional[2]}`);
+    }
+    subcommand = positional[1];
+    if (subcommand !== undefined && !profileSubcommands.has(subcommand)) {
+      throw new Error(`Unknown telemetry profile action: ${subcommand}`);
+    }
+  } else {
+    throw new Error(`Unknown telemetry command: ${command}`);
+  }
+
+  const resolvedSubcommand =
+    command === "history" || command === "publication" || command === "profile"
+      ? (subcommand ?? "status")
+      : undefined;
+  const label = resolvedSubcommand ? `${command} ${resolvedSubcommand}` : command;
+
+  const acceptAllowed =
+    command === "enable" ||
+    ((command === "history" || command === "publication" || command === "profile") &&
+      resolvedSubcommand === "enable");
+  if (accept && !acceptAllowed) {
+    throw new Error(`Unknown telemetry option for ${label}: --accept`);
+  }
+  const allToolsAllowed = command === "profile" && resolvedSubcommand === "reset";
+  if (allTools && !allToolsAllowed) {
+    throw new Error(`Unknown telemetry option for ${label}: --all-tools`);
+  }
+
   const mutating = !(
     command === "status" ||
     command === "preview" ||
     ((command === "history" || command === "publication" || command === "profile") &&
-      (subcommand === undefined || subcommand === "status"))
+      resolvedSubcommand === "status")
   );
 
   if (dryRun && mutating) {
-    const label = subcommand ? `${command} ${subcommand}` : command;
     const payload = { dryRun: true, tool: config.tool, action: label };
     return render(
       payload,
@@ -407,7 +467,7 @@ export async function runTelemetryCommand(
 
   if (command === "status") {
     const client = await activeClient(config);
-    const snapshot = await buildSnapshot(config, client);
+    const snapshot = await buildSnapshot(config, client, dryRun);
     return render(
       snapshot,
       formatStatusHuman(snapshot, config.commandName),
@@ -418,7 +478,7 @@ export async function runTelemetryCommand(
 
   if (command === "preview") {
     const client = await activeClient(config);
-    const preview = await client.preview();
+    const preview = dryRun ? await inspectClientPreviewReadOnly(client) : await client.preview();
     const empty = preview.open.length === 0 && preview.batches.length === 0;
     return render(
       preview,

@@ -108,12 +108,14 @@ const messages: Record<ErrorCode, string> = {
 };
 export class TrackingError extends Error {
   readonly code: ErrorCode;
-  constructor(code: ErrorCode) {
+  readonly status?: number;
+  constructor(code: ErrorCode, status?: number) {
     super(messages[code]);
     this.name = "TrackingError";
     this.code = code;
+    if (status !== undefined) this.status = status;
   }
 }
-export function fail(code: ErrorCode): never {
-  throw new TrackingError(code);
+export function fail(code: ErrorCode, status?: number): never {
+  throw new TrackingError(code, status);
 }

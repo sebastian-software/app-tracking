@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -8,33 +9,40 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const directory = join(root, "packages/node-client");
 const dist = join(directory, "dist");
 await mkdir(join(dist, "types"), { recursive: true });
-for (const format of ["cjs", "esm"] as const) {
-  const result = await build({
-    entryPoints: [join(directory, "src/index.ts")],
-    outfile: join(dist, format === "cjs" ? "index.cjs" : "index.mjs"),
-    bundle: true,
-    platform: "node",
-    target: "node22",
-    format,
-    define: { __WORKER_PATH__: "__appWorkerPath" },
-    banner: {
-      js:
-        format === "esm"
-          ? "import { createRequire as __appRequire } from 'node:module'; import { fileURLToPath as __appWorkerURL } from 'node:url'; const require = __appRequire(import.meta.url); const __appWorkerPath = __appWorkerURL(new URL('./worker.cjs', import.meta.url));"
-          : "const __appWorkerPath = require('node:path').join(__dirname, 'worker.cjs');",
-    },
-    metafile: true,
-  });
-  const builtins = ["fs", "path", "assert", "util", "os", "events", "stream", "constants"];
-  if (
-    Object.values(result.metafile.outputs).some((output) =>
-      output.imports.some(
-        (item) => !item.path.startsWith("node:") && !builtins.includes(item.path),
-      ),
-    )
+const cjsResult = await build({
+  entryPoints: [join(directory, "src/index.ts")],
+  outfile: join(dist, "index.cjs"),
+  bundle: true,
+  platform: "node",
+  target: "node22",
+  format: "cjs",
+  define: { __WORKER_PATH__: "__appWorkerPath" },
+  banner: {
+    js: "const __appWorkerPath = require('node:path').join(__dirname, 'worker.cjs');",
+  },
+  metafile: true,
+});
+const builtins = ["fs", "path", "assert", "util", "os", "events", "stream", "constants", "net"];
+if (
+  Object.values(cjsResult.metafile.outputs).some((output) =>
+    output.imports.some((item) => !item.path.startsWith("node:") && !builtins.includes(item.path)),
   )
-    throw new Error("Node client contains a non-built-in runtime dependency");
-}
+)
+  throw new Error("Node client contains a non-built-in runtime dependency");
+
+// Emit a thin ESM wrapper over index.cjs so dual CJS/ESM consumers share the
+// exact same error classes and in-process registries without a dual-package hazard.
+const requireCjs = createRequire(import.meta.url);
+const cjsExports = Object.keys(requireCjs(join(dist, "index.cjs")) as Record<string, unknown>)
+  .filter((name) => name !== "default" && name !== "__esModule")
+  .sort();
+const esmWrapper = [
+  'import cjs from "./index.cjs";',
+  `export const {\n${cjsExports.map((name) => `  ${name},`).join("\n")}\n} = cjs;`,
+  "export default cjs;",
+  "",
+].join("\n");
+await writeFile(join(dist, "index.mjs"), esmWrapper);
 await build({
   entryPoints: [join(directory, "src/worker.ts")],
   outfile: join(dist, "worker.cjs"),
@@ -64,7 +72,12 @@ await build({
 });
 const declarations = spawnSync(
   process.execPath,
-  [join(root, "node_modules/typescript/bin/tsc"), "-p", join(directory, "tsconfig.json")],
+  [
+    join(root, "node_modules/typescript/bin/tsc"),
+    "-p",
+    join(directory, "tsconfig.json"),
+    "--stripInternal",
+  ],
   { cwd: root, stdio: "inherit" },
 );
 if (declarations.status !== 0) throw new Error("Node client declaration build failed");

@@ -209,29 +209,77 @@ choice; Rust hosts retain legacy controls for existing v1 state. The shared v2
 format and its cross-runtime tests provide the common path without changing
 released v1 behavior.
 
-## Known gaps
+## Dry-run, validation alignment, hardening, and packaging
 
-### Implicit environment reads
+- **Read-only `--dry-run` and policy probes:** Both clients use read-only state
+  inspection for `service_statistics_policy` / `evaluateServiceStatistics` and
+  for `--dry-run status` / `--dry-run preview`. Dry-run invocations and
+  update-check policy probes never write, prune, or discard `state.json`,
+  `queue.json`, or `project-cache.json` on disk, even under an active veto
+  (`DO_NOT_TRACK=1`, disabled) or expired rows.
+- **Validation and API alignment:** Both clients reject update `release_url`
+  values containing backslashes, `#`, or non-ASCII/control characters (including
+  bidi controls); reject shortened/encoded IPv4 loopback forms such as
+  `http://127.1:8787`; require the `profile_id` field to be present on profile
+  unlink receipts; reject C1 control characters (`U+0080`–`U+009F`) in
+  permission reasons; strip UTF-8 BOM before parsing `package.json`; classify
+  empty or literal `"unknown"` CPU models (including arm64 Linux) consistently
+  as `"unknown"`; attach HTTP status codes to download `HttpStatus` errors
+  (`Error::HttpStatus(u16)` in Rust, `TrackingError.status` in Node); validate
+  download resource descriptors before offline checks and options; reject
+  unknown flags, misplaced flags, and extra positional arguments in
+  `runTelemetryCommand`; provide `request_hosted_opt_in_reminder` /
+  `requestHostedOptInReminder` on `Client`; cache Node system context per
+  profile (`platform` vs `full`); and synchronize pending additional-permission
+  withdrawals best-effort from `CliClient` withdraw/disable methods when online.
+- **Durability and Unix path hardening:** Both clients fsync update cache writes
+  and parent directories on Unix, and durable `state.json` writes fsync their
+  parent directory on Unix. Rust verifies current-user ownership (`geteuid`) on
+  private state directories/files and rejects unsticky shared writable ancestor
+  directories on Unix, maps update-worker spawn failures to `Error::Background`,
+  and preserves error categories in `handle_internal_workers` and
+  `handle_legacy_worker`.
+- **Node packaging:** `dist/index.mjs` is a thin ESM wrapper over
+  `dist/index.cjs` so dual CJS/ESM consumers share one `TrackingError` /
+  `UpdateError` / `Client` class identity and in-process registry. Type
+  declarations are built with `stripInternal` so `@internal` helpers such as
+  `runBackgroundWorker` do not appear in the public `.d.ts` surface.
 
-The [environment variable reference](environment-variables.md) lists what each
-client reads. Two differences are not yet resolved and are tracked in
-[#174](https://github.com/sebastian-software/app-tracking/issues/174):
+## Intentional runtime differences
 
-- Node's `UpdateClient` reads `DO_NOT_TRACK` itself and treats any nonempty
-  value except exactly `0` or `false` as set (case-sensitive). Rust's
-  `UpdateClient` doesn't read it; the host maps it to
-  `with_service_metrics(false)`.
-- Node's `Client` and `CliClient` apply `DO_NOT_TRACK`, `APP_TRACKING_TELEMETRY`,
-  the CI flags, and `APP_TRACKING_CI` on every construction. Rust's
-  `Client::registered` uses only the host's `Policy`; the host has to call
-  `cli::policy_from_environment` or use `Client::hosted` to get the same vetoes.
-
-Reason: each client grew its policy entry points separately, and both behaviors
-are released. Affected behavior: the same host integration can send service
-statistics or record usage from Rust where Node would apply an environment veto.
-Acceptance criteria: pick one behavior for each entry point, add a shared
-fixture case under `contracts/`, and implement it in both clients, or record
-it here as an intentional difference.
+- **Implicit environment reads:** Node's `UpdateClient` reads `DO_NOT_TRACK`
+  implicitly (case-insensitively, treating any nonempty value except `0` or
+  `false` as set), and Node's `Client` and `CliClient` apply `DO_NOT_TRACK`,
+  `APP_TRACKING_TELEMETRY`, the CI flags, and `APP_TRACKING_CI` on construction.
+  Rust's `UpdateClient` and `Client::registered` take explicit policy from the
+  host (`with_service_metrics(false)`, `cli::policy_from_environment`, or
+  `Client::hosted`).
+- **Download background worker launch:** Rust's `Client::download` and
+  `Client::download_signed` opportunistically call `flush_in_background()` after
+  recording a download observation; Node's `Client.download` and
+  `Client.downloadSigned` record locally and leave `flushInBackground()` to the
+  host, matching `Client.record`.
+- **Download User-Agent headers:** Rust sends `app-tracking-resource-client` on
+  resource download requests; Node sends `app-tracking-node` on artifact
+  transfers.
+- **`CliClient` withdrawal return types:** Rust's `CliClient::withdraw_reporting`
+  and `disable_reporting` return `Result<Status, Error>`; Node's
+  `CliClient.withdrawReporting` and `disableReporting` return
+  `Promise<CliStatus>`.
+- **Telemetry command error types:** Rust's `execute_telemetry` /
+  `run_telemetry` returns `TelemetryCommandError` (`Usage`, `Offline`, `Client`,
+  `Serialization`); Node's `runTelemetryCommand` throws `Error` for CLI usage
+  errors and `TrackingError` for client/offline errors.
+- **Relative state and cache roots:** Node's `Client` and `UpdateClient`
+  constructors require absolute `stateRoot`, `sharedProfileRoot`, and
+  `cacheRoot` paths. Rust enforces absolute paths in `Client::hosted`,
+  `Client::hosted_for_ci`, `validate_ci_state_root`, and `default_*_root`, while
+  lower-level `Client::new` and `UpdateClient::new` accept any `PathBuf`.
+- **Unix worker file descriptors:** Rust intentionally omits an `unsafe`
+  `CommandExt::pre_exec` descriptor-closing hook under `[workspace.lints.rust]
+  unsafe_code = "deny"`. Standard Rust descriptors already set `O_CLOEXEC`,
+  stdio is redirected to `Stdio::null()`, and detached workers are bounded to
+  5 seconds.
 
 ## Maintaining the baseline
 

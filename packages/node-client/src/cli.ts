@@ -2,7 +2,12 @@ import catalog from "../../../contracts/event-catalog.json" with { type: "json" 
 import type { EventCatalog } from "../../../src/telemetry/events.ts";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
-import { Client, inspectPersonalStatus, observedFlushDue } from "./client.ts";
+import {
+  Client,
+  inspectClientStatusReadOnly,
+  inspectPersonalStatus,
+  observedFlushDue,
+} from "./client.ts";
 import { CI_CONSENT_REVISION, reportingVeto, resolvePolicy } from "./policy.ts";
 import { HOSTED_REPORTING_ORIGIN } from "./permissions.ts";
 import {
@@ -400,7 +405,7 @@ export class CliClient {
       const personalStatus = personalRoot
         ? await inspectPersonalStatus({ ...options, stateRoot: personalRoot })
         : undefined;
-      const activeStatus = isolated ? await this.reporting.status() : undefined;
+      const activeStatus = isolated ? await inspectClientStatusReadOnly(this.reporting) : undefined;
       return serviceStatisticsPolicy({ ...vetoes, personalStatus, activeStatus })
         .serviceStatisticsAllowed;
     } catch {

@@ -411,6 +411,33 @@ impl Drop for Guard {
     }
 }
 
+#[cfg(unix)]
+pub(crate) fn check_parent_safety(path: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let euid = rustix::process::geteuid().as_raw();
+    for ancestor in path.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() {
+            break;
+        }
+        let Ok(meta) = fs::symlink_metadata(ancestor) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            // System symlinks such as `/var` -> `private/var` on macOS are expected.
+            continue;
+        }
+        let mode = meta.permissions().mode();
+        let sticky = mode & 0o1000 != 0;
+        let world_writable = mode & 0o002 != 0;
+        let group_writable_other_owner =
+            (mode & 0o020 != 0) && meta.uid() != euid && meta.uid() != 0;
+        if !sticky && (world_writable || group_writable_other_owner) {
+            return Err(Error::State);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn private_file(path: &Path, create: bool) -> Result<File, Error> {
     let metadata = fs::symlink_metadata(path).ok();
     if metadata
@@ -421,8 +448,10 @@ pub(super) fn private_file(path: &Path, create: bool) -> Result<File, Error> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.is_some_and(|meta| meta.permissions().mode() & 0o077 != 0) {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let euid = rustix::process::geteuid().as_raw();
+        if metadata.is_some_and(|meta| meta.permissions().mode() & 0o077 != 0 || meta.uid() != euid)
+        {
             return Err(Error::State);
         }
     }
@@ -517,6 +546,8 @@ fn serialize_durable(state: &mut State, durable_dropped: u64) -> Result<Vec<u8>,
 impl Store {
     pub fn open(client: &Client, create: bool) -> Result<Option<Self>, Error> {
         let directory = &client.directory;
+        #[cfg(unix)]
+        check_parent_safety(directory)?;
         match fs::symlink_metadata(directory) {
             Ok(meta) => {
                 if !meta.is_dir() || meta.file_type().is_symlink() {
@@ -524,8 +555,10 @@ impl Store {
                 }
                 #[cfg(unix)]
                 {
-                    use std::os::unix::fs::PermissionsExt;
-                    if meta.permissions().mode() & 0o077 != 0 {
+                    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                    if meta.permissions().mode() & 0o077 != 0
+                        || meta.uid() != rustix::process::geteuid().as_raw()
+                    {
                         return Err(Error::State);
                     }
                 }
@@ -661,6 +694,8 @@ impl Store {
             Ok(None) | Err(_) => {}
         }
         let directory = &client.directory;
+        #[cfg(unix)]
+        check_parent_safety(directory)?;
         match fs::symlink_metadata(directory) {
             Ok(meta) => {
                 if !meta.is_dir() || meta.file_type().is_symlink() {
@@ -668,8 +703,10 @@ impl Store {
                 }
                 #[cfg(unix)]
                 {
-                    use std::os::unix::fs::PermissionsExt;
-                    if meta.permissions().mode() & 0o077 != 0 {
+                    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                    if meta.permissions().mode() & 0o077 != 0
+                        || meta.uid() != rustix::process::geteuid().as_raw()
+                    {
                         return Err(Error::State);
                     }
                 }

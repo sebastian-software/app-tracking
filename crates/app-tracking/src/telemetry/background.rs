@@ -78,6 +78,11 @@ pub(crate) fn spawn_update_worker(argument: &str) -> Result<(), Error> {
 #[cfg(not(windows))]
 fn spawn_detached(args: &[&str]) -> Result<(), Error> {
     let mut command = Command::new(std::env::current_exe().map_err(|_| Error::Background)?);
+    // Standard Rust file descriptors already set `O_CLOEXEC`, stdio is
+    // redirected to `Stdio::null()`, and the worker is bounded to 5 seconds.
+    // Closing arbitrary host non-CLOEXEC descriptors on Unix would require
+    // `unsafe` `CommandExt::pre_exec`, which is intentionally avoided under
+    // `[workspace.lints.rust] unsafe_code = "deny"`.
     command
         .args(args)
         .stdin(Stdio::null())

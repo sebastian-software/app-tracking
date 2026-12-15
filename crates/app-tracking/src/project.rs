@@ -452,6 +452,7 @@ fn package_repository(package: &str) -> Option<String> {
     if package.len() > MAX_PACKAGE_BYTES {
         return None;
     }
+    let package = package.strip_prefix('\u{feff}').unwrap_or(package);
     let package: serde_json::Value = serde_json::from_str(package).ok()?;
     let repository = package.get("repository")?;
     let url = if let Some(url) = repository.as_str() {

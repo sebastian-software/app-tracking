@@ -380,3 +380,45 @@ fn deletion_handles_pending_202_backoff_and_confirms_withdrawals_including_profi
     assert!(!client.public_usage_status().unwrap().pending);
     assert!(!client.profile_status_v2().unwrap().pending);
 }
+
+#[test]
+fn deletion_acknowledgement_is_generation_checked() {
+    let root = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let client = Client::registered(&origin, root.path(), "ferriki", "1.0.0").unwrap();
+    client.set_opt_in(true).unwrap();
+    client.delete().unwrap();
+    let mut nonce = String::new();
+    assert!(
+        client
+            .schedule(|value| {
+                nonce = value.into();
+                Ok(())
+            })
+            .unwrap()
+    );
+    let mut worker = Worker::start(root.path(), &origin, &nonce);
+    let (mut socket, headers, _) = request(&listener);
+    assert!(headers.starts_with("DELETE /v1/event-installations/"));
+
+    // While the DELETE request is in flight, bump generation in state.json.
+    {
+        let mut store = Store::open(&client, false).unwrap().unwrap();
+        store.state.generation += 1;
+        store.save().unwrap();
+    }
+
+    write!(
+        socket,
+        "HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    drop(socket);
+    assert_eq!(worker.finish(), json!({"accepted": true}));
+
+    // Because generation changed in flight, the stale ack must not clear deleting/identity.
+    let store = Store::open(&client, false).unwrap().unwrap();
+    assert!(store.state.deleting);
+    assert!(store.state.identity.is_some());
+}
