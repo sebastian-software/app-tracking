@@ -12,8 +12,9 @@ const BUSY_RETRY_DELAYS_MS = [250, 500, 1000, 2000, 4000, 8000];
 const PROFILE_MAX_PAGES = 100;
 export const MAINTENANCE_SESSION_PAGES = 20;
 const SESSION_TIMEOUT_MS = 60_000;
-// p_limit * 64 counts + p_limit each for batches, tombstones, quotas, and rate-limit cleanup.
-const EVENT_PAGE_MAX_REMOVED = 6800;
+// p_limit * 64 counts + p_limit each for batches, tombstones, quotas, rate-limit
+// cleanup, pre-registration tombstones, and tombstone quota rows.
+const EVENT_PAGE_MAX_REMOVED = 7000;
 
 export type RetentionSubsystem =
   | "history"
