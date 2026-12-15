@@ -115,6 +115,10 @@ test("unauthorized sessions and legacy keys are rejected before storage construc
     const response = await handler(request(path, key));
     assert.equal(response.status, 401);
     assert.match(response.headers.get("cache-control")!, /no-store/);
+    assert.equal(
+      response.headers.get("strict-transport-security"),
+      "max-age=31536000; includeSubDomains",
+    );
   }
   assert.equal(calls, 0);
   assert.equal((await handler(request())).status, 503);
@@ -133,7 +137,12 @@ test("fixed aggregate route is bounded, authenticated, and uncached", async () =
   );
   const response = await handler(request());
   assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
   assert.equal(response.headers.get("cdn-cache-control"), "no-store");
+  assert.equal(
+    response.headers.get("strict-transport-security"),
+    "max-age=31536000; includeSubDomains",
+  );
   assert.equal(response.headers.get("access-control-allow-origin"), null);
   assert.equal((await response.json()).totals.active_installations, "312");
   assert.deepEqual(seen, [{ from: "2026-10-01", until: "2026-10-28", tool: "all", mode: "local" }]);
@@ -232,6 +241,11 @@ test("view contains no credential or usage and is independently gated", async ()
   assert.ok(!html.includes("reporting-fixture=active"));
   assert.match(html, /Continue with WorkOS/);
   assert.match(shell.headers.get("content-security-policy")!, /frame-ancestors 'none'/);
+  assert.equal(
+    shell.headers.get("strict-transport-security"),
+    "max-age=31536000; includeSubDomains",
+  );
+  assert.equal(shell.headers.get("cache-control"), "private, no-store");
   const disabled = createService(() => undefined);
   assert.equal((await disabled(new Request("https://example.test/v1/admin/usage"))).status, 404);
   const service = createService(

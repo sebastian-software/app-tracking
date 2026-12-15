@@ -8,28 +8,94 @@ import { adminHTML, adminCSS, adminJS } from "./view.ts";
 import type { ReportingAuth } from "./auth.ts";
 import { serviceQuery, checkedServiceRequests } from "./service-requests.ts";
 
-export function createReportingHandler(storage: () => ReportingStorage, auth: ReportingAuth) {
+export const PUBLIC_USAGE_CACHE_SECONDS = 300;
+const PUBLIC_USAGE_BROWSER_MAX_AGE_SECONDS = 60;
+
+export interface ReportingHandlerOptions {
+  now?: () => number;
+  publicCacheTtlMs?: number;
+}
+
+function awaitWithSignal<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error("aborted"));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error("aborted"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+export function createReportingHandler(
+  storage: () => ReportingStorage,
+  auth: ReportingAuth,
+  options: ReportingHandlerOptions = {},
+) {
+  const now = options.now ?? Date.now;
+  const publicCacheTtlMs = options.publicCacheTtlMs ?? PUBLIC_USAGE_CACHE_SECONDS * 1_000;
+  let publicCache: { body: string; cachedAt: number; expiresAt: number } | undefined;
+  let publicPending: Promise<{ status: 200; body: string } | { status: 404 }> | undefined;
+
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     if (url.pathname === "/v1/public/usage") {
-      const headers = {
+      const errorHeaders = {
         "Cache-Control": "no-store",
         "CDN-Cache-Control": "no-store",
         "Surrogate-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
       };
+      const successHeaders = {
+        "Content-Type": "application/json",
+        "Cache-Control": `public, max-age=${PUBLIC_USAGE_BROWSER_MAX_AGE_SECONDS}, s-maxage=${PUBLIC_USAGE_CACHE_SECONDS}`,
+        "CDN-Cache-Control": `public, max-age=${PUBLIC_USAGE_CACHE_SECONDS}`,
+        "Surrogate-Control": `max-age=${PUBLIC_USAGE_CACHE_SECONDS}`,
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+      };
       if (request.method !== "GET" || url.search)
-        return Response.json({ error: "invalid_request" }, { status: 400, headers });
+        return Response.json({ error: "invalid_request" }, { status: 400, headers: errorHeaders });
+      const current = now();
+      if (publicCache && current >= publicCache.cachedAt && current < publicCache.expiresAt) {
+        return new Response(publicCache.body, { status: 200, headers: successHeaders });
+      }
       try {
-        const result = await storage().publicUsage?.(
-          AbortSignal.any([request.signal, AbortSignal.timeout(2800)]),
-        );
-        if (result && "error" in result && result.error === "not_found")
-          return Response.json({ error: "not_found" }, { status: 404, headers });
-        return Response.json(checkedPublicUsage(result), { headers });
+        if (!publicPending) {
+          const pending = (async (): Promise<{ status: 200; body: string } | { status: 404 }> => {
+            try {
+              const result = await storage().publicUsage?.(AbortSignal.timeout(2800));
+              if (result && "error" in result && result.error === "not_found")
+                return { status: 404 };
+              const body = JSON.stringify(checkedPublicUsage(result));
+              const cachedAt = now();
+              publicCache = { body, cachedAt, expiresAt: cachedAt + publicCacheTtlMs };
+              return { status: 200, body };
+            } finally {
+              publicPending = undefined;
+            }
+          })();
+          // Avoid unhandled rejections if an individual caller aborts before the shared query settles.
+          void pending.catch(() => {});
+          publicPending = pending;
+        }
+        const outcome = await awaitWithSignal(publicPending, request.signal);
+        if (outcome.status === 404)
+          return Response.json({ error: "not_found" }, { status: 404, headers: errorHeaders });
+        return new Response(outcome.body, { status: 200, headers: successHeaders });
       } catch {
-        return Response.json({ error: "service_unavailable" }, { status: 503, headers });
+        return Response.json(
+          { error: "service_unavailable" },
+          { status: 503, headers: errorHeaders },
+        );
       }
     }
     const authResponse = await auth.route(request);

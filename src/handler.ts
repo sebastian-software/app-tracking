@@ -1,5 +1,5 @@
 import { catalog } from "./catalog.ts";
-import { errorResponse, type VersionResponse } from "./contract.ts";
+import { errorResponse, MAX_CLOCK_SKEW_MS, type VersionResponse } from "./contract.ts";
 import {
   createResolver,
   FRESH_SECONDS,
@@ -46,20 +46,24 @@ export function createHandler(
     const edgeCache = cache?.();
     const cached = edgeCache ? await edgeCache.read(url.origin, entry, now()) : undefined;
     const checked = cached ?? (await resolve(entry));
-    const ageMs = checked ? now() - checked.checkedAt : Infinity;
-    if (!checked || ageMs < 0 || ageMs >= MAX_AGE_SECONDS * 1_000) {
+    const currentNow = now();
+    const rawAgeMs = checked ? currentNow - checked.checkedAt : Infinity;
+    if (!checked || rawAgeMs < -MAX_CLOCK_SKEW_MS || rawAgeMs >= MAX_AGE_SECONDS * 1_000) {
       observeVersion(request, entry, 503, observer);
       return errorResponse(503, "release_unavailable");
     }
+    const ageMs = Math.max(0, rawAgeMs);
+    const checkedAt = Math.min(checked.checkedAt, currentNow);
     const stale = ageMs >= FRESH_SECONDS * 1_000;
-    if (!cached && !stale) edgeCache?.write(url.origin, entry, checked, now());
+    if (!cached && !stale)
+      edgeCache?.write(url.origin, entry, { ...checked, checkedAt }, currentNow);
     const payload: VersionResponse = {
       schema_version: 1,
       tool_id: entry.tool,
       distribution: entry.distribution,
       channel: entry.channel,
       ...checked.release,
-      checked_at: new Date(checked.checkedAt).toISOString(),
+      checked_at: new Date(checkedAt).toISOString(),
       stale,
     };
     const body = JSON.stringify(payload);

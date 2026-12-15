@@ -44,6 +44,8 @@ export function stableVersion(value: unknown): value is string {
   );
 }
 
+export const MAX_CLOCK_SKEW_MS = 300_000;
+
 export function timestamp(value: unknown, now: number): string | undefined {
   if (
     typeof value !== "string" ||
@@ -51,7 +53,7 @@ export function timestamp(value: unknown, now: number): string | undefined {
   )
     return undefined;
   const time = Date.parse(value);
-  if (!Number.isFinite(time) || time > now + 300_000) return undefined;
+  if (!Number.isFinite(time) || time > now + MAX_CLOCK_SKEW_MS) return undefined;
   const normalized = new Date(time).toISOString();
   return normalized === (value.includes(".") ? value : value.replace("Z", ".000Z"))
     ? normalized
