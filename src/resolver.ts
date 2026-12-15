@@ -1,6 +1,12 @@
 import { versionPath, type Distribution } from "./catalog.ts";
 import type { Release } from "./contract.ts";
-import { fetchRelease, type UpstreamOptions } from "./upstream.ts";
+import {
+  deriveRelease,
+  fetchMetricsDocument,
+  METRICS_URL,
+  type MetricsDocument,
+  type UpstreamOptions,
+} from "./upstream.ts";
 
 export const FRESH_SECONDS = 3_600;
 export const MAX_AGE_SECONDS = 86_400;
@@ -20,29 +26,93 @@ interface State {
   cached?: CheckedRelease;
   pending?: Promise<CheckedRelease | undefined>;
   retryAt: number;
+  attemptedDocCheckedAt?: number;
+}
+
+interface DocumentState {
+  cached?: MetricsDocument;
+  pending?: Promise<MetricsDocument | undefined>;
+  retryAt: number;
 }
 
 export function createResolver(options: ResolverOptions) {
-  // Only catalog entries reach this map: neither hosts nor request fields grow it.
+  // Only catalog entries and upstream source URLs reach these maps: neither
+  // hosts nor request fields grow them.
   const states = new Map<string, State>();
-  const usable = (cached: CheckedRelease | undefined, maxAge: number) => {
+  const documents = new Map<string, DocumentState>();
+  const usable = <T extends { checkedAt: number }>(cached: T | undefined, maxAge: number) => {
     if (!cached) return undefined;
     const age = options.now() - cached.checkedAt;
     return age >= 0 && age < maxAge * 1_000 ? cached : undefined;
   };
 
-  const refresh = (entry: Distribution, current: State) =>
+  const getDocumentState = (sourceUrl: string) => {
+    let docState = documents.get(sourceUrl);
+    if (!docState) {
+      docState = { retryAt: 0 };
+      documents.set(sourceUrl, docState);
+    }
+    return docState;
+  };
+
+  const refreshDocument = (sourceUrl: string, docState: DocumentState) =>
     (async () => {
       try {
-        const checked = await fetchRelease(entry, options);
-        if (!current.cached || checked.checkedAt >= current.cached.checkedAt)
-          current.cached = checked;
+        const prior = usable(docState.cached, MAX_AGE_SECONDS);
+        const fetched = await fetchMetricsDocument({ ...options, url: sourceUrl }, prior);
+        if (!docState.cached || fetched.checkedAt >= docState.cached.checkedAt)
+          docState.cached = fetched;
         // A stale upstream CDN hit is still stale; avoid fetching it on every
         // invocation while its background refresh is in progress.
-        current.retryAt = usable(current.cached, FRESH_SECONDS)
+        docState.retryAt = usable(docState.cached, FRESH_SECONDS)
           ? 0
           : options.now() + FAILURE_BACKOFF_SECONDS * 1_000;
-        return current.cached;
+        return usable(docState.cached, MAX_AGE_SECONDS);
+      } catch {
+        docState.retryAt = options.now() + FAILURE_BACKOFF_SECONDS * 1_000;
+        return usable(docState.cached, MAX_AGE_SECONDS);
+      } finally {
+        docState.pending = undefined;
+      }
+    })();
+
+  const resolveDocument = async (sourceUrl: string): Promise<MetricsDocument | undefined> => {
+    const docState = getDocumentState(sourceUrl);
+    const fresh = usable(docState.cached, FRESH_SECONDS);
+    if (fresh) return fresh;
+    if (docState.pending) return docState.pending;
+    if (options.now() >= docState.retryAt) {
+      docState.pending = refreshDocument(sourceUrl, docState);
+      return docState.pending;
+    }
+    return usable(docState.cached, MAX_AGE_SECONDS);
+  };
+
+  const applyDocument = (
+    entry: Distribution,
+    current: State,
+    doc: MetricsDocument,
+  ): CheckedRelease | undefined => {
+    current.attemptedDocCheckedAt = doc.checkedAt;
+    const checked = deriveRelease(entry, doc, options.now());
+    if (!current.cached || checked.checkedAt >= current.cached.checkedAt) current.cached = checked;
+    // A stale upstream CDN hit is still stale; avoid retrying it on every
+    // invocation while its background refresh is in progress.
+    current.retryAt = usable(current.cached, FRESH_SECONDS)
+      ? 0
+      : options.now() + FAILURE_BACKOFF_SECONDS * 1_000;
+    return usable(current.cached, MAX_AGE_SECONDS);
+  };
+
+  const refresh = (entry: Distribution, current: State, sourceUrl: string) =>
+    (async () => {
+      try {
+        const doc = await resolveDocument(sourceUrl);
+        if (!doc) {
+          current.retryAt = options.now() + FAILURE_BACKOFF_SECONDS * 1_000;
+          return usable(current.cached, MAX_AGE_SECONDS);
+        }
+        return applyDocument(entry, current, doc);
       } catch {
         current.retryAt = options.now() + FAILURE_BACKOFF_SECONDS * 1_000;
         return usable(current.cached, MAX_AGE_SECONDS);
@@ -52,7 +122,8 @@ export function createResolver(options: ResolverOptions) {
     })();
 
   return async function resolve(entry: Distribution): Promise<CheckedRelease | undefined> {
-    const key = versionPath(entry);
+    const sourceUrl = options.url ?? METRICS_URL;
+    const key = `${sourceUrl}\0${versionPath(entry)}`;
     let state = states.get(key);
     if (!state) {
       state = { retryAt: 0 };
@@ -60,9 +131,23 @@ export function createResolver(options: ResolverOptions) {
     }
     const fresh = usable(state.cached, FRESH_SECONDS);
     if (fresh) return fresh;
+    const docState = getDocumentState(sourceUrl);
+    const freshDoc = usable(docState.cached, FRESH_SECONDS);
+    if (
+      freshDoc &&
+      (state.attemptedDocCheckedAt === undefined ||
+        freshDoc.checkedAt > state.attemptedDocCheckedAt)
+    ) {
+      try {
+        return applyDocument(entry, state, freshDoc);
+      } catch {
+        state.retryAt = options.now() + FAILURE_BACKOFF_SECONDS * 1_000;
+        return usable(state.cached, MAX_AGE_SECONDS);
+      }
+    }
     const stale = usable(state.cached, MAX_AGE_SECONDS);
     if (!state.pending && options.now() >= state.retryAt) {
-      state.pending = refresh(entry, state);
+      state.pending = refresh(entry, state, sourceUrl);
       // Stale-while-revalidate: a usable snapshot answers now, so the upstream
       // lookup must outlive this response. Without a runtime hook, the pending
       // promise stays on the shared state and later requests observe its result.

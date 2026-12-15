@@ -75,16 +75,19 @@ test("the fixed public projection skips maintainer auth and never exports privat
     }),
   );
   assert.equal(response.status, 200);
-  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("cache-control"), "public, max-age=60, s-maxage=300");
+  assert.equal(response.headers.get("cdn-cache-control"), "public, max-age=300");
+  assert.equal(response.headers.get("surrogate-control"), "max-age=300");
   assert.equal(response.headers.get("set-cookie"), null);
   assert.equal(response.headers.get("vary"), null);
   const value = await response.json();
   assert.ok(!JSON.stringify(value).includes("secret"));
   assert.equal(value.series[0].count, "240");
-  assert.equal(
-    (await handler(new Request("https://stats.example/v1/public/usage?tool=palamedes"))).status,
-    400,
+  const badRequest = await handler(
+    new Request("https://stats.example/v1/public/usage?tool=palamedes"),
   );
+  assert.equal(badRequest.status, 400);
+  assert.equal(badRequest.headers.get("cache-control"), "no-store");
   assert.throws(() =>
     checkedPublicUsage({ ...fixture, series: [{ ...fixture.series[0], count: "241" }] }),
   );
@@ -95,7 +98,96 @@ test("the fixed public projection skips maintainer auth and never exports privat
     }),
     auth,
   );
-  assert.equal((await disabled(new Request("https://stats.example/v1/public/usage"))).status, 404);
+  const disabledResponse = await disabled(new Request("https://stats.example/v1/public/usage"));
+  assert.equal(disabledResponse.status, 404);
+  assert.equal(disabledResponse.headers.get("cache-control"), "no-store");
+});
+
+test("public usage caches successful responses within TTL, coalesces concurrent reads, and never caches errors", async () => {
+  const auth = reportingFixtureAuth();
+  let now = Date.parse("2026-10-22T09:00:00.000Z");
+  let queries = 0;
+  let mode: "ok" | "error" | "not_found" = "ok";
+  let release: (() => void) | undefined;
+  let gate: Promise<void> | undefined;
+  const fixture = publicUsageFixture();
+  const handler = createReportingHandler(
+    () => ({
+      usage: async (q) => usageFixture(q),
+      publicUsage: async () => {
+        queries++;
+        if (gate) await gate;
+        if (mode === "error") throw new Error("synthetic db failure");
+        if (mode === "not_found") return { error: "not_found" };
+        return {
+          ...fixture,
+          series: fixture.series.map((row, index) =>
+            index === 0 ? { ...row, count: String(240 + queries * 10) } : row,
+          ),
+        };
+      },
+    }),
+    auth,
+    { now: () => now },
+  );
+
+  // Concurrent cold requests coalesce into a single DB query.
+  gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const concurrent = [
+    handler(new Request("https://stats.example/v1/public/usage")),
+    handler(new Request("https://stats.example/v1/public/usage")),
+    handler(new Request("https://stats.example/v1/public/usage")),
+  ];
+  assert.equal(queries, 1);
+  release?.();
+  gate = undefined;
+  for (const response of await Promise.all(concurrent)) {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "public, max-age=60, s-maxage=300");
+    assert.equal((await response.json()).series[0].count, "250");
+  }
+
+  // Subsequent requests within the 300s TTL reuse the cached response without querying the DB.
+  now += 299_999;
+  const cached = await handler(new Request("https://stats.example/v1/public/usage"));
+  assert.equal(cached.status, 200);
+  assert.equal((await cached.json()).series[0].count, "250");
+  assert.equal(queries, 1);
+
+  // Once the TTL expires, the next request re-queries the DB.
+  now += 1;
+  const refreshed = await handler(new Request("https://stats.example/v1/public/usage"));
+  assert.equal(refreshed.status, 200);
+  assert.equal((await refreshed.json()).series[0].count, "260");
+  assert.equal(queries, 2);
+
+  // Errors and 404 responses are never cached and keep Cache-Control: no-store.
+  now += 300_000;
+  mode = "error";
+  const failed = await handler(new Request("https://stats.example/v1/public/usage"));
+  assert.equal(failed.status, 503);
+  assert.equal(failed.headers.get("cache-control"), "no-store");
+  assert.equal(queries, 3);
+  const failedAgain = await handler(new Request("https://stats.example/v1/public/usage"));
+  assert.equal(failedAgain.status, 503);
+  assert.equal(queries, 4, "503 responses must not be cached");
+
+  mode = "not_found";
+  const missing = await handler(new Request("https://stats.example/v1/public/usage"));
+  assert.equal(missing.status, 404);
+  assert.equal(missing.headers.get("cache-control"), "no-store");
+  assert.equal(queries, 5);
+  const missingAgain = await handler(new Request("https://stats.example/v1/public/usage"));
+  assert.equal(missingAgain.status, 404);
+  assert.equal(queries, 6, "404 responses must not be cached");
+
+  mode = "ok";
+  const recovered = await handler(new Request("https://stats.example/v1/public/usage"));
+  assert.equal(recovered.status, 200);
+  assert.equal((await recovered.json()).series[0].count, "310");
+  assert.equal(queries, 7);
 });
 
 test("historical-retention permission requires its own bounded authenticated request and exact acknowledgement", async () => {

@@ -149,6 +149,7 @@ export const privateHeaders = {
   "Cache-Control": "private, no-store",
   "CDN-Cache-Control": "no-store",
   "Surrogate-Control": "no-store",
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "DENY",

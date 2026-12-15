@@ -80,14 +80,14 @@ assert.equal(version.status, 200);
 assert.deepEqual(await version.json(), versionFixture());
 assert.equal((await handle(request("/v1/versions/dalo/standalone/stable"))).status, 200);
 assert.equal((await handle(request("/health"))).headers.get("cache-control"), "no-store");
-assert.equal(requests, 2);
+assert.equal(requests, 1);
 assert.equal((await handle(request("/v1/usage-batches", { method: "POST" }))).status, 404);
 environment.set("APP_TRACKING_TELEMETRY_ENABLED", "1");
 environment.set("APP_TRACKING_DATABASE_URL", "synthetic invalid secret");
 assert.equal((await handle(request("/v1/usage-batches", { method: "POST" }))).status, 503);
 assert.equal((await handle(request(path))).status, 200);
 assert.equal((await handle(request("/health"))).status, 200);
-assert.equal(requests, 2, "Invalid telemetry configuration must not query storage or versions");
+assert.equal(requests, 1, "Invalid telemetry configuration must not query storage or versions");
 environment.set(
   "APP_TRACKING_DATABASE_URL",
   "postgresql://fixture:fixture@fixture.pg.psdb.cloud/app_tracking",

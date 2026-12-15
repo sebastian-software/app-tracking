@@ -11,18 +11,37 @@ interface Input {
   rows?: UsageRow[];
   discard_ack?: boolean;
 }
+const encoder = new TextEncoder();
+
+async function sha256(value: string): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(value)));
+}
+
+async function constantTimeEqual(actual: string, expectedDigest: Promise<Uint8Array>) {
+  const [actualDigest, expected] = await Promise.all([sha256(actual), expectedDigest]);
+  let diff = actualDigest.length ^ expected.length;
+  for (let i = 0; i < expected.length; i++) diff |= actualDigest[i]! ^ expected[i]!;
+  return diff === 0;
+}
+
 const instance = crypto.randomUUID();
 let invocations = 0;
 export function createProofHandler(databaseUrl: string, secret: string) {
   if (!/^[0-9a-f]{64}$/.test(secret)) throw new Error("A dedicated proof secret is required");
   const storage = createStorage(databaseUrl);
+  const expectedAuthorization = sha256(`Bearer ${secret}`);
   return async (request: Request): Promise<Response> => {
     const started = performance.now();
     const ordinal = ++invocations;
     const reply = (body: unknown, status = 200) =>
       Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
     const url = new URL(request.url);
-    if (url.search || request.headers.get("authorization") !== `Bearer ${secret}`)
+    const authorization = request.headers.get("authorization");
+    if (
+      url.search ||
+      authorization === null ||
+      !(await constantTimeEqual(authorization, expectedAuthorization))
+    )
       return reply({ error: "unauthorized" }, 401);
     if (request.method !== "POST") return reply({ error: "method_not_allowed" }, 405);
     if (!["/proof/register", "/proof/submit", "/proof/revoke"].includes(url.pathname))

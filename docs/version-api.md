@@ -46,10 +46,12 @@ young, a retained eligible result may be served as described below. A cold
 instance returns `503` until an eligible release is available; it does not scan
 older releases or fabricate a previous version.
 
-The snapshot must have a nonfuture `generatedAt` younger than 24 hours, and the
-release cannot have been published after that snapshot. `checked_at` is the
-snapshot's original `generatedAt`, not the time app-tracking fetched it. Thus a
-CDN stale response cannot receive a renewed freshness or stale lifetime here.
+The snapshot must have a `generatedAt` younger than 24 hours and at most five
+minutes ahead of the service clock, and the release cannot have been published
+after that snapshot. Timestamps within the five-minute future clock-skew window
+are clamped to the current time; otherwise `checked_at` is the snapshot's
+original `generatedAt`, not the time app-tracking fetched it. Thus a CDN stale
+response cannot receive a renewed freshness or stale lifetime here.
 
 Other tool mappings and channels are unsupported. Adding a tool requires a
 reviewed repository/tag mapping and release metadata in oss-metrics. It does

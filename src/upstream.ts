@@ -1,5 +1,5 @@
 import type { Distribution } from "./catalog.ts";
-import { record, stableVersion, timestamp, type Release } from "./contract.ts";
+import { MAX_CLOCK_SKEW_MS, record, stableVersion, timestamp, type Release } from "./contract.ts";
 
 export const UPSTREAM_TIMEOUT_MS = 1_500;
 export const UPSTREAM_RETRY_DELAY_MS = 50;
@@ -9,8 +9,20 @@ const USER_AGENT = "app-tracking (https://github.com/sebastian-software/app-trac
 export interface UpstreamOptions {
   fetch: typeof fetch;
   now: () => number;
+  url?: string;
   timeoutMs?: number;
   retryDelayMs?: number;
+}
+
+export interface UpstreamValidators {
+  etag?: string;
+  lastModified?: string;
+}
+
+export interface MetricsDocument {
+  checkedAt: number;
+  github: Record<string, unknown>;
+  validators: UpstreamValidators;
 }
 
 class LookupFailure extends Error {
@@ -66,22 +78,43 @@ async function readJson(response: Response, signal: AbortSignal): Promise<unknow
   }
 }
 
-function parseRelease(entry: Distribution, data: unknown, now: number) {
+export function parseMetricsDocument(
+  data: unknown,
+  now: number,
+  validators: UpstreamValidators = {},
+): MetricsDocument {
   const document = record(data);
   const sources = record(document?.sources);
+  const github = record(document?.github);
   const generated = timestamp(document?.generatedAt, now);
-  const checkedAt = generated ? Date.parse(generated) : NaN;
+  const rawCheckedAt = generated ? Date.parse(generated) : NaN;
   if (
     document?.schema !== 1 ||
     sources?.github !== "ok" ||
     sources.releases !== "ok" ||
-    !Number.isFinite(checkedAt) ||
-    checkedAt > now ||
+    !github ||
+    !Number.isFinite(rawCheckedAt) ||
+    rawCheckedAt > now + MAX_CLOCK_SKEW_MS ||
+    now - rawCheckedAt >= MAX_SNAPSHOT_AGE_MS
+  )
+    throw new LookupFailure();
+  // Clamp timestamps within the tolerated future clock-skew window to now so a
+  // freshly regenerated snapshot is immediately valid with age 0, while older
+  // snapshots keep their original collection time across cache layers.
+  const checkedAt = Math.min(rawCheckedAt, now);
+  return { checkedAt, github, validators };
+}
+
+export function deriveRelease(entry: Distribution, document: MetricsDocument, now: number) {
+  const checkedAt = Math.min(document.checkedAt, now);
+  if (
+    !Number.isFinite(document.checkedAt) ||
+    document.checkedAt > now + MAX_CLOCK_SKEW_MS ||
     now - checkedAt >= MAX_SNAPSHOT_AGE_MS
   )
     throw new LookupFailure();
   const source = entry.source;
-  const release = record(record(record(document.github)?.[source.repository])?.release);
+  const release = record(record(document.github[source.repository])?.release);
   const version = release?.version;
   const tag = release?.tag;
   const published = timestamp(release?.publishedAt, now);
@@ -103,8 +136,18 @@ function parseRelease(entry: Distribution, data: unknown, now: number) {
   return { release: result, checkedAt };
 }
 
-export async function fetchRelease(entry: Distribution, options: UpstreamOptions) {
-  const url = new URL(METRICS_URL);
+export async function fetchMetricsDocument(
+  options: UpstreamOptions,
+  cached?: MetricsDocument,
+): Promise<MetricsDocument> {
+  const url = new URL(options.url ?? METRICS_URL);
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "User-Agent": USER_AGENT,
+  };
+  if (cached?.validators.etag) headers["If-None-Match"] = cached.validators.etag;
+  if (cached?.validators.lastModified)
+    headers["If-Modified-Since"] = cached.validators.lastModified;
   for (let attempt = 0; attempt < 2; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? UPSTREAM_TIMEOUT_MS);
@@ -113,18 +156,31 @@ export async function fetchRelease(entry: Distribution, options: UpstreamOptions
         method: "GET",
         redirect: "error",
         credentials: "omit",
-        headers: {
-          Accept: "application/json",
-          "User-Agent": USER_AGENT,
-        },
+        headers,
         signal: controller.signal,
       });
+      if (response.status === 304) {
+        void response.body?.cancel().catch(() => {});
+        const now = options.now();
+        if (!cached || now - cached.checkedAt >= MAX_SNAPSHOT_AGE_MS) throw new LookupFailure();
+        return {
+          ...cached,
+          validators: {
+            etag: response.headers.get("etag") ?? cached.validators.etag,
+            lastModified: response.headers.get("last-modified") ?? cached.validators.lastModified,
+          },
+        };
+      }
       if (!response.ok) {
         void response.body?.cancel().catch(() => {});
         throw new LookupFailure(response.status >= 500 && response.status <= 599);
       }
       const data = await readJson(response, controller.signal);
-      return parseRelease(entry, data, options.now());
+      const validators: UpstreamValidators = {
+        etag: response.headers.get("etag") ?? undefined,
+        lastModified: response.headers.get("last-modified") ?? undefined,
+      };
+      return parseMetricsDocument(data, options.now(), validators);
     } catch (error) {
       const retryable = !(error instanceof LookupFailure) || error.retryable;
       if (!retryable || attempt === 1) throw new LookupFailure();
@@ -136,4 +192,9 @@ export async function fetchRelease(entry: Distribution, options: UpstreamOptions
     );
   }
   throw new LookupFailure();
+}
+
+export async function fetchRelease(entry: Distribution, options: UpstreamOptions) {
+  const document = await fetchMetricsDocument(options);
+  return deriveRelease(entry, document, options.now());
 }

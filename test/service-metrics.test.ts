@@ -353,7 +353,7 @@ test("edge cache hits count each request's validated agent through the generaliz
       400,
     );
     await Promise.all(pending);
-    assert.equal(upstream, 2);
+    assert.equal(upstream, 1);
     assert.deepEqual(calls, [
       {
         query:

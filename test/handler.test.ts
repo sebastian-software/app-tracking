@@ -77,7 +77,7 @@ test("all installation routes use the same GitHub release metadata", async () =>
       release_url: "https://github.com/sebastian-software/ardo/releases/tag/ardo-v6.0.0",
     });
   }
-  assert.ok(calls.every((url) => url === "https://metrics.sebastian-software.com/v1/metrics.json"));
+  assert.deepEqual(calls, ["https://metrics.sebastian-software.com/v1/metrics.json"]);
 });
 
 test("invalid requests and unsupported mappings never perform an upstream lookup", async () => {
@@ -419,7 +419,7 @@ test("invalid, expired, future, and unsuccessful metrics snapshots are unavailab
     { ...valid, sources: { github: "error", releases: "ok" } },
     { ...valid, github: {} },
     { ...valid, generatedAt: "2026-02-30T08:00:00Z" },
-    { ...valid, generatedAt: new Date(NOW + 1).toISOString() },
+    { ...valid, generatedAt: new Date(NOW + 300_001).toISOString() },
     { ...valid, generatedAt: "2026-10-21T07:59:59.000Z" },
     { ...valid, generatedAt: new Date(NOW - 86_400_000).toISOString() },
     { ...valid, generatedAt: new Date(NOW - 86_400_001).toISOString() },
@@ -557,4 +557,146 @@ test("an empty query is canonicalized to the same version resource", async () =>
   const response = await handle(request(path + "?"));
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), versionFixture());
+});
+
+test("multiple catalog routes coalesce concurrent cold and stale refreshes into one upstream fetch per cycle", async () => {
+  let now = NOW;
+  const upstream = deferredUpstream();
+  const background: Promise<unknown>[] = [];
+  const handle = createHandler({
+    now: () => now,
+    fetch: upstream.fetch,
+    waitUntil: (work) => background.push(work),
+  });
+  const routes = [
+    "/v1/versions/ardo/github/stable",
+    "/v1/versions/ardo/npm/stable",
+    "/v1/versions/dalo/github/stable",
+    "/v1/versions/dalo/npm/stable",
+    "/v1/versions/dalo/standalone/stable",
+    "/v1/versions/palamedes/github/stable",
+    "/v1/versions/palamedes/npm/stable",
+  ];
+  const cold = routes.map((route) => handle(request(route)));
+  assert.equal(upstream.calls, 1, "concurrent cold requests across routes share one fetch");
+  upstream.complete(Response.json(metricsDocument("1.2.3", new Date(now).toISOString())));
+  for (const response of await Promise.all(cold)) {
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).stale, false);
+  }
+  assert.equal(upstream.calls, 1);
+
+  now += 3_600_000;
+  const stale = await Promise.all([
+    handle(request("/v1/versions/dalo/github/stable")),
+    handle(request("/v1/versions/palamedes/github/stable")),
+    handle(request("/v1/versions/ardo/github/stable")),
+  ]);
+  for (const response of stale) {
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).stale, true);
+  }
+  assert.equal(upstream.calls, 2, "concurrent stale refreshes across routes share one fetch");
+  const refreshedAt = new Date(now).toISOString();
+  upstream.complete(Response.json(metricsDocument("1.2.4", refreshedAt)));
+  await Promise.all(background);
+
+  for (const route of routes) {
+    const refreshed = await handle(request(route));
+    assert.equal(refreshed.status, 200);
+    const body = await refreshed.json();
+    assert.equal(body.stale, false);
+    assert.equal(body.checked_at, refreshedAt);
+    if (body.tool_id === "dalo") assert.equal(body.latest_version, "1.2.4");
+  }
+  assert.equal(upstream.calls, 2, "all routes derive from the single refreshed document");
+});
+
+test("upstream conditional ETag and Last-Modified 304 responses preserve checked_at and isolate caches by source URL", async () => {
+  let now = NOW;
+  const seenHeaders: Headers[] = [];
+  const background: Promise<unknown>[] = [];
+  const lastModified = "Thu, 22 Oct 2026 09:00:00 GMT";
+  const handle = createHandler({
+    now: () => now,
+    waitUntil: (work) => background.push(work),
+    fetch: async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      seenHeaders.push(headers);
+      if (headers.get("if-none-match") === '"v1"') {
+        return new Response(null, {
+          status: 304,
+          headers: { ETag: '"v1"', "Last-Modified": lastModified },
+        });
+      }
+      return Response.json(metricsDocument("1.2.3", new Date(NOW).toISOString()), {
+        headers: { ETag: '"v1"', "Last-Modified": lastModified },
+      });
+    },
+  });
+  const first = await handle(request("/v1/versions/dalo/github/stable"));
+  assert.equal(first.status, 200);
+  assert.equal(seenHeaders.length, 1);
+  assert.equal(seenHeaders[0]?.get("if-none-match"), null);
+
+  now += 3_600_000;
+  const stale = await handle(request("/v1/versions/dalo/github/stable"));
+  assert.equal(stale.status, 200);
+  assert.equal((await stale.json()).stale, true);
+  await Promise.all(background);
+  assert.equal(seenHeaders.length, 2);
+  assert.equal(seenHeaders[1]?.get("if-none-match"), '"v1"');
+  assert.equal(seenHeaders[1]?.get("if-modified-since"), lastModified);
+
+  const after304 = await handle(request("/v1/versions/palamedes/github/stable"));
+  assert.equal(after304.status, 200);
+  const body = await after304.json();
+  assert.equal(body.stale, true);
+  assert.equal(body.checked_at, new Date(NOW).toISOString());
+  assert.equal(seenHeaders.length, 2, "304 keeps the stale document under failure backoff");
+
+  const otherUrlCalls: string[] = [];
+  const isolated = createHandler({
+    now: () => NOW,
+    url: "https://metrics-alt.example.test/v1/metrics.json",
+    fetch: async (url) => {
+      otherUrlCalls.push(String(url));
+      return Response.json(metricsDocument("9.9.9", new Date(NOW).toISOString()));
+    },
+  });
+  const isolatedRes = await isolated(request("/v1/versions/dalo/github/stable"));
+  assert.equal(isolatedRes.status, 200);
+  assert.equal((await isolatedRes.json()).latest_version, "9.9.9");
+  assert.deepEqual(otherUrlCalls, ["https://metrics-alt.example.test/v1/metrics.json"]);
+});
+
+test("future generatedAt within five minutes is accepted and clamped to now while beyond five minutes is rejected", async () => {
+  for (const skewMs of [120_000, 300_000]) {
+    const handle = createHandler({
+      now: () => NOW,
+      fetch: async () =>
+        Response.json(metricsDocument("1.2.3", new Date(NOW + skewMs).toISOString())),
+    });
+    const response = await handle(request());
+    assert.equal(response.status, 200, `skew ${skewMs}ms should be accepted`);
+    assert.equal(
+      response.headers.get("cache-control"),
+      "public, max-age=0, s-maxage=3600, must-revalidate",
+    );
+    const body = await response.json();
+    assert.equal(body.stale, false);
+    assert.equal(body.checked_at, new Date(NOW).toISOString());
+  }
+
+  let calls = 0;
+  const rejected = createHandler({
+    now: () => NOW,
+    fetch: async () => {
+      calls++;
+      return Response.json(metricsDocument("1.2.3", new Date(NOW + 360_000).toISOString()));
+    },
+  });
+  const response = await rejected(request());
+  assert.equal(response.status, 503);
+  assert.equal(calls, 1, "timestamps beyond the five-minute clock-skew window are not retried");
 });
