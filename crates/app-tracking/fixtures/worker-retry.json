@@ -127,5 +127,95 @@
       "next_failures": 11,
       "delay_ms": 86400000
     }
+  ],
+  "upload_cases": [
+    {
+      "name": "400 count_limit with no-store drops batch permanently",
+      "status": 400,
+      "cache_control": "no-store",
+      "retry_after": null,
+      "body": "{\"schema_version\":1,\"error\":{\"code\":\"count_limit\"}}",
+      "prior_failures": 2,
+      "outcome": "drop_batch",
+      "next_failures": 0,
+      "delay_ms": 0
+    },
+    {
+      "name": "400 count_limit without no-store retries",
+      "status": 400,
+      "cache_control": null,
+      "retry_after": null,
+      "body": "{\"schema_version\":1,\"error\":{\"code\":\"count_limit\"}}",
+      "prior_failures": 0,
+      "outcome": "retry",
+      "next_failures": 1,
+      "delay_ms": 60000
+    },
+    {
+      "name": "400 invalid_request with no-store retries",
+      "status": 400,
+      "cache_control": "no-store",
+      "retry_after": null,
+      "body": "{\"schema_version\":1,\"error\":{\"code\":\"invalid_request\"}}",
+      "prior_failures": 0,
+      "outcome": "retry",
+      "next_failures": 1,
+      "delay_ms": 60000
+    },
+    {
+      "name": "400 non-JSON body with no-store retries",
+      "status": 400,
+      "cache_control": "no-store",
+      "retry_after": null,
+      "body": "Bad Request",
+      "prior_failures": 0,
+      "outcome": "retry",
+      "next_failures": 1,
+      "delay_ms": 60000
+    },
+    {
+      "name": "429 rate_limited honors Retry-After",
+      "status": 429,
+      "cache_control": "no-store",
+      "retry_after": "180",
+      "body": "{\"schema_version\":1,\"error\":{\"code\":\"rate_limited\"}}",
+      "prior_failures": 0,
+      "outcome": "retry",
+      "next_failures": 1,
+      "delay_ms": 180000
+    },
+    {
+      "name": "503 service_unavailable keeps later local backoff",
+      "status": 503,
+      "cache_control": "no-store",
+      "retry_after": "60",
+      "body": "{\"schema_version\":1,\"error\":{\"code\":\"service_unavailable\"}}",
+      "prior_failures": 1,
+      "outcome": "retry",
+      "next_failures": 2,
+      "delay_ms": 300000
+    },
+    {
+      "name": "500 server error caps backoff at one day",
+      "status": 500,
+      "cache_control": "no-store",
+      "retry_after": null,
+      "body": "",
+      "prior_failures": 10,
+      "outcome": "retry",
+      "next_failures": 11,
+      "delay_ms": 86400000
+    },
+    {
+      "name": "network error retries",
+      "status": null,
+      "cache_control": null,
+      "retry_after": null,
+      "body": "",
+      "prior_failures": 0,
+      "outcome": "retry",
+      "next_failures": 1,
+      "delay_ms": 60000
+    }
   ]
 }

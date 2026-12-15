@@ -819,6 +819,10 @@ impl Client {
         values: impl FnOnce() -> Dimensions,
         observe_on_veto: bool,
     ) -> Result<ObservedInvocation, Error> {
+        const DAY_MS: u64 = 86_400_000;
+        let flush_or_clamp_due = |timestamp: u64, next_attempt: u64| {
+            timestamp >= next_attempt || next_attempt > timestamp.saturating_add(DAY_MS)
+        };
         let definition = self.metrics.get(metric).ok_or(Error::Configuration)?;
         if self.is_background_worker() {
             return Ok(ObservedInvocation {
@@ -839,7 +843,8 @@ impl Client {
             let status = self.status_of(store.as_ref().map(|s| &s.state));
             let flush_due = !self.policy.offline
                 && store.as_ref().is_some_and(|s| {
-                    s.state.deleting && now().is_ok_and(|t| t >= s.state.next_attempt)
+                    s.state.deleting
+                        && now().is_ok_and(|t| flush_or_clamp_due(t, s.state.next_attempt))
                 });
             return Ok(ObservedInvocation {
                 recorded: Recorded::Suppressed,
@@ -861,7 +866,7 @@ impl Client {
             let status = self.status_of(Some(&store.state));
             let flush_due = !self.policy.offline
                 && store.state.deleting
-                && timestamp >= store.state.next_attempt;
+                && flush_or_clamp_due(timestamp, store.state.next_attempt);
             return Ok(ObservedInvocation {
                 recorded: Recorded::Suppressed,
                 status,
@@ -877,7 +882,7 @@ impl Client {
             SystemContext::Platform => Some(system::platform_context()),
             SystemContext::Full => Some(self.system.get_or_init(system::detect).clone()),
         };
-        let day = timestamp / 86_400_000;
+        let day = timestamp / DAY_MS;
         if store.state.open.values().any(|row| row.day > day)
             || store.state.batches.iter().any(|batch| batch.day > day)
         {
@@ -929,7 +934,7 @@ impl Client {
         store.save()?;
         let status = self.status_of(Some(&store.state));
         let flush_due = !self.policy.offline
-            && timestamp >= store.state.next_attempt
+            && flush_or_clamp_due(timestamp, store.state.next_attempt)
             && (store.state.deleting
                 || !store.state.batches.is_empty()
                 || !store.state.open.is_empty());

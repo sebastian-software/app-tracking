@@ -11,6 +11,8 @@ struct QueueFile {
     schema_version: u8,
     scope: String,
     generation: u64,
+    #[serde(default)]
+    queue_epoch: u64,
     open: BTreeMap<String, Row>,
     daily_counts: BTreeMap<String, u64>,
     last_invocation_ms: u64,
@@ -24,6 +26,7 @@ struct QueueFileRef<'a> {
     schema_version: u8,
     scope: &'a str,
     generation: u64,
+    queue_epoch: u64,
     open: &'a BTreeMap<String, Row>,
     daily_counts: &'a BTreeMap<String, u64>,
     last_invocation_ms: u64,
@@ -285,16 +288,12 @@ impl Store {
                 meta.durable_last_invocation_ms = state.last_invocation_ms;
                 meta.durable_next_close_ms = state.next_close_ms;
                 meta.durable_dropped = state.dropped_invocations;
-                meta.durable_bytes = Some(if meta.state_had_embedded_open {
-                    Self::serialize_durable(
-                        &mut state,
-                        meta.durable_last_invocation_ms,
-                        meta.durable_next_close_ms,
-                        meta.durable_dropped,
-                    )?
-                } else {
-                    bytes
-                });
+                meta.durable_bytes = Some(Self::serialize_durable(
+                    &mut state,
+                    meta.durable_last_invocation_ms,
+                    meta.durable_next_close_ms,
+                    meta.durable_dropped,
+                )?);
                 state
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::new(scope),
@@ -317,6 +316,7 @@ impl Store {
                     && queue.schema_version == 1
                     && queue.scope == state.scope
                     && queue.generation == state.generation
+                    && queue.queue_epoch == state.queue_epoch
                 {
                     state.open = queue.open;
                     state.daily_counts = queue.daily_counts;
@@ -343,6 +343,7 @@ impl Store {
                 schema_version: 1,
                 scope: &state.scope,
                 generation: state.generation,
+                queue_epoch: state.queue_epoch,
                 open: &state.open,
                 daily_counts: &state.daily_counts,
                 last_invocation_ms: state.last_invocation_ms,
@@ -431,6 +432,7 @@ impl Store {
                 schema_version: 1,
                 scope: &state.scope,
                 generation: state.generation,
+                queue_epoch: state.queue_epoch,
                 open: &state.open,
                 daily_counts: &state.daily_counts,
                 last_invocation_ms: state.last_invocation_ms,

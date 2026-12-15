@@ -33,7 +33,9 @@ import {
 import { endpoint, readBody, request } from "./transport.ts";
 import {
   applyFailureDelay,
+  batchRowCount,
   classifyDeletionResponse,
+  classifyUploadResponse,
   clear,
   closeBatch,
   DAY,
@@ -44,7 +46,6 @@ import {
   loadForPrivacyControl,
   loadPermissionReminder,
   now,
-  parseRetryAfterMs,
   prune,
   random,
   save,
@@ -53,6 +54,7 @@ import {
   type DeletionOutcome,
   type Job,
   type Lease,
+  type UploadOutcome,
   type State,
 } from "./state.ts";
 import {
@@ -1299,11 +1301,15 @@ ${HOSTED_REPORTING_NOTICE}`);
       if (!Object.hasOwn(definitions[this.#options.tool], metric)) fail("Configuration");
       if (this.#veto()) return "suppressed";
       return this.#state(false, async (state) => {
+        const flushOrClampDue = (timestamp: number, nextAttempt: number) =>
+          timestamp >= nextAttempt || nextAttempt > timestamp + DAY;
         if (!state || !this.#allowed(state)) {
           const ts = now();
           observedFlushDue.set(
             this,
-            !this.#options.policy!.offline && !!state?.deleting && ts >= (state?.nextAttempt ?? 0),
+            !this.#options.policy!.offline &&
+              !!state?.deleting &&
+              flushOrClampDue(ts, state.nextAttempt),
           );
           return "suppressed";
         }
@@ -1362,7 +1368,7 @@ ${HOSTED_REPORTING_NOTICE}`);
           observedFlushDue.set(
             this,
             !this.#options.policy!.offline &&
-              timestamp >= state.nextAttempt &&
+              flushOrClampDue(timestamp, state.nextAttempt) &&
               (state.deleting || state.batches.length > 0 || Object.keys(state.open).length > 0),
           );
           return "capacityReached";
@@ -1370,7 +1376,7 @@ ${HOSTED_REPORTING_NOTICE}`);
         state.open[key] = { ...row, count: Number(state.open[key]?.count ?? 0) + 1 };
         observedFlushDue.set(
           this,
-          !this.#options.policy!.offline && timestamp >= state.nextAttempt,
+          !this.#options.policy!.offline && flushOrClampDue(timestamp, state.nextAttempt),
         );
         return "counted";
       });
@@ -1510,7 +1516,7 @@ ${HOSTED_REPORTING_NOTICE}`);
         const deleting = job.batch === "delete";
         let accepted = false;
         let deletionOutcome: DeletionOutcome = { kind: "failed" };
-        let uploadRetryAfterMs: number | undefined;
+        let uploadOutcome: UploadOutcome = { kind: "retry" };
         try {
           const path = deleting ? `/v1/event-installations/${identity.id}` : "/v1/event-batches";
           const connection = await request(
@@ -1538,18 +1544,15 @@ ${HOSTED_REPORTING_NOTICE}`);
               );
               accepted = deletionOutcome.kind === "complete";
             } else {
-              uploadRetryAfterMs = parseRetryAfterMs(
+              uploadOutcome = classifyUploadResponse(
                 response.statusCode,
+                response.headers["cache-control"],
                 response.headers["retry-after"],
+                text,
+                batch!.id,
+                batch!.sha256,
               );
-              if (response.headers["cache-control"] === "no-store" && response.statusCode === 200) {
-                const receipt = JSON.parse(text);
-                accepted =
-                  object(receipt) &&
-                  Object.keys(receipt).sort().join() === "batch_id,payload_sha256" &&
-                  receipt.batch_id === batch!.id &&
-                  receipt.payload_sha256 === batch!.sha256;
-              }
+              accepted = uploadOutcome.kind === "accepted";
             }
           } finally {
             connection.close();
@@ -1587,14 +1590,22 @@ ${HOSTED_REPORTING_NOTICE}`);
             } else {
               applyFailureDelay(state, timestamp, deletionOutcome.retryAfterMs);
             }
-          } else if (accepted) {
+          } else if (uploadOutcome.kind === "accepted") {
             state.failures = 0;
             state.batches = state.batches.filter((pending) => pending.id !== batch!.id);
             state.identity!.lastAcceptedAt = timestamp;
             state.nextAttempt =
               timestamp + (state.batches.length || Object.keys(state.open).length ? 60_000 : DAY);
+          } else if (uploadOutcome.kind === "drop_batch") {
+            if (state.batches[0]?.id === batch!.id) {
+              const [droppedBatch] = state.batches.splice(0, 1);
+              state.dropped += batchRowCount(droppedBatch.body);
+              state.failures = 0;
+              state.job = null;
+              state.nextAttempt = 0;
+            }
           } else {
-            applyFailureDelay(state, timestamp, uploadRetryAfterMs);
+            applyFailureDelay(state, timestamp, uploadOutcome.retryAfterMs);
           }
         });
         return accepted;

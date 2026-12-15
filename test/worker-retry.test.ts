@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   applyFailureDelay,
   classifyDeletionResponse,
+  classifyUploadResponse,
   parseRetryAfterMs,
 } from "../packages/node-client/src/state.ts";
 
@@ -29,6 +30,26 @@ test("shared worker retry contract fixtures match Node retry logic", async () =>
       state.failures = 0;
       state.nextAttempt = ts + Math.max(60_000, outcome.retryAfterMs ?? 60_000);
     } else {
+      applyFailureDelay(state, ts, outcome.retryAfterMs);
+    }
+    assert.equal(state.failures, c.next_failures, c.name);
+    assert.equal(state.nextAttempt - ts, c.delay_ms, c.name);
+  }
+  for (const c of workerRetry.upload_cases) {
+    const outcome = classifyUploadResponse(
+      c.status ?? undefined,
+      c.cache_control ?? undefined,
+      c.retry_after ?? undefined,
+      c.body,
+      "0".repeat(64),
+      "1".repeat(64),
+    );
+    assert.equal(outcome.kind, c.outcome, c.name);
+    const state = { failures: c.prior_failures, nextAttempt: 0 };
+    if (outcome.kind === "drop_batch") {
+      state.failures = 0;
+      state.nextAttempt = ts;
+    } else if (outcome.kind === "retry") {
       applyFailureDelay(state, ts, outcome.retryAfterMs);
     }
     assert.equal(state.failures, c.next_failures, c.name);

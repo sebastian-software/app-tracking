@@ -246,7 +246,8 @@ fn prolonged_state_contention_leaves_the_handoff_pending() {
 #[test]
 fn shared_worker_retry_contract_fixtures() {
     use super::{
-        DeletionOutcome, apply_failure_delay, classify_deletion_response, parse_retry_after_ms,
+        DeletionOutcome, UploadOutcome, apply_failure_delay, classify_deletion_response,
+        classify_upload_response, parse_retry_after_ms,
     };
     let contract: Value =
         serde_json::from_str(include_str!("../../../fixtures/worker-retry.json")).unwrap();
@@ -278,6 +279,39 @@ fn shared_worker_retry_contract_fixtures() {
             }
             DeletionOutcome::Failed { retry_after_ms } => (
                 "failed",
+                apply_failure_delay(&mut failures, timestamp, retry_after_ms),
+            ),
+        };
+        assert_eq!(kind, case["outcome"].as_str().unwrap(), "{case}");
+        assert_eq!(
+            failures as u64,
+            case["next_failures"].as_u64().unwrap(),
+            "{case}"
+        );
+        assert_eq!(
+            next_attempt - timestamp,
+            case["delay_ms"].as_u64().unwrap(),
+            "{case}"
+        );
+    }
+    let batch_id = "0".repeat(64);
+    let sha256 = "1".repeat(64);
+    for case in contract["upload_cases"].as_array().unwrap() {
+        let status = case["status"].as_u64().map(|v| v as u16);
+        let cache_control = case["cache_control"].as_str();
+        let retry_after = case["retry_after"].as_str();
+        let body = case["body"].as_str().unwrap();
+        let outcome =
+            classify_upload_response(status, cache_control, retry_after, body, &batch_id, &sha256);
+        let mut failures = case["prior_failures"].as_u64().unwrap() as u32;
+        let (kind, next_attempt) = match outcome {
+            UploadOutcome::Accepted => ("accepted", timestamp),
+            UploadOutcome::DropBatch => {
+                failures = 0;
+                ("drop_batch", timestamp)
+            }
+            UploadOutcome::Retry { retry_after_ms } => (
+                "retry",
                 apply_failure_delay(&mut failures, timestamp, retry_after_ms),
             ),
         };
@@ -421,4 +455,231 @@ fn deletion_acknowledgement_is_generation_checked() {
     let store = Store::open(&client, false).unwrap().unwrap();
     assert!(store.state.deleting);
     assert!(store.state.identity.is_some());
+}
+
+#[test]
+fn quota_rejected_day_batch_drops_and_allows_next_day_while_ambiguous_errors_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let client = Client::registered(&origin, root.path(), "ferriki", "1.0.0").unwrap();
+    client.set_opt_in(true).unwrap();
+
+    // Record open rows spanning two UTC days: yesterday (count 3) and today (count 2).
+    let today = super::super::now().unwrap() / 86_400_000;
+    let yesterday = today - 1;
+    assert_eq!(
+        client
+            .record("language.use", || {
+                [
+                    ("language".into(), "rust".into()),
+                    ("source".into(), "explicit".into()),
+                ]
+                .into()
+            })
+            .unwrap(),
+        super::super::Recorded::Counted
+    );
+    assert_eq!(
+        client
+            .record("language.use", || {
+                [
+                    ("language".into(), "python".into()),
+                    ("source".into(), "explicit".into()),
+                ]
+                .into()
+            })
+            .unwrap(),
+        super::super::Recorded::Counted
+    );
+    {
+        let mut store = Store::open(&client, false).unwrap().unwrap();
+        let rows: Vec<_> = store.state.open.values().cloned().collect();
+        store.state.open.clear();
+        for mut row in rows {
+            if row.dimensions.get("language").map(String::as_str) == Some("rust") {
+                row.day = yesterday;
+                row.count = 3;
+            } else {
+                row.day = today;
+                row.count = 2;
+            }
+            let mut one = row.clone();
+            one.count = 1;
+            let key = serde_json::to_string(&one).unwrap();
+            store.state.open.insert(key, row);
+        }
+        store.save().unwrap();
+    }
+
+    // Schedule seals ONLY the earliest UTC day (yesterday), keeping today's row in open.
+    let mut nonce = String::new();
+    assert!(
+        client
+            .schedule(|value| {
+                nonce = value.into();
+                Ok(())
+            })
+            .unwrap()
+    );
+    let day1_batch_id = {
+        let store = Store::open(&client, false).unwrap().unwrap();
+        assert_eq!(store.state.batches.len(), 1);
+        assert_eq!(store.state.batches[0].day, yesterday);
+        assert_eq!(store.state.open.len(), 1);
+        assert_eq!(store.state.open.values().next().unwrap().day, today);
+        store.state.batches[0].id.clone()
+    };
+
+    let run_upload = |nonce: &str, response_head: &str, response_body: &str| {
+        let mut worker = Worker::start(root.path(), &origin, nonce);
+        let (mut socket, headers, body) = request(&listener);
+        assert!(headers.starts_with("POST /v1/event-batches "));
+        write!(
+            socket,
+            "{response_head}Content-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+            response_body.len()
+        )
+        .unwrap();
+        drop(socket);
+        (worker.finish(), body)
+    };
+
+    // Ambiguous / retryable responses preserve batch 1 immutably for retry:
+    // 1. 400 count_limit WITHOUT Cache-Control: no-store
+    let (res, body) = run_upload(
+        &nonce,
+        "HTTP/1.1 400 Bad Request\r\n",
+        "{\"schema_version\":1,\"error\":{\"code\":\"count_limit\"}}",
+    );
+    assert_eq!(res, json!({"accepted": false}));
+    let sent: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(sent["batch_id"], day1_batch_id);
+    assert_eq!(sent["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(sent["rows"][0]["day"], yesterday);
+    {
+        let mut store = Store::open(&client, false).unwrap().unwrap();
+        assert_eq!(store.state.batches.len(), 1);
+        assert_eq!(store.state.batches[0].id, day1_batch_id);
+        assert_eq!(store.state.dropped, 0);
+        assert_eq!(store.state.failures, 1);
+        store.state.next_attempt = 0;
+        store.save().unwrap();
+    }
+
+    // 2. 400 invalid_request WITH Cache-Control: no-store
+    assert!(
+        client
+            .schedule(|value| {
+                nonce = value.into();
+                Ok(())
+            })
+            .unwrap()
+    );
+    let (res, _) = run_upload(
+        &nonce,
+        "HTTP/1.1 400 Bad Request\r\nCache-Control: no-store\r\n",
+        "{\"schema_version\":1,\"error\":{\"code\":\"invalid_request\"}}",
+    );
+    assert_eq!(res, json!({"accepted": false}));
+    {
+        let mut store = Store::open(&client, false).unwrap().unwrap();
+        assert_eq!(store.state.batches[0].id, day1_batch_id);
+        assert_eq!(store.state.dropped, 0);
+        assert_eq!(store.state.failures, 2);
+        store.state.next_attempt = 0;
+        store.save().unwrap();
+    }
+
+    // 3. 429 rate_limited and 503 service_unavailable keep batch 1 immutable.
+    for (head, body_text, expected_failures) in [
+        (
+            "HTTP/1.1 429 Too Many Requests\r\nCache-Control: no-store\r\nRetry-After: 60\r\n",
+            "{\"schema_version\":1,\"error\":{\"code\":\"rate_limited\"}}",
+            3,
+        ),
+        (
+            "HTTP/1.1 503 Service Unavailable\r\nCache-Control: no-store\r\nRetry-After: 60\r\n",
+            "{\"schema_version\":1,\"error\":{\"code\":\"service_unavailable\"}}",
+            4,
+        ),
+    ] {
+        assert!(
+            client
+                .schedule(|value| {
+                    nonce = value.into();
+                    Ok(())
+                })
+                .unwrap()
+        );
+        let (res, _) = run_upload(&nonce, head, body_text);
+        assert_eq!(res, json!({"accepted": false}));
+        let mut store = Store::open(&client, false).unwrap().unwrap();
+        assert_eq!(store.state.batches[0].id, day1_batch_id);
+        assert_eq!(store.state.dropped, 0);
+        assert_eq!(store.state.failures, expected_failures);
+        store.state.next_attempt = 0;
+        store.save().unwrap();
+    }
+
+    // 4. Permanent 400 count_limit WITH Cache-Control: no-store drops batch 1,
+    //    adds its row counts (3) to dropped, resets failures & next_attempt to 0.
+    assert!(
+        client
+            .schedule(|value| {
+                nonce = value.into();
+                Ok(())
+            })
+            .unwrap()
+    );
+    let (res, _) = run_upload(
+        &nonce,
+        "HTTP/1.1 400 Bad Request\r\nCache-Control: no-store\r\n",
+        "{\"schema_version\":1,\"error\":{\"code\":\"count_limit\"}}",
+    );
+    assert_eq!(res, json!({"accepted": false}));
+    {
+        let store = Store::open(&client, false).unwrap().unwrap();
+        assert!(store.state.batches.is_empty());
+        assert_eq!(store.state.dropped, 3);
+        assert_eq!(store.state.failures, 0);
+        assert!(store.state.job.is_none());
+        assert_eq!(store.state.next_attempt, 0);
+        assert_eq!(store.state.open.len(), 1);
+    }
+
+    // 5. Next schedule immediately seals today's row and uploads it cleanly!
+    assert!(
+        client
+            .schedule(|value| {
+                nonce = value.into();
+                Ok(())
+            })
+            .unwrap()
+    );
+    let mut worker = Worker::start(root.path(), &origin, &nonce);
+    let (mut socket, headers, body) = request(&listener);
+    assert!(headers.starts_with("POST /v1/event-batches "));
+    let day2_batch: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(day2_batch["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(day2_batch["rows"][0]["day"], today);
+    assert_eq!(day2_batch["rows"][0]["count"], 2);
+    let receipt = json!({
+        "batch_id": day2_batch["batch_id"],
+        "payload_sha256": hash(body.as_bytes()),
+    })
+    .to_string();
+    write!(
+        socket,
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{receipt}",
+        receipt.len()
+    )
+    .unwrap();
+    drop(socket);
+    assert_eq!(worker.finish(), json!({"accepted": true}));
+
+    let status = client.status().unwrap();
+    assert_eq!(status.queued_batches, 0);
+    assert_eq!(status.open_dimensions, 0);
+    assert_eq!(status.dropped, 3);
 }
