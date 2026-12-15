@@ -21,6 +21,25 @@ export function withAdvisoryLock(url: string, key: number, work: () => Promise<v
   if (!Number.isSafeInteger(key)) throw new Error("Invalid advisory lock key");
   return withLockedSQL(url, `SELECT pg_advisory_xact_lock(${key});`, work);
 }
+export function withEventInstallationLock(
+  url: string,
+  tool: string,
+  id: string,
+  work: () => Promise<void>,
+) {
+  return withLockedSQL(
+    url,
+    `SELECT pg_advisory_xact_lock(hashtextextended('app-tracking-events-v1:'||${quote(tool)}||':'||${quote(id)},0));`,
+    work,
+  );
+}
+export function withServicePairLock(url: string, tool: string, work: () => Promise<void>) {
+  return withLockedSQL(
+    url,
+    `SELECT pg_advisory_xact_lock(741391623,hashtext(${quote(tool)}||':'||((statement_timestamp() AT TIME ZONE 'UTC')::date-date '2000-01-01')::text));`,
+    work,
+  );
+}
 async function withLockedSQL(url: string, statement: string, work: () => Promise<void>) {
   let readyResolve!: () => void, readyReject!: (e: Error) => void;
   const ready = new Promise<void>((resolve, reject) => {

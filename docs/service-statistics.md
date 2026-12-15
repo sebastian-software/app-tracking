@@ -17,8 +17,10 @@ the running stable version. Rust and Node send `<Product>/<version>` (using the
 tool's canonical product token, e.g., `Palamedes/2.1.1`, `Dalo/1.4.2`,
 `Ardo/0.9.0`) when service statistics are allowed. The service accepts only that
 exact User-Agent shape for the requested route's tool and three canonical
-decimal version components from 0 to 9999. Older clients, mismatched products,
-prereleases, and custom build metadata are excluded from the version breakdown.
+decimal version components; storage further enforces plausible release bounds
+(`0.0.1` through `99.99.999`, excluding `0.0.0`) before recording a version
+bucket. Older clients, mismatched products, prereleases, implausible version
+numbers, and custom build metadata are excluded from the version breakdown.
 
 Eligible clients also attach the OS platform and version, for example
 `Dalo/1.4.2 (macos/15.5)` or `Palamedes/2.1.1 (macos/15.5)`. The OS breakdown
@@ -45,9 +47,18 @@ aggregates do not retain environment values or CI provider labels. CLIs can
 check for updates silently in CI using a short-lived detached background worker
 (`cli::UPDATE_WORKER_ARGUMENT`) and a separate CI cache (`UpdateClient::for_ci`).
 
-Each daily group caps at one trillion requests. Each per-tool breakdown has
-at most 128 distinct buckets per UTC day. The base route count still includes
-otherwise eligible requests when a limit is reached. Counters are
+Each daily group caps at one trillion requests. Each per-tool breakdown
+(version, platform, and context) has at most 128 distinct buckets per UTC day,
+and repository–device tracking accepts at most 4,096 distinct pairs per tool
+per UTC day. These daily caps are **first come, first served**: once a day's
+128 buckets or 4,096 pairs are filled (including by unusual or unauthenticated
+client-supplied values within the accepted syntax), additional distinct values
+for that UTC day are not recorded in that breakdown while already-seen buckets
+and the base route count continue to increment. Optional breakdown writes run
+in isolated subtransactions so lock contention or a statement timeout on a
+breakdown never rolls back the base route counter, and already-recorded
+repository–device pairs short-circuit via an existence check before taking the
+per-tool cap lock. Counters are
 retained for 24 calendar months, excluded from reads on expiry, and removed by bounded
 maintenance. These service groups contain no individual history to link or
 delete. They do not enter monthly history, cross-tool profiles, or public-usage
@@ -173,8 +184,13 @@ preserving legacy `count_palamedes_*` functions during rollout/rollback. Runtime
 gets constrained writes via `count_version_request_v1` and
 `count_tool_service_request_v1` (plus legacy `count_palamedes_*` wrappers).
 Reporting gets only the aggregate read `admin_service_requests_v1`.
-Neither gets table access or the other role's capability. The migration also
-prevents opt-out event definitions from selecting device/project collectors.
+Neither gets table access or the other role's capability. Migration `0013`
+prevents opt-out event definitions from selecting device/project collectors,
+and migration `0022-storage-ingestion-maintenance-hardening.sql` adds
+subtransaction isolation, fast-path pair lookups, and tighter version bounds for
+`count_tool_service_request_v1`, as well as silent drops when a shared tool-wide
+opt-out baseline event quota is exhausted so legitimate clients are not errored
+with `count_limit`.
 
 1. Publish the [English](https://sebastian-software.com/privacy#tool-version-statistics)
    and [German](https://sebastian-software.de/privacy#tool-version-statistics)

@@ -314,7 +314,7 @@ export async function ingestionIntegration(admin: string, runtime: string) {
     await expect(await register(b), 410, "installation_expired");
     await psql(
       runtime,
-      `SELECT app_tracking.revoke_installation('dalo',${q(a.id)},${q(await sha256(`app-tracking-token-v1\n${a.id}\n${a.token}`))})`,
+      `SELECT app_tracking.delete_installation_v1('dalo',${q(a.id)},${q(await sha256(`app-tracking-token-v1\n${a.id}\n${a.token}`))})`,
     );
     await expect(await post(a, data), 410, "installation_revoked");
     await expect(await register(a), 410, "installation_revoked");

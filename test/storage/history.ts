@@ -7,6 +7,7 @@ import {
   checkedPublicUsage,
   type HistoryQuery,
 } from "../../src/reporting/history.ts";
+import { uuid7 } from "./fixture.ts";
 
 export async function historyIntegration(admin: string, runtime: string, reporter: string) {
   if (!["localhost", "127.0.0.1", "[::1]"].includes(new URL(admin).hostname))
@@ -24,6 +25,7 @@ export async function historyIntegration(admin: string, runtime: string, reporte
   const oldMonth = await sql("SELECT (date_trunc('month',CURRENT_DATE)-interval '6 months')::date");
   const ids = Array.from({ length: 20 }, () => randomBytes(32).toString("hex"));
   const outsider = randomBytes(32).toString("hex");
+  const legacyId = uuid7();
   const token = "a".repeat(64);
   const finalize = () =>
     sql(
@@ -169,6 +171,45 @@ export async function historyIntegration(admin: string, runtime: string, reporte
     assert.equal(
       (await publicChoice(ids[0]!, true, permissionAt, "b".repeat(64))).error,
       "unauthorized",
+    );
+    // Legacy permission lookups validate UUID format and use UUID primary-key lookups (#183).
+    assert.equal(
+      JSON.parse(
+        await psql(
+          runtime,
+          `SELECT app_tracking.set_history_permission_v1('dalo','legacy','not-a-uuid',${q(token)},true,${permissionAt})`,
+        ),
+      ).error,
+      "invalid_request",
+    );
+    assert.equal(
+      JSON.parse(
+        await psql(
+          runtime,
+          `SELECT app_tracking.set_public_permission_v1('dalo','legacy','not-a-uuid',${q(token)},true,${permissionAt})`,
+        ),
+      ).error,
+      "invalid_request",
+    );
+    await sql(`INSERT INTO app_tracking.reporting_installations(tool_id,installation_id,token_hash,consent_revision,consented_at,mode,last_activity_at)
+      VALUES('dalo',${q(legacyId)},${q(token)},'telemetry-v1',clock_timestamp(),'local',clock_timestamp())`);
+    assert.equal(
+      JSON.parse(
+        await psql(
+          runtime,
+          `SELECT app_tracking.set_history_permission_v1('dalo','legacy',${q(legacyId)},${q(token)},true,${permissionAt})`,
+        ),
+      ).status,
+      "updated",
+    );
+    assert.equal(
+      JSON.parse(
+        await psql(
+          runtime,
+          `SELECT app_tracking.set_public_permission_v1('dalo','legacy',${q(legacyId)},${q(token)},true,${permissionAt})`,
+        ),
+      ).status,
+      "updated",
     );
     for (const id of ids)
       assert.equal((await publicChoice(id, true, permissionAt)).status, "updated");
@@ -355,7 +396,7 @@ export async function historyIntegration(admin: string, runtime: string, reporte
       "UPDATE app_tracking.history_policy_v1 SET enabled=false,public_enabled=false,coverage_from=NULL,review_reference=NULL,public_coverage_from=NULL WHERE singleton; DELETE FROM app_tracking.history_periods_v1; DELETE FROM app_tracking.public_periods_v1;",
     );
     await sql(
-      `DELETE FROM app_tracking.event_batches_v1 WHERE installation_id IN (${[...ids, outsider].map(q).join(",")}); DELETE FROM app_tracking.event_installations_v1 WHERE installation_id IN (${[...ids, outsider].map(q).join(",")});`,
+      `DELETE FROM app_tracking.event_batches_v1 WHERE installation_id IN (${[...ids, outsider].map(q).join(",")}); DELETE FROM app_tracking.event_installations_v1 WHERE installation_id IN (${[...ids, outsider].map(q).join(",")}); DELETE FROM app_tracking.reporting_installations WHERE tool_id='dalo' AND installation_id=${q(legacyId)}; DELETE FROM app_tracking.history_permissions_v1 WHERE tool_id='dalo' AND stream='legacy' AND installation_id=${q(legacyId)}; DELETE FROM app_tracking.public_permissions_v1 WHERE tool_id='dalo' AND stream='legacy' AND installation_id=${q(legacyId)};`,
     );
   }
 }

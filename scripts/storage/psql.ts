@@ -1,10 +1,18 @@
 import { execFile } from "node:child_process";
 
+export interface PsqlOptions {
+  statementTimeoutMs?: number;
+  timeoutMs?: number;
+}
+
 // Keep the connection string/password out of argv, errors, and CI output.
-export function psqlEnvironment(url: string): NodeJS.ProcessEnv {
+export function psqlEnvironment(url: string, options?: PsqlOptions): NodeJS.ProcessEnv {
   const parsed = new URL(url);
   if (!["postgres:", "postgresql:"].includes(parsed.protocol))
     throw new Error("Invalid database URL");
+  const statementTimeoutMs = options?.statementTimeoutMs ?? 10_000;
+  if (!Number.isInteger(statementTimeoutMs) || statementTimeoutMs < 1)
+    throw new Error("Invalid statement timeout");
   const local = ["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname);
   const plaintext = local && parsed.searchParams.get("sslmode") === "disable";
   return {
@@ -17,17 +25,19 @@ export function psqlEnvironment(url: string): NodeJS.ProcessEnv {
     PGSSLMODE: plaintext ? "disable" : "verify-full",
     PGSSLROOTCERT: plaintext ? undefined : process.env.PGSSLROOTCERT || "system",
     PGCONNECT_TIMEOUT: "10",
-    PGOPTIONS: "-c timezone=UTC -c statement_timeout=10000",
+    PGOPTIONS: `-c timezone=UTC -c statement_timeout=${statementTimeoutMs}`,
   };
 }
-export function psql(url: string, sql: string): Promise<string> {
+export function psql(url: string, sql: string, options?: PsqlOptions): Promise<string> {
+  const timeoutMs = options?.timeoutMs ?? 30_000;
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1) throw new Error("Invalid process timeout");
   return new Promise((resolve, reject) => {
     const child = execFile(
       "psql",
       ["-X", "-qAt", "-v", "ON_ERROR_STOP=1"],
       {
-        env: psqlEnvironment(url),
-        timeout: 30_000,
+        env: psqlEnvironment(url, options),
+        timeout: timeoutMs,
         maxBuffer: 1024 * 1024,
       },
       (error, stdout, stderr) => {

@@ -66,11 +66,27 @@ Configure runtime/proof login defaults to `statement_timeout='2500ms'` and
 `lock_timeout='1500ms'` before applying function grants. Each login can set
 its own defaults with `ALTER ROLE CURRENT_USER SET ...`; the scoped migrator
 needs no cluster-wide role-administration permission. `grant-runtime.ts`
-checks these defaults and rejects privileged/inherited runtime roles.
+checks these defaults, revokes the superseded v0 proof functions
+(`register_installation`, `accept_batch`, `revoke_installation`) from the
+runtime role, and rejects privileged, inherited, table-privileged, or
+out-of-allowlist runtime roles (including any EXECUTE on reporting,
+maintenance, or configuration functions). Temporary proof runs grant the v0
+functions only for the proof role via `grantProof` and revoke them on teardown.
+
+Scheduled retention and operations checks can run under a dedicated
+least-privilege maintenance login instead of the migration credential.
+`grant-maintenance.ts` verifies that the maintenance role has no superuser or
+DDL flags, no inherited role memberships, no direct table privileges, and no
+EXECUTE outside the bounded maintenance and operations functions
+(`maintain_v1`, `maintain_events_v1`, `maintain_service_requests_v1`,
+`maintain_history_v1`, `maintain_profiles_v1`, and `operations_health_v1`).
+`run-retention.ts` and `check-operations.ts` prefer `MAINTENANCE_DATABASE_URL`
+when set and fall back to `MIGRATION_DATABASE_URL`.
 
 ```sh
 MIGRATION_DATABASE_URL=... MIGRATION_OWNER_ROLE=app_tracking_owner pnpm db:migrate
 MIGRATION_DATABASE_URL=... RUNTIME_ROLE=... node scripts/storage/grant-runtime.ts
+MIGRATION_DATABASE_URL=... MAINTENANCE_ROLE=... node scripts/storage/grant-maintenance.ts
 ```
 
 The migration runner validates the owner name before `SET LOCAL ROLE`.
@@ -85,13 +101,19 @@ verification with the system trust store (`PGSSLROOTCERT=system`), unless an
 explicit trusted CA file is supplied through that environment variable.
 Only disposable local PostgreSQL tests use `sslmode=disable` on loopback.
 
-The migration runner holds one transaction/advisory lock while checking the
-version/SHA-256 journal and applying pending files. Existing migrations are
-immutable after release. Add a new numbered migration for a later change.
-A checksum mismatch or failed DDL rolls back; applying the same set again is
-safe. The journal and schema belong to the stable application owner; the migrator
-manages them through its owner membership. Runtime has no ownership.
-Roll forward schema changes; an application-bundle rollback does not undo data.
+The migration runner inspects the version/SHA-256 journal in one short
+transaction under its advisory lock, verifies all already-applied checksums,
+and then applies and commits each pending migration file in its own
+transaction with migration-sized statement and process timeouts (60 s / 120 s).
+Existing migrations are immutable after release. Add a new numbered migration
+for a later change, and use `ADD CONSTRAINT ... NOT VALID` followed by
+`VALIDATE CONSTRAINT` for new table checks so DDL avoids holding long
+`ACCESS EXCLUSIVE` locks. A checksum mismatch aborts before pending files run;
+a failed migration rolls back only that file while preserving earlier committed
+migrations, so re-running is safe and resumable. The journal and schema belong
+to the stable application owner; the migrator manages them through its owner
+membership. Runtime and maintenance roles have no ownership. Roll forward
+schema changes; an application-bundle rollback does not undo data.
 
 Functions use `SECURITY DEFINER` with a fixed `pg_catalog` search path and
 schema-qualified objects. Public execution is revoked. Runtime role defaults
