@@ -32,8 +32,10 @@ back to the migration credential while that `production` secret doesn't exist.
 `run-retention.ts` and `check-operations.ts` treat an empty value as unset.
 The maintenance login's role, named by `MAINTENANCE_ROLE` when running
 `grant-maintenance.ts`, can execute only the bounded maintenance and
-operations-health functions. After creating the secret, verify both scheduled
-runs, then remove the fallback. It cannot run schema
+operations-health functions. After creating the secret, confirm that a
+scheduled run of each workflow reached and passed its database step (an
+`operations` run skips its database check while telemetry is disabled), then
+remove the fallback. It cannot run schema
 changes or history recovery, which stay with the migration credential. See the
 [storage proof runbook](storage-proof.md) for setup.
 
