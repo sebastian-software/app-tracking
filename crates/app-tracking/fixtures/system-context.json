@@ -1,6 +1,7 @@
 {
   "numeric_version": [
     { "name": "plain semver", "input": "15.4.1", "expected": "15.4.1" },
+    { "name": "macOS product version with newline", "input": "26.2\n", "expected": "26.2" },
     {
       "name": "kernel suffix stripped",
       "input": "6.12.3-private-host-build",

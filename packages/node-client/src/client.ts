@@ -180,6 +180,40 @@ export function inspectClientPreviewReadOnly(
 /** @internal Tracks whether the last `record()` observed a due delivery or deletion. */
 export const observedFlushDue = new WeakMap<Client, boolean>();
 
+/** @internal Reporting status read by the last `record()` or vetoed invocation observation. */
+export const observedStatus = new WeakMap<Client, Status>();
+
+const vetoedObservers = new WeakMap<Client, () => Promise<void>>();
+
+/** @internal Observe a vetoed CLI invocation read-only: its status and whether a deletion is due. */
+export function observeVetoedInvocation(client: Client): Promise<void> {
+  const observe = vetoedObservers.get(client);
+  if (!observe) fail("State");
+  return observe();
+}
+
+const LOCK_WAIT_MS = 500;
+
+async function lockWithin(path: string, waitMs: number): Promise<Lease> {
+  const deadline = performance.now() + waitMs;
+  for (;;) {
+    try {
+      return await lock(path);
+    } catch (error) {
+      if (
+        !(error instanceof TrackingError) ||
+        error.code !== "Busy" ||
+        performance.now() >= deadline
+      )
+        throw error;
+      await delay(5);
+    }
+  }
+}
+
+const flushOrClampDue = (timestamp: number, nextAttempt: number) =>
+  timestamp >= nextAttempt || nextAttempt > timestamp + DAY;
+
 /** @internal Build a client bound to personal (non-CI) state regardless of CI
  * environment detection. Only for withdrawals, disabling, and deletion. */
 export function personalStateClient(options: ClientOptions): Client {
@@ -245,6 +279,7 @@ export class Client {
       status: () => this.#statusWithSave(false),
       preview: () => this.#previewWithSave(false),
     });
+    vetoedObservers.set(this, () => this.#observeVetoed());
   }
 
   #veto(): boolean {
@@ -302,22 +337,9 @@ export class Client {
       await release();
     }
   }
-  async #lock(path: string, wait = false): Promise<Lease> {
-    const deadline = performance.now() + (this.#worker || wait ? 500 : 0);
-    for (;;) {
-      try {
-        return await lock(path);
-      } catch (error) {
-        if (
-          !(error instanceof TrackingError) ||
-          error.code !== "Busy" ||
-          performance.now() >= deadline
-        )
-          throw error;
-        // Workers and prompt claims wait briefly for foreground state writes.
-        await delay(5);
-      }
-    }
+  #lock(path: string, wait = false): Promise<Lease> {
+    // Workers and prompt claims wait briefly for foreground state writes.
+    return lockWithin(path, this.#worker || wait ? LOCK_WAIT_MS : 0);
   }
   async #network<T>(
     create: boolean,
@@ -338,26 +360,39 @@ export class Client {
     if (!value.deleting && !this.#allowed(value)) clear(value);
     return value;
   }
+  #statusOf(state: State): Status {
+    return {
+      decision: state.optIn === null ? "undecided" : state.optIn ? "granted" : "declined",
+      optIn: state.optIn === true,
+      collectOptIn: this.#allowed(state),
+      disabled: state.disabled,
+      deletionPending: state.deleting,
+      openDimensions: Object.keys(state.open).length,
+      queuedBatches: state.batches.length,
+      dropped: state.dropped,
+    };
+  }
   #statusWithSave(persist: boolean): Promise<Status> {
+    return this.#queue(() =>
+      this.#state(false, (stored) => this.#statusOf(this.#inspect(stored)), false, false, !persist),
+    );
+  }
+  /** Like Rust's vetoed observation: read-only, and a flush is due only for a due deletion. */
+  #observeVetoed(): Promise<void> {
     return this.#queue(() =>
       this.#state(
         false,
         (stored) => {
-          const state = this.#inspect(stored);
-          return {
-            decision: state.optIn === null ? "undecided" : state.optIn ? "granted" : "declined",
-            optIn: state.optIn === true,
-            collectOptIn: this.#allowed(state),
-            disabled: state.disabled,
-            deletionPending: state.deleting,
-            openDimensions: Object.keys(state.open).length,
-            queuedBatches: state.batches.length,
-            dropped: state.dropped,
-          };
+          const flushDue =
+            !this.#options.policy!.offline &&
+            !!stored?.deleting &&
+            flushOrClampDue(now(), stored.nextAttempt);
+          observedStatus.set(this, this.#statusOf(this.#inspect(stored)));
+          observedFlushDue.set(this, flushDue);
         },
+        true,
         false,
-        false,
-        !persist,
+        true,
       ),
     );
   }
@@ -427,6 +462,7 @@ export class Client {
       );
       if (!enabled) await removeProjectCache(this.#directory);
       observedFlushDue.delete(this);
+      observedStatus.delete(this);
     });
   }
   /** Enable or disable reporting in saved local state; disabling discards unsent data and withdraws additional permissions. */
@@ -455,6 +491,7 @@ export class Client {
       );
       if (disabled) await removeProjectCache(this.#directory);
       observedFlushDue.delete(this);
+      observedStatus.delete(this);
     });
   }
   /** Disable collection, discard unsent data, and queue authenticated deletion. */
@@ -484,6 +521,7 @@ export class Client {
       );
       await removeProjectCache(this.#directory);
       observedFlushDue.delete(this);
+      observedStatus.delete(this);
     });
   }
   #permission(state: State | undefined, reconsider = false): PermissionOutcome | undefined {
@@ -1301,10 +1339,9 @@ ${HOSTED_REPORTING_NOTICE}`);
       if (!Object.hasOwn(definitions[this.#options.tool], metric)) fail("Configuration");
       if (this.#veto()) return "suppressed";
       return this.#state(false, async (state) => {
-        const flushOrClampDue = (timestamp: number, nextAttempt: number) =>
-          timestamp >= nextAttempt || nextAttempt > timestamp + DAY;
         if (!state || !this.#allowed(state)) {
           const ts = now();
+          observedStatus.set(this, this.#statusOf(state ?? empty(this.#scope)));
           observedFlushDue.set(
             this,
             !this.#options.policy!.offline &&
@@ -1365,6 +1402,7 @@ ${HOSTED_REPORTING_NOTICE}`);
           (!Object.hasOwn(state.open, key) && Object.keys(state.open).length >= 4096)
         ) {
           state.dropped++;
+          observedStatus.set(this, this.#statusOf(state));
           observedFlushDue.set(
             this,
             !this.#options.policy!.offline &&
@@ -1374,6 +1412,7 @@ ${HOSTED_REPORTING_NOTICE}`);
           return "capacityReached";
         }
         state.open[key] = { ...row, count: Number(state.open[key]?.count ?? 0) + 1 };
+        observedStatus.set(this, this.#statusOf(state));
         observedFlushDue.set(
           this,
           !this.#options.policy!.offline && flushOrClampDue(timestamp, state.nextAttempt),
@@ -1623,7 +1662,7 @@ ${HOSTED_REPORTING_NOTICE}`);
  * directory, even when CI environment variables are set. Never exported
  * publicly or used for CI reporting collection.
  */
-export async function inspectPersonalStatus(options: ClientOptions): Promise<Status> {
+export async function inspectPersonalStatus(options: ClientOptions, waitMs = 0): Promise<Status> {
   if (
     !options ||
     typeof options.stateRoot !== "string" ||
@@ -1669,7 +1708,7 @@ export async function inspectPersonalStatus(options: ClientOptions): Promise<Sta
     };
   };
   if (!(await directory(dir, false))) return toStatus(empty(scope));
-  const release = await lock(statePath(dir));
+  const release = await lockWithin(statePath(dir), waitMs);
   try {
     const stored = await load(statePath(dir), scope, options.tool, metricScope);
     const state = stored ?? empty(scope);

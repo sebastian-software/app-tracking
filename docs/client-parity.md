@@ -123,7 +123,7 @@ Both clients also offer directory-based project resolution (`Client::with_projec
 
 ## Legacy stream coordination in `CliClient`
 
-Rust's `CliClient::with_legacy_stream` and `cli::handle_legacy_worker` coordinate the unified reporting stream with a legacy `telemetry-v1` stream in a single reporting state access, and expose the observed `ServiceStatisticsPolicy` so hosts do not reopen state files for update checks or reminders. Both Rust and Node `CliClient::complete` skip `flush_in_background` / `flushInBackground` when `record_invocation` / `recordInvocation` already observed that no delivery or deletion is due. Node has no legacy `telemetry-v1` stream.
+Rust's `CliClient::with_legacy_stream` and `cli::handle_legacy_worker` coordinate the unified reporting stream with a legacy `telemetry-v1` stream in a single reporting state access, and expose the observed `ServiceStatisticsPolicy` so hosts do not reopen state files for update checks or reminders. Both Rust and Node `CliClient::complete` skip `flush_in_background` / `flushInBackground` when `record_invocation` / `recordInvocation` already observed that no delivery or deletion is due. Under a reporting veto (`DO_NOT_TRACK`, a host disable, or unconfigured CI), both observe saved state read-only and flush only a due pending deletion. Node's `CliClient.checkForUpdates` likewise derives service statistics from the status `recordInvocation` already read, and consults saved state only when an update request is due, so a concurrent update check does not contend with the invocation count for `state.json.lock`. Node has no legacy `telemetry-v1` stream.
 
 ## Worker retries, batch caps, withdrawal confirmation, and clock rollback
 
@@ -182,6 +182,10 @@ short local reads and writes, never across 5-second HTTP sync or reset requests:
   `proper-lockfile`, so importing the package installs no signal listeners and
   does not patch `node:fs` or `process.emit`. Atomic renames retry transient
   `EPERM`/`EBUSY`/`EACCES` errors with bounded backoff for Windows stability.
+  A lease is stale when its `mtime` is more than 30 seconds old or more than
+  30 seconds in the future, so a lock left behind by a process that died before
+  a backward clock correction does not block state access until the clock
+  catches up. Rust's OS locks are released when the holding process exits.
 - **Worker launch environments (Node):** `flushInBackground()` sets
   `ELECTRON_RUN_AS_NODE=1` under Electron, refuses Node SEA (`node:sea`) with
   `Background`, and checks that `worker.cjs` exists before claiming a job so
@@ -273,7 +277,17 @@ released v1 behavior.
 - **`CliClient` withdrawal return types:** Rust's `CliClient::withdraw_reporting`
   and `disable_reporting` return `Result<Status, Error>`; Node's
   `CliClient.withdrawReporting` and `disableReporting` return
-  `Promise<CliStatus>`.
+  `Promise<CliStatus>`. Both synchronize pending additional-permission
+  withdrawals best-effort: they skip it offline, ignore its failures, and keep
+  the withdrawal pending for a later sync.
+- **`CliClient` deletion handoff result:** Rust's `CliClient::delete_reporting`
+  returns `DeletionRequest { status, handed_off: Result<bool, Error> }`. Node's
+  `CliClient.deleteReporting` resolves with `handedOff: boolean` and, when the
+  local worker handoff failed (for example `Background` under Node SEA or
+  `Busy`), `handedOff: false` plus `handoffError: TrackingError`. In both
+  clients a failed handoff no longer fails the call after the deletion was
+  saved. The shapes differ only because Node promises have no idiomatic nested
+  `Result`.
 - **Telemetry command error types:** Rust's `execute_telemetry` /
   `run_telemetry` returns `TelemetryCommandError` (`Usage`, `Offline`, `Client`,
   `Serialization`); Node's `runTelemetryCommand` throws `Error` for CLI usage

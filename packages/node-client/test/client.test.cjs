@@ -3487,6 +3487,99 @@ test("Node runTelemetryCommand --json output matches the shared Rust contract", 
   }
 });
 
+function assertTelemetryValues(actual, expected, path) {
+  for (const [key, value] of Object.entries(expected)) {
+    if (value !== null && typeof value === "object") {
+      assertTelemetryValues(actual?.[key], value, `${path}.${key}`);
+    } else {
+      assert.equal(actual?.[key], value, `${path}.${key}`);
+    }
+  }
+}
+
+test("Node runTelemetryCommand matches the shared value scenarios", async () => {
+  const { runTelemetryCommand } = require(installed);
+  for (const scenario of telemetryCommandContract.value_scenarios) {
+    const root = await fs.mkdtemp(join(fixture, "telemetry-values-"));
+    const config = (online) => ({
+      tool: "dalo",
+      version: "1.4.2",
+      commandName: "dalo telemetry",
+      purpose: "Help prioritize Dalo commands and platform support.",
+      origin: "http://127.0.0.1:1",
+      stateRoot: join(root, "state"),
+      sharedProfileRoot: join(root, "profile"),
+      offline: !online,
+      interactive: false,
+    });
+    for (const step of scenario.steps) {
+      const label = `${scenario.name}: ${step.argv.join(" ")}`;
+      const result = await runTelemetryCommand(config(step.online === true), [
+        ...step.argv,
+        "--json",
+      ]);
+      const value = JSON.parse(result.output);
+      assertTelemetryShape(value, step.shape, label);
+      assertTelemetryValues(value, step.expect ?? {}, label);
+    }
+  }
+});
+
+test("Node telemetry sync retries a shared-profile reset after this tool unlinked", async () => {
+  const { runTelemetryCommand, PROFILE_CONSENT_REVISION } = require(installed);
+  const root = await fs.mkdtemp(join(fixture, "telemetry-reset-unlinked-"));
+  const deletes = [];
+  const service = await server((req, res) => {
+    const match = /^\/v1\/shared-profiles\/([^/]+)$/.exec(req.url);
+    if (req.method === "DELETE" && match) {
+      deletes.push(match[1]);
+      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(
+        JSON.stringify({
+          schema_version: 1,
+          revision: PROFILE_CONSENT_REVISION,
+          profile_id: match[1],
+          status: "deleted",
+        }),
+      );
+      return;
+    }
+    res.writeHead(503, { "Cache-Control": "no-store" });
+    res.end();
+  });
+  try {
+    const config = (offline) => ({
+      tool: "dalo",
+      version: "1.4.2",
+      commandName: "dalo telemetry",
+      purpose: "Help prioritize Dalo commands and platform support.",
+      origin: service.origin,
+      stateRoot: join(root, "state"),
+      sharedProfileRoot: join(root, "profile"),
+      offline,
+      interactive: false,
+    });
+    const run = async (offline, argv) =>
+      JSON.parse((await runTelemetryCommand(config(offline), [...argv, "--json"])).output);
+    await run(true, ["enable", "--accept"]);
+    await run(true, ["profile", "enable", "--accept"]);
+    await run(true, ["profile", "disable"]);
+    assert.equal(
+      (await run(true, ["profile", "reset", "--all-tools"])).profile_reset_pending,
+      true,
+    );
+    assert.deepEqual(deletes, []);
+
+    const synced = await run(false, ["sync"]);
+    assert.equal(deletes.length, 1);
+    assert.equal(synced.profile_reset_synced, true);
+    assert.equal(synced.status.profile_reset_pending, false);
+    assert.equal((await run(true, ["profile", "status"])).profile_reset_pending, false);
+  } finally {
+    await service.close();
+  }
+});
+
 test("Node runTelemetryCommand respects personal disabled veto in CI with and without isolated CI state", async () => {
   await installedFixture;
   const { runTelemetryCommand } = await import(pathToFileURL(join(installed, "dist/index.mjs")));
@@ -4820,5 +4913,174 @@ test("CliClient clamps future retry deadlines before skipping flush and preserve
     assert.equal(requests, 0);
   } finally {
     await s.close();
+  }
+});
+
+test("a concurrent CliClient update check neither loses the invocation count nor its service statistics", async () => {
+  const userAgents = [];
+  const s = await server((req, res) => {
+    userAgents.push(req.headers["user-agent"]);
+    res.statusCode = 404;
+    res.end();
+  });
+  try {
+    const root = await fs.mkdtemp(join(fixture, "cli-concurrent-check-"));
+    const stateRoot = join(root, "reporting");
+    await new CliClient(cliOptions(s.origin, stateRoot)).enableReporting({ consent: "informed" });
+    const runs = 12;
+    for (let run = 0; run < runs; run++) {
+      const cli = new CliClient(
+        cliOptions(s.origin, stateRoot, {
+          updates: {
+            cacheRoot: join(root, `cache-${run}`),
+            distribution: "github",
+            mode: "enabled",
+          },
+        }),
+      );
+      // The README pattern: start the check early, record, await the check.
+      const check = cli.checkForUpdates();
+      assert.deepEqual(await cli.recordInvocation("build"), { ok: true, value: "counted" });
+      // The stub service answers 404, so the advisory result reports `HttpStatus`.
+      assert.equal((await check).error?.code, "HttpStatus");
+    }
+    const reporting = new CliClient(cliOptions(s.origin, stateRoot)).reporting;
+    const open = (await reporting.preview()).open;
+    assert.equal(
+      open.reduce((total, row) => total + row.count, 0),
+      runs,
+    );
+    assert.equal(userAgents.length, runs);
+    for (const userAgent of userAgents) assert.match(userAgent, /^Ardo\/1\.0\.0 \(/);
+
+    // A saved disable still vetoes statistics when the check reuses the observation.
+    await new CliClient(cliOptions(s.origin, stateRoot)).disableReporting();
+    userAgents.length = 0;
+    const cli = new CliClient(
+      cliOptions(s.origin, stateRoot, {
+        updates: {
+          cacheRoot: join(root, "cache-disabled"),
+          distribution: "github",
+          mode: "enabled",
+        },
+      }),
+    );
+    const check = cli.checkForUpdates();
+    assert.deepEqual(await cli.recordInvocation("build"), { ok: true, value: "suppressed" });
+    await check;
+    assert.deepEqual(userAgents, ["app-tracking-update-client"]);
+  } finally {
+    await s.close();
+  }
+});
+
+test("CliClient settings methods resolve after the local change when synchronization or handoff fails", async () => {
+  const root = await fs.mkdtemp(join(fixture, "cli-settings-best-effort-"));
+  const origin = "http://127.0.0.1:1";
+  const cli = new CliClient(cliOptions(origin, root));
+  await cli.enableReporting({ consent: "informed" });
+
+  // A transient failure while synchronizing withdrawals keeps them pending.
+  const publicUsageStatus = cli.reporting.publicUsageStatus.bind(cli.reporting);
+  let failures = 0;
+  cli.reporting.publicUsageStatus = async () => {
+    if (failures++ === 0) throw new TrackingError("Busy");
+    return publicUsageStatus();
+  };
+  const withdrawn = await cli.withdrawReporting();
+  assert.equal(withdrawn.reporting.decision, "declined");
+  assert.ok(failures >= 1);
+  let syncs = 0;
+  cli.reporting.historyStatus = async () => ({ decision: "declined", pending: true });
+  cli.reporting.syncHistoryPermission = async () => {
+    syncs++;
+    throw new TrackingError("Busy");
+  };
+  const disabled = await cli.disableReporting();
+  assert.equal(syncs, 1);
+  assert.equal(disabled.reporting.disabled, true);
+  assert.equal(disabled.history.pending, true);
+
+  // Offline, withdrawal synchronization is skipped entirely.
+  const offline = new CliClient(cliOptions(origin, root, { policy: { offline: true } }));
+  offline.reporting.syncHistoryPermission = async () => assert.fail("offline sync");
+  offline.reporting.syncPublicUsagePermission = async () => assert.fail("offline sync");
+  offline.reporting.syncProfileLinking = async () => assert.fail("offline sync");
+  offline.reporting.historyStatus = async () => ({ decision: "declined", pending: true });
+  assert.equal((await offline.disableReporting()).reporting.disabled, true);
+
+  // A failed worker handoff (for example under Node SEA) reports, not rejects.
+  const deleting = new CliClient(cliOptions(origin, await fs.mkdtemp(join(fixture, "cli-sea-"))));
+  await deleting.enableReporting({ consent: "informed" });
+  deleting.reporting.flushInBackground = async () => {
+    throw new TrackingError("Background");
+  };
+  const deletion = await deleting.deleteReporting();
+  assert.equal(deletion.deletion, "pending");
+  assert.equal(deletion.handedOff, false);
+  assert.equal(deletion.handoffError.code, "Background");
+  assert.equal(deletion.status.reporting.deletionPending, true);
+  assert.equal((await deleting.status()).reporting.deletionPending, true);
+});
+
+test("CliClient under a veto observes read-only and flushes only a due deletion", async () => {
+  const origin = "http://127.0.0.1:1";
+  const vetoed = (stateRoot) =>
+    new CliClient(cliOptions(origin, stateRoot, { policy: { doNotTrack: true } }));
+
+  // Queued usage and nothing due: no handoff, and the queue stays untouched.
+  const root = await fs.mkdtemp(join(fixture, "cli-veto-usage-"));
+  const setup = new CliClient(cliOptions(origin, root));
+  await setup.enableReporting({ consent: "informed" });
+  assert.deepEqual(await setup.recordInvocation("build"), { ok: true, value: "counted" });
+  const cli = vetoed(root);
+  let flushes = 0;
+  cli.reporting.flushInBackground = async () => {
+    flushes++;
+    return true;
+  };
+  assert.deepEqual(await cli.recordInvocation("build"), { ok: true, value: "suppressed" });
+  assert.deepEqual((await cli.complete()).reporting, { ok: true, value: false });
+  assert.equal(flushes, 0);
+  const preview = await new CliClient(cliOptions(origin, root)).reporting.preview();
+  assert.equal(preview.open[0].count, 1);
+
+  // A due pending deletion is still handed off under the veto.
+  const deletingRoot = await fs.mkdtemp(join(fixture, "cli-veto-deletion-"));
+  const deleting = new CliClient(cliOptions(origin, deletingRoot));
+  await deleting.enableReporting({ consent: "informed" });
+  await deleting.reporting.delete();
+  const due = vetoed(deletingRoot);
+  due.reporting.flushInBackground = async () => {
+    flushes++;
+    return true;
+  };
+  assert.deepEqual(await due.recordInvocation("build"), { ok: true, value: "suppressed" });
+  assert.deepEqual((await due.complete()).reporting, { ok: true, value: true });
+  assert.equal(flushes, 1);
+});
+
+test("a lock directory left with a future mtime by a clock rollback is stale", async () => {
+  const origin = "http://127.0.0.1:1";
+  const root = await fs.mkdtemp(join(fixture, "future-lock-"));
+  const c = new Client({
+    origin,
+    stateRoot: root,
+    tool: "ferriki",
+    version: "1.2.3",
+    interaction: "never",
+  });
+  await c.setOptIn(true);
+  const held = `${stateFile(root, origin)}.lock`;
+  await fs.mkdir(held);
+  try {
+    // Recently renewed by a live holder: still busy.
+    await assert.rejects(c.status(), { code: "Busy" });
+    // Renewed just before the clock moved back by an hour.
+    const future = new Date(Date.now() + 60 * 60 * 1000);
+    await fs.utimes(held, future, future);
+    assert.equal((await c.status()).optIn, true);
+  } finally {
+    await fs.rm(held, { recursive: true, force: true });
   }
 });

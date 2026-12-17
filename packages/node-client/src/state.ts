@@ -162,7 +162,11 @@ export async function lock(path: string): Promise<Lease> {
         if (statCode === "ENOENT" && attempt === 0) continue;
         fail("Busy");
       }
-      if (Date.now() - meta.mtimeMs < LOCK_STALE_MS) fail("Busy");
+      // Live holders renew the mtime every LOCK_RENEW_MS with the current clock.
+      // An mtime far in the future was left behind before a backward clock
+      // correction, so it is as stale as an old one instead of blocking until
+      // the clock catches up.
+      if (Math.abs(Date.now() - meta.mtimeMs) < LOCK_STALE_MS) fail("Busy");
       // Atomically claim the expired directory before removing it so two
       // contenders cannot delete each other's newly created lock.
       const staleDir = `${lockDir}.${random()}.stale`;
