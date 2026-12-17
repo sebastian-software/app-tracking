@@ -449,6 +449,19 @@ export async function historyFailureIntegration(admin: string, runtime: string, 
           ),
           "1",
         );
+        const failure = `SELECT attempts||'/'||(retry_after>=(${q(month)}::date+90)::timestamptz) FROM app_tracking.history_finalization_failures_v1 WHERE scope='private' AND ${first}`;
+        // Repeated failures of the same state end in the long deferral.
+        await sql(
+          `UPDATE app_tracking.history_finalization_failures_v1 SET attempts=5,retry_after=clock_timestamp()-interval '1 second' WHERE scope='private' AND ${first}`,
+        );
+        assert.equal(await page(), "t");
+        assert.equal(await sql(failure), "6/true");
+        // A failure recorded before the period's current state starts a new count.
+        await sql(
+          `UPDATE app_tracking.history_finalization_failures_v1 SET failed_at=clock_timestamp()-interval '1 day' WHERE scope='private' AND ${first}`,
+        );
+        assert.equal(await page(), "t");
+        assert.equal(await sql(failure), "1/false");
       },
     );
     await runHistoryMaintenance(admin);
@@ -486,6 +499,22 @@ export async function historyFailureIntegration(admin: string, runtime: string, 
     assert.equal(await sql("SELECT count(*) FROM app_tracking.public_periods_v1"), "1");
     await runHistoryMaintenance(admin);
     assert.equal(await sql("SELECT count(*) FROM app_tracking.public_periods_v1"), "14");
+    // After source expiry, a saved period is never recomputed, so its failures are dropped.
+    const expiredMonth = await sql(
+      "SELECT (date_trunc('month',CURRENT_DATE)-interval '4 months')::date",
+    );
+    await sql(`INSERT INTO app_tracking.history_periods_v1(month,tool_id,stream,metric,mode,state,reason,data,expires_at)
+      VALUES(${q(expiredMonth)},'dalo','events','cli.invocation','ci','incomplete','deletion',NULL,${q(expiredMonth)}::date+interval '25 months');
+      INSERT INTO app_tracking.public_periods_v1(month,tool_id,stream,metric,mode,state,reason,data,expires_at)
+      VALUES(${q(expiredMonth)},'dalo','events','cli.invocation','ci','incomplete','deletion',NULL,${q(expiredMonth)}::date+interval '25 months');
+      INSERT INTO app_tracking.history_finalization_failures_v1
+      SELECT scope,${q(expiredMonth)},'dalo','events','cli.invocation','ci',6,clock_timestamp(),clock_timestamp()+interval '1 day'
+      FROM (VALUES ('private'),('public')) s(scope);`);
+    await runHistoryMaintenance(admin);
+    assert.equal(
+      await sql("SELECT count(*) FROM app_tracking.history_finalization_failures_v1"),
+      "0",
+    );
     for (const url of [runtime, reporter])
       await assert.rejects(
         psql(url, "SELECT * FROM app_tracking.history_finalization_failures_v1"),

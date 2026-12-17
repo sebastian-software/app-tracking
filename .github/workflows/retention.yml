@@ -29,10 +29,9 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Run authenticated bounded retention work
         env:
-          # The least-privilege maintenance login. The migration credential stays as a
-          # fallback until the maintenance secret exists and runs are green.
-          MAINTENANCE_DATABASE_URL: ${{ secrets.APP_TRACKING_MAINTENANCE_DATABASE_URL }}
-          MIGRATION_DATABASE_URL: ${{ secrets.APP_TRACKING_MIGRATION_DATABASE_URL }}
+          # Only one credential reaches the job: the least-privilege maintenance login,
+          # or the migration credential until the maintenance secret exists.
+          MAINTENANCE_DATABASE_URL: ${{ secrets.APP_TRACKING_MAINTENANCE_DATABASE_URL || secrets.APP_TRACKING_MIGRATION_DATABASE_URL }}
         run: node scripts/storage/run-retention.ts
       - name: Ping external retention heartbeat
         if: success()

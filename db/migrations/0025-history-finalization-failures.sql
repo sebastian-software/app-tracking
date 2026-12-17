@@ -23,18 +23,23 @@ REVOKE ALL ON app_tracking.history_finalization_failures_v1 FROM PUBLIC;
 
 -- Backoff doubles from one hour up to 16 hours. After six failures the period
 -- waits until its source data has expired; finalization then records it as
--- incomplete without computing a candidate, which ends the retries.
+-- incomplete without computing a candidate, which ends the retries. A failure
+-- recorded before the period's current state (for example before a newer
+-- deletion invalidation) starts a new count instead of continuing the old one.
 CREATE FUNCTION app_tracking.history_finalization_failed_v1(
-  p_scope text,p_month date,p_tool text,p_stream text,p_metric text,p_mode text
+  p_scope text,p_month date,p_tool text,p_stream text,p_metric text,p_mode text,p_state_at timestamptz
 ) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET timezone='UTC' AS $$
 DECLARE now_at timestamptz:=clock_timestamp();
 BEGIN
   INSERT INTO app_tracking.history_finalization_failures_v1 AS f
     VALUES(p_scope,p_month,p_tool,p_stream,p_metric,p_mode,1,now_at,now_at+interval '1 hour')
   ON CONFLICT(scope,month,tool_id,stream,metric,mode) DO UPDATE
-    SET attempts=least(f.attempts+1,1000),failed_at=now_at,
-      retry_after=CASE WHEN f.attempts+1>=6
-        THEN greatest(now_at+interval '24 hours',(f.month+90)::timestamptz)
+    SET attempts=CASE WHEN f.failed_at<=coalesce(p_state_at,'-infinity'::timestamptz) THEN 1
+        ELSE least(f.attempts+1,1000) END,
+      failed_at=now_at,
+      retry_after=CASE WHEN f.failed_at<=coalesce(p_state_at,'-infinity'::timestamptz)
+        THEN now_at+interval '1 hour'
+        WHEN f.attempts+1>=6 THEN greatest(now_at+interval '24 hours',(f.month+90)::timestamptz)
         ELSE now_at+interval '1 hour'*power(2,f.attempts) END;
 END $$;
 
@@ -47,9 +52,16 @@ BEGIN
   DELETE FROM app_tracking.history_periods_v1 WHERE expires_at<=statement_timestamp();
   DELETE FROM app_tracking.history_finalization_failures_v1
     WHERE month+interval '25 months'<=statement_timestamp();
+  -- Once its source data has expired, a period that already has a saved state
+  -- is never recomputed, so its failure record has no further use.
+  DELETE FROM app_tracking.history_finalization_failures_v1 f WHERE f.month<today-89 AND (
+    (f.scope='private' AND EXISTS(SELECT FROM app_tracking.history_periods_v1 h WHERE h.month=f.month
+      AND h.tool_id=f.tool_id AND h.stream=f.stream AND h.metric=f.metric AND h.mode=f.mode))
+    OR (f.scope='public' AND EXISTS(SELECT FROM app_tracking.public_periods_v1 p WHERE p.month=f.month
+      AND p.tool_id=f.tool_id AND p.stream=f.stream AND p.metric=f.metric AND p.mode=f.mode)));
   SELECT * INTO STRICT policy FROM app_tracking.history_policy_v1 WHERE singleton;
   IF NOT policy.enabled THEN RETURN false; END IF;
-  SELECT m.month::date AS month,s.tool,s.stream,s.metric,c.mode INTO item
+  SELECT m.month::date AS month,s.tool,s.stream,s.metric,c.mode,h.finalized_at INTO item
   FROM generate_series(greatest(policy.coverage_from,(date_trunc('month',today)-interval '24 months')::date)::timestamp,
     (date_trunc('month',today)-interval '1 month')::timestamp,interval '1 month') m(month)
   CROSS JOIN (VALUES ('dalo','legacy','cli.invocation'),('palamedes','legacy','cli.invocation'),
@@ -71,7 +83,7 @@ BEGIN
     DELETE FROM app_tracking.history_finalization_failures_v1 WHERE scope='private' AND month=item.month
       AND tool_id=item.tool AND stream=item.stream AND metric=item.metric AND mode=item.mode;
   EXCEPTION WHEN query_canceled OR lock_not_available THEN
-    PERFORM app_tracking.history_finalization_failed_v1('private',item.month,item.tool,item.stream,item.metric,item.mode);
+    PERFORM app_tracking.history_finalization_failed_v1('private',item.month,item.tool,item.stream,item.metric,item.mode,item.finalized_at);
   END;
   RETURN true;
 END $$;
@@ -85,7 +97,7 @@ BEGIN
  IF EXISTS(SELECT FROM app_tracking.history_policy_v1 WHERE singleton AND enabled AND public_enabled) THEN
   -- Every retained private period inside public coverage gets its own public
   -- page, including periods whose source data has since expired.
-  SELECT h.month,h.tool_id,h.stream,h.metric,h.mode INTO item FROM app_tracking.history_periods_v1 h
+  SELECT h.month,h.tool_id,h.stream,h.metric,h.mode,p.finalized_at INTO item FROM app_tracking.history_periods_v1 h
   LEFT JOIN app_tracking.public_periods_v1 p USING(month,tool_id,stream,metric,mode)
   WHERE h.month>=(SELECT greatest(coverage_from,public_coverage_from) FROM app_tracking.history_policy_v1 WHERE singleton)
    AND h.expires_at>statement_timestamp() AND h.month+interval '25 months'>statement_timestamp()
@@ -102,7 +114,7 @@ BEGIN
     DELETE FROM app_tracking.history_finalization_failures_v1 WHERE scope='public' AND month=item.month
       AND tool_id=item.tool_id AND stream=item.stream AND metric=item.metric AND mode=item.mode;
    EXCEPTION WHEN query_canceled OR lock_not_available THEN
-    PERFORM app_tracking.history_finalization_failed_v1('public',item.month,item.tool_id,item.stream,item.metric,item.mode);
+    PERFORM app_tracking.history_finalization_failed_v1('public',item.month,item.tool_id,item.stream,item.metric,item.mode,item.finalized_at);
    END;
    RETURN true;
   END IF;
@@ -110,5 +122,5 @@ BEGIN
  RETURN app_tracking.maintain_private_history_v1();
 END $$;
 
-REVOKE ALL ON FUNCTION app_tracking.history_finalization_failed_v1(text,date,text,text,text,text),
+REVOKE ALL ON FUNCTION app_tracking.history_finalization_failed_v1(text,date,text,text,text,text,timestamptz),
   app_tracking.maintain_private_history_v1(),app_tracking.maintain_history_v1() FROM PUBLIC;

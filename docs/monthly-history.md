@@ -86,7 +86,9 @@ lock timeout does not block later periods: maintenance records the failed
 period and moves on. That period is retried after 1, 2, 4, 8, and 16 hours.
 After six failures it waits until its source data has expired, when
 finalization records it as unavailable without computing a candidate. The
-failure record holds only the period scope, attempt count, and retry time.
+failure record holds only the period scope, attempt count, and retry time. A
+newer deletion invalidation starts a new count, and the record is dropped once
+the period's source data has expired.
 
 Withdrawal/deletion immediately clears entire potentially affected tool/stream
 months. They can be recomputed only while **all** source dates remain. After
