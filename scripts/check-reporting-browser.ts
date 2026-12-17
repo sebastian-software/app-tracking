@@ -129,6 +129,89 @@ await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 const port = (server.address() as { port: number }).port;
 const provider = await workosBrowserFixture(`http://127.0.0.1:${port}`);
 handle = createReportingHandler(storage, provider.auth);
+// Firefox and desktop Safari have no month picker: they keep `type=month` as the attribute but
+// treat the field as plain text. Emulate that in Chromium so the fallback stays covered; WebKit
+// itself cannot keep the secure session cookie over this plain-HTTP loopback fixture.
+async function checkMonthTextFallback(errors: string[]) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
+  await context.addInitScript(() => {
+    const type = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "type")!;
+    Object.defineProperty(HTMLInputElement.prototype, "type", {
+      ...type,
+      set(value: string) {
+        type.set!.call(this, value === "month" ? "x-unsupported-month" : value);
+      },
+    });
+  });
+  try {
+    const page = await context.newPage();
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.route("**/*", (route) => {
+      const url = new URL(route.request().url());
+      return url.origin === `http://127.0.0.1:${port}` ? route.continue() : route.abort();
+    });
+    await page.goto(`http://127.0.0.1:${port}/admin`);
+    await page.getByRole("link", { name: "Continue with WorkOS" }).click();
+    await page.getByText("23,514", { exact: true }).waitFor();
+    await page.getByLabel("Report", { exact: true }).selectOption("history");
+    const loaded = page.getByText(
+      "Monthly summaries loaded. Gaps and withheld groups are not zeroes.",
+    );
+    await loaded.waitFor();
+    const through = page.getByLabel("Through (UTC)", { exact: true });
+    assert.equal(await through.evaluate((input: HTMLInputElement) => input.type), "text");
+    assert.equal(await through.getAttribute("placeholder"), "YYYY-MM");
+    const defaultThrough = await through.inputValue();
+    assert.match(defaultThrough, /^\d{4}-\d{2}$/);
+    for (const value of ["Nov 2026", "2026-1", "11/2026", "2026-13", "2026-02-01"]) {
+      await through.fill(value);
+      const before = requests;
+      await page.getByRole("button", { name: "Apply filters" }).click();
+      await page.getByText("Enter a valid Through month (YYYY-MM).", { exact: true }).waitFor();
+      assert.equal(requests, before, value);
+      assert.equal(await page.locator("#months").innerText(), "", value);
+      assert.equal(await through.getAttribute("aria-invalid"), "true", value);
+      assert.equal(await page.locator("#retry").isVisible(), false, value);
+    }
+    await page.evaluate(axe);
+    const audit = await page.evaluate(async () =>
+      (
+        window as unknown as {
+          axe: { run(options: unknown): Promise<{ violations: { id: string }[] }> };
+        }
+      ).axe.run({ runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa"] } }),
+    );
+    assert.deepEqual(
+      audit.violations.map((item) => item.id),
+      [],
+    );
+    await page.screenshot({
+      path: "dist/reporting-evidence/history-text-fallback.png",
+      fullPage: true,
+    });
+    const customFrom = new Date(defaultThrough + "-01T00:00:00Z");
+    customFrom.setUTCMonth(customFrom.getUTCMonth() - 2);
+    const from = customFrom.toISOString().slice(0, 7);
+    await page.getByLabel("From (UTC)", { exact: true }).fill(from);
+    await through.fill(defaultThrough);
+    await page.getByRole("button", { name: "Apply filters" }).click();
+    await loaded.waitFor();
+    assert.equal(await through.getAttribute("aria-invalid"), null);
+    assert.equal(await page.locator("#period").innerText(), from + " — " + defaultThrough);
+    // Changing the stream must keep a typed range instead of resetting it to the preset.
+    await page.getByLabel("History stream", { exact: true }).selectOption("events");
+    await loaded.waitFor();
+    assert.equal(await page.getByLabel("From (UTC)", { exact: true }).inputValue(), from);
+    assert.equal(await page.locator("#period").innerText(), from + " — " + defaultThrough);
+    await page.getByLabel("Report", { exact: true }).selectOption("legacy");
+    await page.getByText("23,514", { exact: true }).waitFor();
+    assert.equal(await through.evaluate((input: HTMLInputElement) => input.type), "date");
+    assert.equal(await through.getAttribute("placeholder"), null);
+  } finally {
+    await context.close();
+  }
+}
+const axe = await readFile(new URL("../node_modules/axe-core/axe.min.js", import.meta.url), "utf8");
 const browser = await chromium.launch({
   headless: true,
   proxy: { server: "http://127.0.0.1:9", bypass: "127.0.0.1,localhost" },
@@ -162,10 +245,6 @@ try {
     ),
   );
   assert.ok(!(await page.content()).includes("fixture-refresh"));
-  const axe = await readFile(
-    new URL("../node_modules/axe-core/axe.min.js", import.meta.url),
-    "utf8",
-  );
   await page.evaluate(axe);
   const audit = await page.evaluate(async () => {
     const axe = (
@@ -325,7 +404,7 @@ try {
   await page.locator("#through").fill("");
   const beforeInvalidMonth = requests;
   await page.getByLabel("Metric", { exact: true }).selectOption("resource.download");
-  await page.getByText("Enter a valid Through month.").waitFor();
+  await page.getByText("Enter a valid Through month (YYYY-MM).").waitFor();
   assert.equal(requests, beforeInvalidMonth);
   assert.equal(await page.locator("#months").innerText(), "");
   await page.getByRole("button", { name: "12 months" }).click();
@@ -417,6 +496,63 @@ try {
   await page.unroute("**/v1/admin/usage?**");
   await page.getByRole("button", { name: "Try again" }).click();
   await page.getByText("23,514", { exact: true }).waitFor();
+  // Gateways and CDNs can answer with HTML; that must not surface a JSON parser error.
+  await page.route("**/v1/admin/usage?**", (route) =>
+    route.fulfill({
+      status: 502,
+      contentType: "text/html",
+      body: "<!doctype html><html><body>Bad gateway</body></html>",
+    }),
+  );
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await page
+    .getByText("Statistics are unavailable. No zero values have been substituted.")
+    .waitFor();
+  assert.equal(await page.locator("#invocations").innerText(), "—");
+  await page.unroute("**/v1/admin/usage?**");
+  await page.route("**/v1/admin/usage?**", (route) => route.abort("failed"));
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await page.getByText("Statistics are unavailable. Try again.", { exact: true }).waitFor();
+  await page.unroute("**/v1/admin/usage?**");
+  // Other engines word network failures differently ("Load failed", "NetworkError when ...").
+  for (const message of ["Load failed", "NetworkError when attempting to fetch resource."]) {
+    await page.evaluate((text) => {
+      const original = window.fetch;
+      window.fetch = () => {
+        window.fetch = original;
+        return Promise.reject(new TypeError(text));
+      };
+    }, message);
+    await page.getByRole("button", { name: "Apply filters" }).click();
+    await page.getByText("Statistics are unavailable. Try again.", { exact: true }).waitFor();
+    assert.equal(
+      await page.locator("#status").innerText(),
+      "Statistics are unavailable. Try again.",
+    );
+  }
+  await page.route("**/v1/admin/usage?**", (route) =>
+    route.fulfill({
+      status: 422,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "outside_retention", retained_from: "2026-09-18" }),
+    }),
+  );
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await page
+    .getByText(
+      "This period is outside the 90-day detail window. Data is available from 2026-09-18 (UTC). Choose a period that starts on or after that day.",
+    )
+    .waitFor();
+  await page.unroute("**/v1/admin/usage?**");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await page.getByText("23,514", { exact: true }).waitFor();
+  for (const path of ["/admin/", "/admin?utm_source=newsletter", "/admin/?utm_source=newsletter"]) {
+    const response = await page.request.get(`http://127.0.0.1:${port}${path}`, {
+      maxRedirects: 0,
+    });
+    assert.equal(response.status(), 303, path);
+    assert.equal(response.headers().location, "/admin", path);
+  }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(
     () =>
@@ -470,9 +606,10 @@ try {
   );
   await page.reload();
   await page.getByRole("heading", { name: "Maintainer access" }).waitFor();
+  await checkMonthTextFallback(errors);
   assert.deepEqual(errors, []);
   console.log(
-    "Reporting browser: WorkOS callback/PKCE, secure cookies, access, filters, no token storage, safe text, empty/failure/retry, logout/reload, responsive layout, and accessibility passed (synthetic provider/data).",
+    "Reporting browser: WorkOS callback/PKCE, secure cookies, access, filters, no token storage, safe text, empty/failure/retry, non-JSON and network errors, month text fallback, logout/reload, responsive layout, and accessibility passed (synthetic provider/data).",
   );
 } finally {
   await browser.close();

@@ -109,6 +109,12 @@ export function createReportingHandler(
     const loginMessage = url.pathname === "/admin" && /^\?auth=(failed|denied)$/.test(url.search);
     if (asset && request.method === "GET" && (!url.search || loginMessage))
       return new Response(asset[0], { headers: { ...privateHeaders, "Content-Type": asset[1] } });
+    // Send a trailing slash or unknown query parameters back to the canonical dashboard URL.
+    if (request.method === "GET" && (url.pathname === "/admin" || url.pathname === "/admin/"))
+      return new Response(null, {
+        status: 303,
+        headers: { ...privateHeaders, Location: "/admin" },
+      });
     const isProfiles = url.pathname === "/v1/admin/profiles";
     const isHistory = url.pathname === "/v1/admin/history";
     const isEvents = url.pathname === "/v1/admin/events";
