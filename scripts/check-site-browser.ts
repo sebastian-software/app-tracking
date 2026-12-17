@@ -53,7 +53,7 @@ try {
   const staticPage = await noScript.newPage();
   await staticPage.goto(`${origin}/app-tracking/#privacy`);
   assert.equal(await staticPage.getByRole("link", { name: "Continue in English" }).count(), 1);
-  assert.equal(await staticPage.getByRole("link", { name: "Read the German version" }).count(), 1);
+  assert.equal(await staticPage.getByRole("link", { name: "Auf Deutsch lesen" }).count(), 1);
   await noScript.close();
 
   // Keep JavaScript available for axe's timers, but prevent the redirect during audits.
@@ -102,10 +102,10 @@ try {
       await page.getByRole("link", { name: "Continue in English" }).getAttribute("href"),
       canonical,
     );
-    assert.equal(
-      await page.getByRole("link", { name: "Read the German version" }).getAttribute("href"),
-      "https://app-tracking.sebastian-software.de/",
-    );
+    const german = page.getByRole("link", { name: "Auf Deutsch lesen" });
+    assert.equal(await german.getAttribute("href"), "https://app-tracking.sebastian-software.de/");
+    assert.equal(await german.getAttribute("hreflang"), "de");
+    assert.equal(await german.getAttribute("lang"), "de");
     await page.keyboard.press("Tab");
     assert.equal(await page.locator(":focus").innerText(), "Continue in English");
     await page.screenshot({ path: `dist/site-evidence/${name}.png`, fullPage: true });

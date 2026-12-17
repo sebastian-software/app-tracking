@@ -17,6 +17,128 @@ linking. Ferriki adoption and separately registered runtime/host version fields
 still need their own delivery evidence. The package supports Node.js 22, 24,
 and 26, in both ESM and CommonJS consumers.
 
+## Install
+
+```sh
+npm install @sebastian-software/app-tracking
+```
+
+The package has no runtime dependencies and no install script.
+
+## Quick start for a new CLI
+
+A new tool must be registered with the service first; otherwise reporting
+clients and update checks fail with a configuration error. See
+[add a new tool](https://github.com/sebastian-software/app-tracking/blob/main/docs/add-a-tool.md).
+Then `runTelemetryCommand` and `CliClient` wire a CLI to the hosted service:
+
+```ts
+import {
+  CliClient,
+  HOSTED_REPORTING_ORIGIN,
+  defaultCacheRoot,
+  defaultReportingStateRoot,
+  defaultSharedProfileRoot,
+  isCiEnvironment,
+  runTelemetryCommand,
+  type HostedCliConfig,
+} from "@sebastian-software/app-tracking";
+
+const args = process.argv.slice(2);
+const json = args.includes("--json");
+const offline = args.includes("--offline");
+const noAnalytics = args.includes("--no-analytics");
+const [command, ...rest] = args.filter(
+  (arg) => !["--json", "--offline", "--no-analytics"].includes(arg),
+);
+
+// 1. Map the host's own flags onto the shared configuration.
+const config: HostedCliConfig = {
+  tool: "example-tool",
+  version: "1.0.0",
+  commandName: "example-tool telemetry",
+  purpose: "Help prioritize Example Tool commands and platform support.",
+  offline,
+  hostTelemetryDisabled: noAnalytics,
+  interactive: !json,
+};
+
+if (command === "telemetry") {
+  // 2. Delegate the whole `telemetry` subcommand to the SDK.
+  const result = await runTelemetryCommand(config, rest, { json });
+  console.log(result.output);
+} else if (command === "build") {
+  const stateRoot = defaultReportingStateRoot(config.tool);
+  const cacheRoot = defaultCacheRoot(config.tool);
+  if (!stateRoot || !cacheRoot) throw new Error("No private state location is available.");
+  // 3. One command, one observation; the package owns its background worker.
+  const services = new CliClient({
+    origin: HOSTED_REPORTING_ORIGIN,
+    tool: config.tool,
+    version: config.version,
+    stateRoot,
+    sharedProfileRoot: defaultSharedProfileRoot(),
+    interaction: json ? "never" : "terminal",
+    policy: { offline, hostDisabled: noAnalytics },
+    invocation: { metric: "cli.invocation", categories: { build: { command: "build" } } },
+    updates: {
+      cacheRoot,
+      distribution: "github",
+      mode: json || isCiEnvironment() ? "disabled" : "enabled",
+    },
+  });
+  try {
+    await services.recordInvocation("build");
+    // ... run the actual command here ...
+    // 4. Check for updates where a notice fits the command's output.
+    const update = await services.checkForUpdates();
+    if (update.ok && update.value) {
+      console.error(`Update ${update.value.latestVersion} available: ${update.value.releaseUrl}`);
+    }
+  } finally {
+    // 5. Join local work and hand off due delivery; never waits for it.
+    await services.complete();
+  }
+}
+```
+
+- **Telemetry command.** `runTelemetryCommand` implements `status`, `preview`,
+  `enable`, `enable-ci`, `disable`, `delete`, `sync`, and the `history`,
+  `publication`, and `profile` actions, with `--json`, `--dry-run`, `--accept`,
+  and `--all-tools` (or `{ json, dryRun }` options). See the
+  [command reference](https://github.com/sebastian-software/app-tracking/blob/main/docs/client-comparison.md#delegated-telemetry-command-reference).
+- **Workers.** The package owns its background worker, so the host has no
+  worker arguments to handle.
+- **Asking for permission.** Nothing above asks. At a suitable interactive
+  point, call `offerHostedOptInReminder(config)` or let users run
+  `example-tool telemetry enable`.
+- **Updates.** `checkForUpdates` applies the saved personal `disabled` choice,
+  `DO_NOT_TRACK`, and the service-statistics opt-outs before a request.
+  `complete()` cancels an unfinished check.
+
+### Map host settings
+
+`HostedCliConfig` configures `runTelemetryCommand` and
+`offerHostedOptInReminder`. Pass the same settings to `CliClient` so both
+agree:
+
+| Host setting                              | `HostedCliConfig`                         | `CliClient` options                            |
+| ----------------------------------------- | ----------------------------------------- | ---------------------------------------------- |
+| `--offline` or an offline config value    | `offline: true`                           | `policy: { offline: true }`                    |
+| An analytics opt-out flag or config value | `hostTelemetryDisabled: true`             | `policy: { hostDisabled: true }`               |
+| A separate service-statistics opt-out     | `hostServiceMetricsDisabled: true`        | `updates: { serviceMetrics: false, ... }`      |
+| A host environment variable for either    | `telemetryEnvVar`, `serviceMetricsEnvVar` | Read it yourself and set the options above     |
+| JSON, editor, or agent output             | `interactive: false`                      | `interaction: "never"`                         |
+| An existing state directory to keep       | `stateRoot`                               | `stateRoot`                                    |
+| A custom shared profile root              | `sharedProfileRoot`                       | `sharedProfileRoot`                            |
+| A host-named CI state directory variable  | `ciStateDirEnvVar`                        | Use `hostedCiReportingClient` for CI reporting |
+| How the tool was installed                | Not used                                  | `updates: { distribution: "github", ... }`     |
+| A test or staging service                 | `origin`                                  | `origin`                                       |
+
+Unset roots use `defaultReportingStateRoot`, `defaultSharedProfileRoot`, and
+`defaultCacheRoot`. Rust's `HostedCliConfig` also builds the reporting and
+update clients; in Node, the host passes these options to `CliClient` itself.
+
 ## Build and verify
 
 From the repository root, using its pinned pnpm and Node.js versions:
@@ -236,8 +358,10 @@ Changed metric scope requires another explicit permission request. An expired
 identity requires deletion before renewing its grant.
 
 System collection happens only after gating and reports bounded categories.
-Linux distribution and kernel are separate. The macOS product version is
-currently `unknown` because Node exposes Darwin's kernel release. An optional
+Linux distribution and kernel are separate. The macOS product version in full
+system context is currently `unknown`, while Rust reports it; this known gap is
+tracked in [#277](https://github.com/sebastian-software/app-tracking/issues/277)
+(see the [parity notes](https://github.com/sebastian-software/app-tracking/blob/main/docs/client-parity.md#known-gaps)). An optional
 `projectContext` callback runs once after permission and returns
 `{ origin, packageJson }`: `origin: null` means confirmed absent and allows the
 package fallback; omitted origin means unavailable and blocks fallback.
@@ -447,7 +571,7 @@ Offline policy overrides an enabled update mode and blocks all network work.
 Reporting refusal/disable does not disable updates. CI retains its separate
 state, revision/isolation prerequisites, and explicit grant. The low-level
 `reporting` and `updates` clients remain available for advanced integrations.
-Actual Ardo adoption and deletion of its temporary implementation remain in
+Ardo adopted this composition in
 [Ardo PR #440](https://github.com/sebastian-software/ardo/pull/440).
 
 ## Public API index

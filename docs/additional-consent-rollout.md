@@ -18,8 +18,8 @@ is introduced by these permissions.
 | Cross-tool profile links | Separate affirmative consent for local-use overlap analysis, with random local state | Separate choice per tool, private file, future-only eligibility, unlink and global reset  |
 | Public usage totals      | Additional disclosure and publication assessment                                     | Remains disabled; history or linking consent does not authorize publication               |
 
-The SDK exports `HISTORY_NOTICE` and `PROFILE_NOTICE` for notice-only settings
-commands. Its interactive dialogs use those identical strings. They identify the
+Both SDKs export `HISTORY_NOTICE`, `PUBLIC_USAGE_NOTICE`, and `PROFILE_NOTICE`
+for notice-only settings commands. Its interactive dialogs use those identical strings. They identify the
 controller and purpose, data and retention, optional nature, withdrawal, pending
 offline changes, and the official privacy anchor. A host must also show its exact
 commands before accepting a choice. Environment flags, ordinary grants, shared

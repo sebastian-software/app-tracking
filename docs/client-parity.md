@@ -70,7 +70,7 @@ Both SDKs now share:
 - OS-idiomatic default roots (`default_state_root` / `defaultReportingStateRoot`, `default_shared_profile_root` / `defaultSharedProfileRoot`, `default_cache_root` / `defaultCacheRoot`) honoring `APP_TRACKING_STATE_DIR`, `XDG_STATE_HOME`, and `XDG_CACHE_HOME` overrides.
 - Unified CI environment detection across `UpdateClient`, environment policy resolution, and hosts (`is_ci_environment` / `isCiEnvironment`), covering `CI`, `CONTINUOUS_INTEGRATION`, `GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `JENKINS_URL`, and `TF_BUILD`.
 - Centralized service-statistics eligibility (`ServiceStatisticsPolicy` / `serviceStatisticsPolicy`), ensuring a personal `disabled` veto also suppresses CI service statistics.
-- Delegated `telemetry` subcommand execution (`cli::execute_telemetry` plus optional `clap` feature `cli::TelemetryCommand` in Rust; `runTelemetryCommand` in Node) and hosted opt-in reminder helpers (`offer_hosted_opt_in_reminder` / `offerHostedOptInReminder`). Both print the same snake_case `--json` keys for every action, verified against `contracts/telemetry-command.json`.
+- Delegated `telemetry` subcommand execution (`cli::execute_telemetry` / `cli::execute_telemetry_with_dry_run` plus optional `clap` feature `cli::TelemetryCommand` in Rust; `runTelemetryCommand` in Node) and hosted opt-in reminder helpers (`offer_hosted_opt_in_reminder` / `offerHostedOptInReminder`). Both print the same snake_case `--json` keys for every action, verified against `contracts/telemetry-command.json`.
 
 Intentional runtime difference: Rust provides a dedicated detached silent CI update worker (`cli::UPDATE_WORKER_ARGUMENT`, `UpdateClient::for_ci`, `UpdateClient::spawn_ci_background_check`, `cli::handle_internal_workers`) because Rust CLI commands are synchronous and do not have a package-owned async runtime worker; Node retains its async `UpdateClient.check` with `AbortSignal`. Existing consent, identity, reporting, persistence, and server contracts continue to apply.
 
@@ -123,7 +123,7 @@ Both clients also offer directory-based project resolution (`Client::with_projec
 
 ## Legacy stream coordination in `CliClient`
 
-Rust's `CliClient::with_legacy_stream` and `cli::handle_legacy_worker` coordinate the unified reporting stream with a legacy `telemetry-v1` stream in a single reporting state access, and expose the observed `ServiceStatisticsPolicy` so hosts do not reopen state files for update checks or reminders. Both Rust and Node `CliClient::complete` skip `flush_in_background` / `flushInBackground` when `record_invocation` / `recordInvocation` already observed that no delivery or deletion is due. Node has no legacy `telemetry-v1` stream.
+Rust's `CliClient::with_legacy_stream` and `cli::handle_legacy_worker` coordinate the unified reporting stream with a legacy `telemetry-v1` stream in a single reporting state access, and expose the observed `ServiceStatisticsPolicy` so hosts do not reopen state files for update checks or reminders. Both Rust and Node `CliClient::complete` skip `flush_in_background` / `flushInBackground` when `record_invocation` / `recordInvocation` recorded an observation and saw that no delivery or deletion is due. Under a policy veto, Rust still computes that and skips the flush; Node does not yet (see [Known gaps](#known-gaps)). Node has no legacy `telemetry-v1` stream.
 
 ## Worker retries, batch caps, withdrawal confirmation, and clock rollback
 
@@ -221,7 +221,9 @@ released v1 behavior.
 
 - **Read-only `--dry-run` and policy probes:** Both clients use read-only state
   inspection for `service_statistics_policy` / `evaluateServiceStatistics` and
-  for `--dry-run status` / `--dry-run preview`. Dry-run invocations and
+  for `--dry-run status` / `--dry-run preview`. In Rust, `--dry-run` is available
+  without the `clap` feature through `cli::execute_telemetry_with_dry_run`;
+  `cli::run_telemetry` delegates to it, so both paths print the same output. Dry-run invocations and
   update-check policy probes never write, prune, or discard `state.json`,
   `queue.json`, or `project-cache.json` on disk, even under an active veto
   (`DO_NOT_TRACK=1`, disabled) or expired rows.
@@ -270,6 +272,12 @@ released v1 behavior.
 - **Download User-Agent headers:** Rust sends `app-tracking-resource-client` on
   resource download requests; Node sends `app-tracking-node` on artifact
   transfers.
+- **`CliClient` surface:** Node's `CliClient` wraps `requestReportingOptIn`,
+  `enableReporting`, and `checkForUpdates`. Rust's `CliClient` has no
+  equivalents: Rust hosts ask and enable on `Client` before wrapping it (or use
+  the delegated `telemetry enable`) and run the synchronous `UpdateClient`, or
+  `HostedCliConfig::update_client`, independently. The underlying consent and
+  update behavior is the same.
 - **`CliClient` withdrawal return types:** Rust's `CliClient::withdraw_reporting`
   and `disable_reporting` return `Result<Status, Error>`; Node's
   `CliClient.withdrawReporting` and `disableReporting` return
@@ -288,6 +296,68 @@ released v1 behavior.
   unsafe_code = "deny"`. Standard Rust descriptors already set `O_CLOEXEC`,
   stdio is redirected to `Stdio::null()`, and detached workers are bounded to
   5 seconds.
+
+## Known gaps
+
+Each entry names the affected behavior, why it exists, what closes it, and the
+issue that tracks it. Remove an entry in the PR that closes its issue.
+
+### macOS `os_version` in full system context (Node)
+
+- **Affected behavior:** with full system context on macOS, Node sends
+  `os_version: "unknown"`, while Rust sends the product version from
+  `kern.osproductversion`. The same Mac produces different event rows depending
+  on the SDK language, which skews macOS version breakdowns. Update-check
+  service statistics are not affected; both clients send the product version
+  there.
+- **Reason:** Node's full system context was written when it only used
+  `os.release()`, which returns the Darwin kernel release. Node now runs a
+  bounded `sw_vers -productVersion` lookup for the update User-Agent, so the
+  original reason no longer holds.
+- **Acceptance criteria:** Node reuses the bounded lookup for full system
+  context (cached like the rest of its system context), a shared fixture case
+  covers macOS, and the comparison and Node README no longer list the
+  difference.
+- **Tracking issue:** [#277](https://github.com/sebastian-software/app-tracking/issues/277).
+
+### Background flush under a policy veto (Node)
+
+- **Affected behavior:** with a veto such as `DO_NOT_TRACK=1`, Node's
+  `CliClient.complete()` still calls `flushInBackground()` even when nothing is
+  due. That costs an extra lock, load, and save cycle on every exit, and in Node
+  SEA hosts `complete()` reports a `Background` error in `reporting` although no
+  work was pending. Rust computes the flush decision during the vetoed
+  observation and skips the flush.
+- **Reason:** Node's vetoed `recordInvocation` path returns before it records
+  whether a flush is due.
+- **Acceptance criteria:** Node's vetoed observation records the flush decision,
+  `complete()` skips `flushInBackground()` when nothing is due, and a test covers
+  the veto path in both clients.
+- **Tracking issue:** [#278](https://github.com/sebastian-software/app-tracking/issues/278).
+
+### Implicit `DO_NOT_TRACK` reads in low-level clients (intentional)
+
+- **Affected behavior:** Node's `UpdateClient`, `Client`, and `CliClient` apply
+  `DO_NOT_TRACK` and the other policy variables on their own. Rust's low-level
+  `UpdateClient` and `Client::registered` read no policy variables. A host that
+  builds them directly must map `DO_NOT_TRACK` itself, for example with
+  `UpdateClient::with_service_metrics(false)` and
+  `cli::policy_from_environment`. Rust's `HostedCliConfig`, `Client::hosted`,
+  and `ServiceStatisticsPolicy::from_environment` read it automatically.
+- **Reason:** Rust's low-level constructors take explicit host policy so that
+  embedding the crate never changes behavior through ambient process state.
+  Changing that now would alter released Rust behavior for existing hosts.
+- **Acceptance criteria:** none planned. The high-level Rust paths
+  (`HostedCliConfig` and `Client::hosted`) are the recommended way to get the
+  same automatic behavior as Node. Revisit if a low-level Rust host needs
+  implicit environment handling.
+- **Tracking issue:** recorded in [#264](https://github.com/sebastian-software/app-tracking/issues/264);
+  see also [Intentional runtime differences](#intentional-runtime-differences).
+
+### Legacy v1 profiles (intentional)
+
+See [Intentional legacy v1 exception](#intentional-legacy-v1-exception). New
+Rust integrations use the `*_v2` profile methods.
 
 ## Maintaining the baseline
 

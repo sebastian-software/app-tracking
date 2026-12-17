@@ -36,6 +36,19 @@ digest and redeploy the issuer to revoke its ability to obtain new URLs. The wor
 matching App-Tracking `production` environment secret for one authorized smoke-test token. Never expose this
 secret to code from untrusted pull requests.
 
+### Issuer runtime variables
+
+The deployment workflow stores two Edge Script secrets for each issuer. The issuer reads only these
+two variables at runtime:
+
+| Variable                             | Content                                                                                                                                                                                                                           |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `APP_TRACKING_DOWNLOAD_TOKEN_SHA256` | JSON array of lowercase SHA-256 digests of accepted build tokens: the digest of the smoke-test token plus the entries of `FERRIKI_DOWNLOAD_TOKEN_SHA256` or `FERRIGURA_DOWNLOAD_TOKEN_SHA256`. A missing value accepts no tokens. |
+| `APP_TRACKING_DOWNLOAD_CDN_KEY`      | Token-authentication key of the project's protected Pull Zone, used to sign short-lived URLs.                                                                                                                                     |
+
+Both are written by **Deploy protected downloads**; don't set them by hand. Rotating either one
+requires a redeploy of the issuer.
+
 ## Deployment sequence
 
 1. Run **Deploy protected downloads** on main for each tool in `prepare` mode. Supply an array of

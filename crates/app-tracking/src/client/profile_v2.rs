@@ -1,4 +1,5 @@
-//! Optional shared random local profiles. Construction never reads profile state.
+//! Optional shared v2 random local profiles, interoperable with the Node.js
+//! client. Construction never reads profile state.
 use super::profile::{
     PROFILE_CONSENT_REVISION, PROFILE_NOTICE, ProfileChoice, ProfilePermissionStatus,
 };
@@ -233,6 +234,10 @@ struct ResetReceipt {
 impl Client {
     /// Select one private user-profile root shared by participating tools. No I/O.
     /// CI is never linked, including explicitly opted-in isolated CI reporting.
+    ///
+    /// This is the recommended profile API. The v2 format is shared with the
+    /// Node.js client's `sharedProfileRoot`; the unsuffixed methods such as
+    /// [`Client::with_shared_profile`] operate on the legacy Rust-only v1 format.
     pub fn with_shared_profile_v2(mut self, root: impl Into<PathBuf>) -> Self {
         self.profile_v2_root = Some(root.into());
         self

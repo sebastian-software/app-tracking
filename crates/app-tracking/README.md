@@ -9,6 +9,176 @@ never installs or executes an update.
 For the same tasks in both languages, start with the
 [Rust/Node.js comparison](https://github.com/sebastian-software/app-tracking/blob/main/docs/client-comparison.md).
 
+## Install
+
+```sh
+cargo add app-tracking --features clap
+```
+
+The optional `clap` feature adds `cli::TelemetryCommand`, a ready-made
+`telemetry` subcommand tree for hosts that parse arguments with `clap` 4, and
+`cli::run_telemetry` to execute it. Without the feature, the crate adds no
+argument parser; call `cli::execute_telemetry` or
+`cli::execute_telemetry_with_dry_run` with a `cli::TelemetryAction` that your
+own parser produces. Both paths print the same output.
+
+## Quick start for a new CLI
+
+A new tool must be registered with the service first; otherwise reporting
+clients and update checks fail with a configuration error. See
+[add a new tool](https://github.com/sebastian-software/app-tracking/blob/main/docs/add-a-tool.md).
+Then `cli::HostedCliConfig` wires a CLI to the hosted service:
+
+```rust,no_run
+use app_tracking::Mode;
+use app_tracking::cli::{
+    CliClient, HostedCliConfig, TelemetryCommand, is_ci_environment, run_telemetry,
+};
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+struct Cli {
+    /// Print machine-readable output.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Make no network requests.
+    #[arg(long, global = true)]
+    offline: bool,
+    /// The host's own analytics switch.
+    #[arg(long, global = true)]
+    no_analytics: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Build the project.
+    Build,
+    /// Inspect and change usage reporting.
+    Telemetry {
+        #[command(flatten)]
+        telemetry: TelemetryCommand,
+        /// Describe a change without making it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = HostedCliConfig::new(
+        "example-tool",
+        env!("CARGO_PKG_VERSION"),
+        "example-tool telemetry",
+        "Help prioritize Example Tool commands and platform support.",
+    );
+    // 1. Before parsing flags: run the SDK's internal workers and exit.
+    if config.handle_internal_workers(std::env::args_os().skip(1)) {
+        return Ok(());
+    }
+    // 2. Map the host's own flags onto the shared configuration.
+    let cli = Cli::parse();
+    let config = config
+        .with_offline(cli.offline)
+        .with_host_telemetry_disabled(cli.no_analytics)
+        .with_interactive(!cli.json);
+    match cli.command {
+        // 3. Delegate the whole `telemetry` subcommand to the SDK.
+        Command::Telemetry { telemetry, dry_run } => {
+            println!("{}", run_telemetry(&config, &telemetry, cli.json, dry_run)?);
+        }
+        Command::Build => {
+            // 4. Count one invocation; this never prompts or waits for the network.
+            let mut reporting = CliClient::new(config.reporting_client()?);
+            let _ = reporting.record_invocation(
+                "cli.invocation",
+                [("command".into(), "build".into())].into(),
+            );
+            // ... run the actual command here ...
+            // 5. Check for updates where a notice fits the command's output.
+            let mode = if cli.offline { Mode::Offline } else { Mode::Enabled };
+            if is_ci_environment() {
+                let _ = config.spawn_ci_update_check(mode);
+            } else if !cli.json
+                && let Ok(Some(update)) = config.update_client()?.check(mode)
+            {
+                eprintln!("Update {} available: {}", update.latest_version, update.release_url);
+            }
+            // 6. Hand off due delivery to a short-lived worker; never waits for it.
+            let _ = reporting.complete();
+        }
+    }
+    Ok(())
+}
+```
+
+- **Workers.** `handle_internal_workers` runs the reporting worker and the
+  silent CI update worker when the process was started as one, and returns
+  `true` so the host exits. Call it before any argument parsing.
+- **Telemetry command.** `run_telemetry` implements `status`, `preview`,
+  `enable`, `enable-ci`, `disable`, `delete`, `sync`, and the `history`,
+  `publication`, and `profile` actions, with `--json`, `--dry-run`, `--accept`,
+  and `--all-tools`. See the
+  [command reference](https://github.com/sebastian-software/app-tracking/blob/main/docs/client-comparison.md#delegated-telemetry-command-reference).
+- **Asking for permission.** Nothing above asks. At a suitable interactive
+  point, call `cli::offer_hosted_opt_in_reminder(&config)` or let users run
+  `example-tool telemetry enable`.
+- **Updates.** `update_client()` applies the saved personal `disabled` choice,
+  `DO_NOT_TRACK`, and the service-statistics opt-outs before a request.
+  `spawn_ci_update_check` runs a silent check in a detached worker on CI.
+
+Without the `clap` feature, map your parser's result to a
+`cli::TelemetryAction` and call the zero-dependency function:
+
+```rust,no_run
+use app_tracking::cli::{
+    HostedCliConfig, OutputMode, TelemetryAction, execute_telemetry_with_dry_run,
+};
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let config = HostedCliConfig::new(
+    "example-tool",
+    "1.0.0",
+    "example-tool telemetry",
+    "Help prioritize Example Tool commands and platform support.",
+);
+let output = execute_telemetry_with_dry_run(
+    &config,
+    TelemetryAction::Disable,
+    OutputMode::Json,
+    true, // `--dry-run`: describe the change without making it.
+)?;
+println!("{output}");
+# Ok(())
+# }
+```
+
+### Map host settings onto `HostedCliConfig`
+
+| Host setting                                 | Builder method                                                                          |
+| -------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `--offline` or an offline config value       | `with_offline(true)`: no network I/O; local inspection and permitted counting continue  |
+| An analytics opt-out flag or config value    | `with_host_telemetry_disabled(true)`: vetoes usage reporting and service statistics     |
+| A separate service-statistics opt-out        | `with_host_service_metrics_disabled(true)`: generic update requests only                |
+| A host environment variable for either       | `with_telemetry_env_var("EXAMPLE_TOOL_TELEMETRY")`, `with_service_metrics_env_var(...)` |
+| JSON, editor, or agent output                | `with_interactive(false)`: no terminal dialogs                                          |
+| An existing state directory to keep          | `with_state_root(path)`: keeps saved choices and credentials                            |
+| A custom update cache or shared profile root | `with_cache_root(path)`, `with_shared_profile_root(path)`                               |
+| A host-named CI state directory variable     | `with_ci_state_dir_env_var("EXAMPLE_TOOL_CI_STATE_DIR")`                                |
+| How the tool was installed                   | `with_distribution("github")` (default; see the version API)                            |
+| A test or staging service                    | `with_origin("https://...")`                                                            |
+
+Unset roots use `cli::default_state_root`, `cli::default_shared_profile_root`,
+and `cli::default_cache_root`. `reporting_client()` returns the isolated CI
+client when CI reporting is configured and the personal client otherwise.
+`service_statistics_policy()` exposes the same eligibility that
+`update_client()` uses. The
+[environment variable reference](https://github.com/sebastian-software/app-tracking/blob/main/docs/environment-variables.md)
+lists every variable these helpers read.
+
+The sections below describe the lower-level clients that `HostedCliConfig`
+builds on.
+
 ## Unified counters and resource downloads
 
 `app_tracking::client::Client` provides `record`, `download`, and a saved
@@ -101,21 +271,50 @@ queues publication withdrawal; synchronize both. See the
 
 ## Optional cross-tool profiles
 
-`with_shared_profile(private_user_root)` selects a shared location without I/O.
-`request_profile_linking(reason)` asks separately; `set_profile_linking(bool)`
-saves an explicit choice; `profile_status()` exposes pending state. Synchronize
-with `sync_profile_linking()` only from settings, after ordinary registration.
-CI is excluded, and existing usage grants never imply linking. Each tool keeps
-its own reporting credential.
+Use the v2 profile methods. They share their format with the Node.js client,
+so Rust and Node tools on one machine can link to the same profile.
 
-`request_profile_reset()` and `sync_profile_reset()` revoke all profile links
-before rotating its random local ID. They do not delete independent tool reports.
-Unlinking one tool or completing its normal deletion leaves other tools intact.
-The server gate is disabled by default and was enabled in production on October
-28, 2026 (see the
+```rust,no_run
+use app_tracking::client::Client;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let client = Client::registered("https://tracking.example.com", "/private/profile", "palamedes", "2.0.0")?
+    .with_shared_profile_v2("/private/shared-profile");
+// From an explicit settings action, after ordinary reporting is enabled:
+let linking = client.request_profile_linking_v2("Help understand which tools are used together.")?;
+let linked = client.sync_profile_linking_v2()?;
+let status = client.profile_status_v2()?;
+// In a separate explicit reset action:
+client.request_profile_reset_v2()?;
+let reset_confirmed = client.sync_profile_reset_v2()?;
+# Ok(())
+# }
+```
+
+`with_shared_profile_v2(private_user_root)` selects a shared location without
+I/O. `request_profile_linking_v2(reason)` asks separately;
+`set_profile_linking_v2(bool)` saves an explicit choice; `profile_status_v2()`
+and `profile_reset_pending_v2()` expose pending state. Synchronize with
+`sync_profile_linking_v2()` only from settings, after ordinary registration.
+CI is excluded, and existing usage grants never imply linking. Each tool keeps
+its own reporting credential. `HostedCliConfig` and the delegated
+`telemetry profile` actions use v2.
+
+`request_profile_reset_v2()` and `sync_profile_reset_v2()` revoke all profile
+links before rotating the random local ID. They do not delete independent tool
+reports. Unlinking one tool or completing its normal deletion leaves other tools
+intact. The server gate is disabled by default and was enabled in production on
+October 28, 2026 (see the
 [current activation state](https://github.com/sebastian-software/app-tracking/blob/main/docs/evidence/2026-10-28-additional-permissions.md)).
 See [the profile contract](https://github.com/sebastian-software/app-tracking/blob/main/docs/profile-linking.md)
 for state permissions, copied/missing files, reset, and the 90-day lifecycle.
+
+**Legacy v1.** The unsuffixed methods (`with_shared_profile`,
+`request_profile_linking`, `set_profile_linking`, `profile_status`,
+`sync_profile_linking`, `profile_reset_pending`, `request_profile_reset`, and
+`sync_profile_reset`) operate on the older Rust-only v1 format. Node.js tools
+can't read it, and v2 doesn't migrate it. Don't use them in new integrations;
+keep them only to withdraw, synchronize, or reset choices that already exist in
+v1 state.
 
 ## Aggregate service statistics
 
@@ -150,14 +349,14 @@ telemetry request; the optional repository–device statistic is described above
 use app_tracking::{Mode, Tool, UpdateClient};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let tool = Tool::new("dalo", "1.0.0", "npm", "stable")?;
+let tool = Tool::new("dalo", "1.0.0", "github", "stable")?;
 let client = UpdateClient::new(
     "https://updates.example.com",
     "/path/to/host/cache/updates",
     tool,
 )?;
 if let Ok(Some(update)) = client.check(Mode::Enabled) {
-    eprintln!("Update available: {}. Run: npm install -g getdalo", update.latest_version);
+    eprintln!("Update available: {}. See {}", update.latest_version, update.release_url);
 }
 # Ok(())
 # }
