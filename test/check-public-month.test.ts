@@ -17,7 +17,7 @@ test("requires an eligible explicit month", () => {
 });
 
 test("accepts a snapshot reused within the isolate cache window", () => {
-  validateSnapshot({ ...fixture(), snapshot_at: new Date(now - 300_000).toISOString() }, now);
+  validateSnapshot({ ...fixture(), snapshot_at: new Date(now - 360_000).toISOString() }, now);
   assert.throws(() =>
     validateSnapshot({ ...fixture(), snapshot_at: new Date(now - 361_000).toISOString() }, now),
   );

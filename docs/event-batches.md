@@ -117,7 +117,7 @@ submission window is discarded locally. See the [parity notes](client-parity.md)
 | `DELETE` `204`                                              | Deletion complete                                                                                             | Mark deletion confirmed                                                                      |
 | `DELETE` `202` `{"status":"pending"}`                       | More batches remain                                                                                           | Reset backoff; next page after at least 60 s or a larger valid `Retry-After`                 |
 | `DELETE` `404 installation_not_found`                       | No registered identity; a tombstone now blocks its first upload                                               | Mark deletion confirmed                                                                      |
-| `DELETE` `401`, `503`, other                                | Wrong credential, tombstone not recorded, or unknown outcome                                                  | Keep the credential and deletion pending; retry with backoff                                 |
+| `DELETE` `400 invalid_request`, `401`, `503`, other         | Malformed request, wrong credential, tombstone not recorded, or unknown outcome                               | Keep the credential and deletion pending; retry with backoff                                 |
 | Either route, `404 not_found` or `405 method_not_allowed`   | Unknown path, generic routes not deployed or disabled, or wrong method                                        | Upload: keep and retry with backoff. Deletion: not a confirmation; keep it pending and retry |
 
 ## Receipts and storage

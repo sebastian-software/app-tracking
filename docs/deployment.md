@@ -39,8 +39,9 @@ the checks. Until those copies are gone, other workflows can still read them.
 Scheduled retention and operations checks currently use the migration
 credential. `scripts/storage/run-retention.ts` and `check-operations.ts` prefer
 an optional least-privilege maintenance login in `MAINTENANCE_DATABASE_URL`
-when it is set. Create that login with `grant-maintenance.ts` and
-`MAINTENANCE_ROLE` as described in the [storage proof runbook](storage-proof.md).
+when it is set. Create that login separately, then let `grant-maintenance.ts`
+with `MAINTENANCE_ROLE` verify its privileges and apply the grants, as described
+in the [storage proof runbook](storage-proof.md).
 The `retention` and `operations` workflows do not pass it yet, so using it
 requires a workflow change. History recovery still needs the migration
 credential; see [monthly history](monthly-history.md#activation-and-recovery).
