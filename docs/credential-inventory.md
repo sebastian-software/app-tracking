@@ -51,6 +51,7 @@ when rotating an API key. See [reporting](reporting.md#enable-on-the-existing-bu
   only in the approved `proof` environment. Remove temporary values afterward.
 - The release PR job uses `RELEASE_PLEASE_TOKEN` on main. The two
   [publishing jobs](releasing.md) use OIDC with the `release` environment.
+  The build jobs that run third-party build tooling get neither.
   Cargo receives a short-lived `CARGO_REGISTRY_TOKEN` from the login step.
   Neither an organization secret of that name nor `LIMEN_INSTALL_TOKEN`
   is required by these workflows.

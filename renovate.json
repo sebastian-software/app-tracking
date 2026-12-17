@@ -6,14 +6,15 @@
   },
   "packageRules": [
     {
-      "description": "These devDependencies are bundled into the deployed edge script or its build (database access, admin authentication, the Bunny runtime, and the bundler). Every update needs human review before merge, because merging main deploys to production.",
+      "description": "These devDependencies are bundled into the deployed edge script or the published npm package, or run in their builds (database access, admin authentication, the Bunny runtime, the bundler, and the declaration compiler). Every update needs human review before merge, because merging main deploys to production and the next release ships their output.",
       "matchManagers": ["npm"],
       "matchPackageNames": [
         "@bunny.net/edgescript-sdk",
         "@neondatabase/serverless",
         "@workos-inc/node",
         "esbuild",
-        "jose"
+        "jose",
+        "typescript"
       ],
       "automerge": false
     }
