@@ -442,7 +442,7 @@ fn ancestor_is_safe(mode: u32, uid: u32, euid: u32) -> bool {
     if world_writable && !(sticky && trusted) {
         return false;
     }
-    !(group_writable && !trusted)
+    !group_writable || trusted
 }
 
 /// Check every directory that resolving the parent of `path` passes through,
