@@ -651,6 +651,46 @@ impl Client {
         Ok(self.usage_block_of(store.as_ref().map(|s| &s.state)))
     }
 
+    /// Status and its block reason from one state snapshot, so they agree.
+    pub(crate) fn status_with_block(
+        &self,
+        save: bool,
+    ) -> Result<(Status, Option<UsageBlock>), Error> {
+        let store = self.inspect_with_save(save)?;
+        let state = store.as_ref().map(|s| &s.state);
+        Ok((self.status_of(state), self.usage_block_of(state)))
+    }
+
+    /// The block an explicit enable can't lift by agreeing. Unlike the status
+    /// reason, an expired identity wins over a saved refusal or disable,
+    /// because a new grant needs the old identity deleted first.
+    pub(crate) fn enable_block_read_only(&self) -> Result<Option<UsageBlock>, Error> {
+        let store = self.inspect_with_save(false)?;
+        let state = store.as_ref().map(|s| &s.state);
+        let block = self.usage_block_of(state);
+        if matches!(
+            block,
+            Some(
+                UsageBlock::DeletionPending
+                    | UsageBlock::DoNotTrack
+                    | UsageBlock::Environment
+                    | UsageBlock::HostSetting
+            )
+        ) {
+            return Ok(block);
+        }
+        let expired = state.and_then(|s| s.identity.as_ref()).is_some_and(|id| {
+            now().is_ok_and(|at| {
+                at.saturating_sub(id.consented_at.max(id.last_accepted_at)) >= 7_776_000_000
+            })
+        });
+        Ok(if expired {
+            Some(UsageBlock::Expired)
+        } else {
+            block
+        })
+    }
+
     fn usage_block_of(&self, state: Option<&State>) -> Option<UsageBlock> {
         if state.is_some_and(|s| s.deleting) {
             return Some(UsageBlock::DeletionPending);

@@ -545,10 +545,12 @@ fn usage_error(template: &str, values: &[(&str, &str)]) -> TelemetryCommandError
     TelemetryCommandError::Usage(render(template, values))
 }
 
-/// A terminal dialog can run: the host allows it, this is not CI, and stdin
-/// and stderr are terminals. Otherwise only `--accept` can record a choice.
-fn can_prompt(config: &HostedCliConfig) -> bool {
+/// A terminal dialog can run: the host allows it, output is not JSON, this is
+/// not CI, and stdin and stderr are terminals. Otherwise only `--accept` can
+/// record a choice.
+pub(super) fn can_prompt(config: &HostedCliConfig, output_mode: OutputMode) -> bool {
     config.interactive
+        && output_mode == OutputMode::Human
         && !is_ci_environment()
         && std::io::stdin().is_terminal()
         && std::io::stderr().is_terminal()
@@ -586,12 +588,7 @@ fn build_snapshot(
     client: &Client,
     read_only: bool,
 ) -> Result<SnapshotView, Error> {
-    let usage = if read_only {
-        client.status_read_only()?
-    } else {
-        client.status()?
-    };
-    let blocked_by = client.usage_block_read_only()?;
+    let (usage, blocked_by) = client.status_with_block(!read_only)?;
     let history = client.history_status()?;
     let publication = client.public_usage_status()?;
     let (profile, profile_reset_pending, profile_lock_busy) = if is_ci_environment() {
@@ -868,8 +865,8 @@ pub(super) fn execute_telemetry_with_dry_run(
             let client = config.personal_client()?;
             // Explain blocks that agreeing can't lift before asking anything.
             if let Some(message) = client
-                .usage_block_read_only()?
-                .and_then(|block| enable_blocked(block, command))
+                .enable_block_read_only()?
+                .and_then(|block| enable_blocked(block, command, "enable"))
             {
                 return Err(TelemetryCommandError::Usage(message));
             }
@@ -880,7 +877,7 @@ pub(super) fn execute_telemetry_with_dry_run(
                 // The disclosure was not shown in a dialog, so echo it once.
                 format!("{disclosure}\n\n{}", messages::message("enabled"))
             } else {
-                if !can_prompt(config) {
+                if !can_prompt(config, output_mode) {
                     return Err(needs_terminal(config, "enable", &disclosure));
                 }
                 match client.request_opt_in_in_settings(&disclosure)? {
@@ -901,6 +898,12 @@ pub(super) fn execute_telemetry_with_dry_run(
                     ],
                 )
             })?;
+            if let Some(message) = client
+                .enable_block_read_only()?
+                .and_then(|block| enable_blocked(block, command, "enable-ci"))
+            {
+                return Err(TelemetryCommandError::Usage(message));
+            }
             client.enable_ci_reporting(CiConsent::Informed)?;
             render_status(
                 config,
@@ -1028,8 +1031,10 @@ fn scope_line(key: &str, decision: OptInDecision, pending: bool) -> String {
 
 /// Record an additional-scope choice from `enable`: `--accept` saves it,
 /// otherwise a settings dialog may reconsider an earlier refusal.
+#[allow(clippy::too_many_arguments)]
 fn choose_scope(
     config: &HostedCliConfig,
+    output_mode: OutputMode,
     accept: bool,
     action: &str,
     notice: &str,
@@ -1041,7 +1046,7 @@ fn choose_scope(
         save()?;
         true
     } else {
-        if !can_prompt(config) {
+        if !can_prompt(config, output_mode) {
             return Err(needs_terminal(config, action, notice));
         }
         match request()? {
@@ -1105,6 +1110,7 @@ fn execute_history(
             require_usage(&client, "history_requires_usage", &config.command_name)?;
             choose_scope(
                 config,
+                output_mode,
                 accept,
                 "history enable",
                 HISTORY_NOTICE,
@@ -1192,6 +1198,7 @@ fn execute_publication(
             }
             choose_scope(
                 config,
+                output_mode,
                 accept,
                 "publication enable",
                 PUBLIC_USAGE_NOTICE,
@@ -1295,6 +1302,7 @@ fn execute_profile(
             }
             choose_scope(
                 config,
+                output_mode,
                 accept,
                 "profile enable",
                 PROFILE_NOTICE,

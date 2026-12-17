@@ -3636,6 +3636,154 @@ test("Node runTelemetryCommand prints shared help and maps library errors", asyn
   });
 });
 
+async function withTelemetryEnv(env, action) {
+  const keys = [...new Set([...telemetryCaseEnvKeys, ...Object.keys(env)])];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    for (const key of keys) delete process.env[key];
+    Object.assign(process.env, env);
+    return await action();
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+test("Node enable explains an expired identity behind a saved disable or decline", async () => {
+  const { runTelemetryCommand, Client } = require(installed);
+  const expected = telemetryMessagesContract.enable_blocked.expired.replaceAll(
+    "{command}",
+    "dalo telemetry",
+  );
+  await withTelemetryEnv({}, async () => {
+    for (const decline of [false, true]) {
+      const root = await fs.mkdtemp(join(fixture, "telemetry-expired-"));
+      const config = {
+        tool: "dalo",
+        version: "1.4.2",
+        commandName: "dalo telemetry",
+        purpose: "Help.",
+        origin: "http://127.0.0.1:1",
+        stateRoot: join(root, "state"),
+        sharedProfileRoot: join(root, "profile"),
+        offline: true,
+        interactive: false,
+      };
+      await runTelemetryCommand(config, ["enable", "--accept", "--json"]);
+      const path = join(
+        config.stateRoot,
+        createHash("sha256").update(config.origin).digest("hex"),
+        "dalo",
+        "node-events-v1",
+        "state.json",
+      );
+      const state = JSON.parse(await fs.readFile(path, "utf8"));
+      state.identity.consentedAt = Date.now() - 91 * 86400000;
+      state.identity.lastAcceptedAt = state.identity.consentedAt;
+      await fs.writeFile(path, JSON.stringify(state), { mode: 0o600 });
+      if (decline) {
+        await new Client({
+          origin: config.origin,
+          stateRoot: config.stateRoot,
+          tool: "dalo",
+          version: "1.4.2",
+          interaction: "never",
+          policy: { offline: true },
+        }).setOptIn(false);
+      } else {
+        await runTelemetryCommand(config, ["disable", "--json"]);
+      }
+      const status = await runTelemetryCommand(config, ["status", "--json"]);
+      assert.notEqual(JSON.parse(status.output).blocked_by, "expired");
+      await assert.rejects(runTelemetryCommand(config, ["enable", "--accept", "--json"]), {
+        message: expected,
+      });
+    }
+  });
+});
+
+test("Node enable-ci explains vetoes instead of a configuration error", async () => {
+  const { runTelemetryCommand } = require(installed);
+  const root = await fs.mkdtemp(join(fixture, "telemetry-enable-ci-"));
+  const ciRoot = join(root, "ci");
+  await fs.mkdir(ciRoot, { mode: 0o700 });
+  if (process.platform !== "win32") await fs.chmod(ciRoot, 0o700);
+  const expected = telemetryMessagesContract.enable_blocked.do_not_track
+    .replaceAll("{command}", "dalo telemetry")
+    .replaceAll("{action}", "enable-ci");
+  await withTelemetryEnv(
+    {
+      CI: "1",
+      DO_NOT_TRACK: "1",
+      APP_TRACKING_CI: "telemetry-v1",
+      DALO_TELEMETRY_CI_STATE: ciRoot,
+    },
+    () =>
+      assert.rejects(
+        runTelemetryCommand(
+          {
+            tool: "dalo",
+            version: "1.4.2",
+            commandName: "dalo telemetry",
+            purpose: "Help.",
+            origin: "http://127.0.0.1:1",
+            stateRoot: join(root, "state"),
+            ciStateDirEnvVar: "DALO_TELEMETRY_CI_STATE",
+            offline: true,
+            interactive: false,
+          },
+          ["enable-ci"],
+        ),
+        { message: expected },
+      ),
+  );
+  assert.ok(expected.includes("`dalo telemetry enable-ci`"));
+});
+
+test("Node runTelemetryCommand never opens a consent dialog for JSON output", async () => {
+  const root = await fs.mkdtemp(join(fixture, "telemetry-json-tty-"));
+  const config = {
+    tool: "dalo",
+    version: "1.4.2",
+    commandName: "dalo telemetry",
+    purpose: "Help.",
+    origin: "http://127.0.0.1:1",
+    stateRoot: join(root, "state"),
+    sharedProfileRoot: join(root, "profile"),
+    offline: true,
+    interactive: true,
+  };
+  const { runTelemetryCommand } = require(installed);
+  const env = { ...process.env };
+  for (const key of telemetryCaseEnvKeys) delete env[key];
+  for (const argv of [
+    ["enable", "--json"],
+    ["history", "enable", "--json"],
+    ["publication", "enable", "--json"],
+    ["profile", "enable", "--json"],
+  ]) {
+    // Scopes need their prerequisites before they ask.
+    const prerequisites = { history: ["enable"], publication: ["enable", "history enable"] };
+    for (const step of prerequisites[argv[0]] ?? (argv[0] === "enable" ? [] : ["enable"]))
+      await withTelemetryEnv({}, () =>
+        runTelemetryCommand({ ...config, interactive: false }, [
+          ...step.split(" "),
+          "--accept",
+          "--json",
+        ]),
+      );
+    const script = `Object.defineProperty(process.stdin,'isTTY',{value:true});Object.defineProperty(process.stderr,'isTTY',{value:true});const {runTelemetryCommand}=require(${JSON.stringify(installed)});runTelemetryCommand(${JSON.stringify(config)},${JSON.stringify(argv)}).then(()=>{console.log('unexpected success');process.exitCode=1}).catch(e=>console.log(e.message.split('\\n')[0]));`;
+    const output = execFileSync(process.execPath, ["-e", script], {
+      env,
+      input: "y\n",
+      encoding: "utf8",
+    });
+    assert.match(output, /^Confirmation needs an interactive terminal\./, argv.join(" "));
+  }
+});
+
 test("Node runTelemetryCommand respects personal disabled veto in CI with and without isolated CI state", async () => {
   await installedFixture;
   const { runTelemetryCommand } = await import(pathToFileURL(join(installed, "dist/index.mjs")));

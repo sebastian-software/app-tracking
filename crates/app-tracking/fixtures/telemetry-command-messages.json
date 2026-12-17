@@ -14,9 +14,9 @@
   },
   "enable_blocked": {
     "deletion_pending": "A deletion request is still pending. Run `{command} sync` while online to send it. You can enable usage reporting again after the service confirms the deletion.",
-    "do_not_track": "Usage reporting can't be enabled while DO_NOT_TRACK is set. Unset it, then run `{command} enable` again.",
-    "environment": "Usage reporting can't be enabled while APP_TRACKING_TELEMETRY is set to a value other than `on`. Unset it or set it to `on`, then run `{command} enable` again.",
-    "host_setting": "Usage reporting is turned off in this tool's settings. Change that setting, then run `{command} enable` again.",
+    "do_not_track": "Usage reporting can't be enabled while DO_NOT_TRACK is set. Unset it, then run `{command} {action}` again.",
+    "environment": "Usage reporting can't be enabled while APP_TRACKING_TELEMETRY is set to a value other than `on`. Unset it or set it to `on`, then run `{command} {action}` again.",
+    "host_setting": "Usage reporting is turned off in this tool's settings. Change that setting, then run `{command} {action}` again.",
     "expired": "Your usage reporting grant expired after 90 days without accepted reports. Run `{command} delete` to remove the old reporting identity, then enable usage reporting again after the service confirms the deletion."
   },
   "status": {
@@ -126,6 +126,8 @@
     "The status block joins `header`, the usage line, `queue`, `history`, `publication`, the profile line, the update-check statistics line (followed by `service_statistics_details` when on), `ci` in CI, and `manage` (`manage_ci` in CI) with newlines.",
     "The usage line is `usage_on` when `blocked_by` is null, `usage_off` when it is `declined` or `undecided`, and `usage_off_with_choice` otherwise.",
     "`blocked_by` precedence: deletion_pending, do_not_track, environment, host_setting, ci_authorization, disabled, declined, undecided, expired, consent_outdated.",
+    "`enable` and `enable-ci` check the same reasons before asking, except that an expired reporting identity wins over `disabled`, `declined`, `undecided`, and `consent_outdated`, because agreeing can't renew it. They fail with the matching `enable_blocked` message (`{action}` is `enable` or `enable-ci`).",
+    "No dialog opens with `--json`; enable actions then need `--accept`.",
     "Mutating commands that print a status block separate their message from it with one blank line.",
     "Enable actions echo the disclosure on stdout only with `--accept`; an interactive dialog already showed it on stderr.",
     "Each case starts with empty state and uses `case_config`, plus its `env` on top of a clean environment without CI or telemetry variables. A step either prints `output`, fails with `error`, or (with `--json`) reports `blocked_by`.",

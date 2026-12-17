@@ -3,7 +3,9 @@ import {
   Client,
   inspectClientPreviewReadOnly,
   inspectClientStatusReadOnly,
+  inspectEnableBlock,
   inspectPersonalStatus,
+  inspectStatusWithBlock,
   inspectUsageBlock,
   personalStateClient,
 } from "./client.ts";
@@ -323,9 +325,11 @@ function blockReason(config: HostedCliConfig, block: UsageBlock): string {
   return fill(messages.blocked_by[block], baseValues(config));
 }
 
-function isInteractive(config: HostedCliConfig): boolean {
+/** A terminal dialog can run; never with JSON output. */
+function isInteractive(config: HostedCliConfig, json: boolean): boolean {
   return (
     config.interactive !== false &&
+    !json &&
     !isCiEnvironment() &&
     process.stdin.isTTY === true &&
     process.stderr.isTTY === true
@@ -349,6 +353,23 @@ function helpText(config: HostedCliConfig): string {
   return fill(messages.help, { ...baseValues(config), commands });
 }
 
+/** Fail with a specific message when agreeing can't enable usage reporting. */
+async function checkEnableBlock(
+  config: HostedCliConfig,
+  client: Client,
+  action: "enable" | "enable-ci",
+): Promise<void> {
+  const block = await inspectEnableBlock(client);
+  if (block !== null && Object.hasOwn(messages.enable_blocked, block)) {
+    throw usage(
+      fill(messages.enable_blocked[block as keyof typeof messages.enable_blocked], {
+        ...baseValues(config),
+        action,
+      }),
+    );
+  }
+}
+
 const busyProfileLocks = new WeakSet<TelemetryStatusSnapshot>();
 
 async function buildSnapshot(
@@ -357,8 +378,7 @@ async function buildSnapshot(
   readOnly = false,
 ): Promise<TelemetryStatusSnapshot> {
   const ci = isCiEnvironment();
-  const usage = readOnly ? await inspectClientStatusReadOnly(client) : await client.status();
-  const blockedBy = await inspectUsageBlock(client);
+  const { status: usage, blockedBy } = await inspectStatusWithBlock(client, !readOnly);
   const history = await client.historyStatus();
   const publication = await client.publicUsageStatus();
   let profileLockBusy = false;
@@ -695,22 +715,14 @@ async function executeTelemetryCommand(
       throw usage(message(config, "ci_enable", { revision: CI_CONSENT_REVISION, ci_var: ciVar }));
     }
     const client = personalClient(config);
-    const block = await inspectUsageBlock(client);
-    if (block !== null && Object.hasOwn(messages.enable_blocked, block)) {
-      throw usage(
-        fill(
-          messages.enable_blocked[block as keyof typeof messages.enable_blocked],
-          baseValues(config),
-        ),
-      );
-    }
+    await checkEnableBlock(config, client, "enable");
     let text: string;
     if (accept) {
       await client.setOptIn(true);
       await client.setDisabled(false);
       text = `${disclosure}\n\n${message(config, "enabled")}`;
     } else {
-      if (!isInteractive(config)) throw needsTerminal(config, "enable", disclosure);
+      if (!isInteractive(config, json)) throw needsTerminal(config, "enable", disclosure);
       const outcome = await client.requestOptInInSettings(disclosure);
       if (outcome === "unavailable") throw usage(message(config, "no_answer"));
       text = message(config, outcome === "granted" ? "enabled" : "enable_declined");
@@ -728,6 +740,7 @@ async function executeTelemetryCommand(
         message(config, "ci_requirements", { revision: CI_CONSENT_REVISION, ci_var: ciVar }),
       );
     }
+    await checkEnableBlock(config, client, "enable-ci");
     await client.enableCiReporting({ consent: "informed" });
     const snapshot = await buildSnapshot(config, client);
     return render(
@@ -869,7 +882,7 @@ async function executeTelemetryCommand(
         await (history ? client.setHistoryOptIn(true) : client.setPublicUsageOptIn(true));
         await bestEffort(config, sync);
       } else {
-        if (!isInteractive(config)) throw needsTerminal(config, `${command} enable`, notice);
+        if (!isInteractive(config, json)) throw needsTerminal(config, `${command} enable`, notice);
         const outcome = history
           ? await client.requestHistoryOptInInSettings(config.purpose)
           : await client.requestPublicUsageOptInInSettings(config.purpose);
@@ -952,7 +965,8 @@ async function executeTelemetryCommand(
         await client.setProfileLinking(true);
         await bestEffort(config, sync);
       } else {
-        if (!isInteractive(config)) throw needsTerminal(config, "profile enable", PROFILE_NOTICE);
+        if (!isInteractive(config, json))
+          throw needsTerminal(config, "profile enable", PROFILE_NOTICE);
         const outcome = await client.requestProfileLinkingInSettings(config.purpose);
         if (outcome === "unavailable") throw usage(message(config, "no_answer"));
         if (outcome === "granted") await bestEffort(config, sync);

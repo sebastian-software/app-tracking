@@ -95,12 +95,13 @@ pub(super) fn block_reason(block: UsageBlock, command: &str) -> String {
     )
 }
 
-/// Specific error for `enable` when the block can't be lifted by agreeing.
-pub(super) fn enable_blocked(block: UsageBlock, command: &str) -> Option<String> {
+/// Specific error for `enable` or `enable-ci` (`action`) when the block
+/// can't be lifted by agreeing.
+pub(super) fn enable_blocked(block: UsageBlock, command: &str, action: &str) -> Option<String> {
     MESSAGES
         .enable_blocked
         .get(block_key(block))
-        .map(|template| render(template, &[("command", command)]))
+        .map(|template| render(template, &[("command", command), ("action", action)]))
 }
 
 /// User-facing text for a reporting client error raised by the command.

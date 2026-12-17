@@ -160,6 +160,8 @@ interface ReadOnlyInspector {
   status(): Promise<Status>;
   preview(): Promise<{ open: unknown[]; batches: unknown[] }>;
   usageBlock(): Promise<UsageBlock | null>;
+  statusWithBlock(persist: boolean): Promise<{ status: Status; blockedBy: UsageBlock | null }>;
+  enableBlock(): Promise<UsageBlock | null>;
 }
 const readOnlyInspectors = new WeakMap<Client, ReadOnlyInspector>();
 
@@ -175,6 +177,27 @@ export function inspectUsageBlock(client: Client): Promise<UsageBlock | null> {
   const inspector = readOnlyInspectors.get(client);
   if (!inspector) fail("State");
   return inspector.usageBlock();
+}
+
+/** @internal Read status and its block reason from one state snapshot, so they agree. */
+export function inspectStatusWithBlock(
+  client: Client,
+  persist: boolean,
+): Promise<{ status: Status; blockedBy: UsageBlock | null }> {
+  const inspector = readOnlyInspectors.get(client);
+  if (!inspector) fail("State");
+  return inspector.statusWithBlock(persist);
+}
+
+/**
+ * @internal The block an explicit enable can't lift by agreeing. Unlike the
+ * status reason, an expired identity wins over a saved refusal or disable,
+ * because a new grant needs the old identity deleted first.
+ */
+export function inspectEnableBlock(client: Client): Promise<UsageBlock | null> {
+  const inspector = readOnlyInspectors.get(client);
+  if (!inspector) fail("State");
+  return inspector.enableBlock();
 }
 
 /** @internal Inspect queued payloads without writing, pruning, or discarding state on disk. */
@@ -256,6 +279,43 @@ export class Client {
       usageBlock: () =>
         this.#queue(() =>
           this.#state(false, (state) => this.#usageBlock(state), false, false, true),
+        ),
+      statusWithBlock: (persist) =>
+        this.#queue(() =>
+          this.#state(
+            false,
+            (stored) => {
+              const state = this.#inspect(stored);
+              return { status: this.#statusOf(state), blockedBy: this.#usageBlock(state) };
+            },
+            false,
+            false,
+            !persist,
+          ),
+        ),
+      enableBlock: () =>
+        this.#queue(() =>
+          this.#state(
+            false,
+            (state) => {
+              const block = this.#usageBlock(state);
+              if (
+                block === "deletion_pending" ||
+                block === "do_not_track" ||
+                block === "environment" ||
+                block === "host_setting"
+              )
+                return block;
+              const id = state?.identity;
+              const at = now();
+              if (id && at - Math.min(Math.max(id.consentedAt, id.lastAcceptedAt), at) >= 90 * DAY)
+                return "expired";
+              return block;
+            },
+            false,
+            false,
+            true,
+          ),
         ),
     });
   }
@@ -369,27 +429,21 @@ export class Client {
     if (!value.deleting && !this.#allowed(value)) clear(value);
     return value;
   }
+  #statusOf(state: State): Status {
+    return {
+      decision: state.optIn === null ? "undecided" : state.optIn ? "granted" : "declined",
+      optIn: state.optIn === true,
+      collectOptIn: this.#allowed(state),
+      disabled: state.disabled,
+      deletionPending: state.deleting,
+      openDimensions: Object.keys(state.open).length,
+      queuedBatches: state.batches.length,
+      dropped: state.dropped,
+    };
+  }
   #statusWithSave(persist: boolean): Promise<Status> {
     return this.#queue(() =>
-      this.#state(
-        false,
-        (stored) => {
-          const state = this.#inspect(stored);
-          return {
-            decision: state.optIn === null ? "undecided" : state.optIn ? "granted" : "declined",
-            optIn: state.optIn === true,
-            collectOptIn: this.#allowed(state),
-            disabled: state.disabled,
-            deletionPending: state.deleting,
-            openDimensions: Object.keys(state.open).length,
-            queuedBatches: state.batches.length,
-            dropped: state.dropped,
-          };
-        },
-        false,
-        false,
-        !persist,
-      ),
+      this.#state(false, (stored) => this.#statusOf(this.#inspect(stored)), false, false, !persist),
     );
   }
   /** Inspect saved consent, policy eligibility, and local queue counts without network I/O. */
