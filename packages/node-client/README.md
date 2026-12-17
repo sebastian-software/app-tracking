@@ -41,6 +41,7 @@ import {
   defaultSharedProfileRoot,
   isCiEnvironment,
   runTelemetryCommand,
+  validateCiStateRoot,
   type HostedCliConfig,
 } from "@sebastian-software/app-tracking";
 
@@ -71,15 +72,21 @@ if (command === "telemetry") {
   const stateRoot = defaultReportingStateRoot(config.tool);
   const cacheRoot = defaultCacheRoot(config.tool);
   if (!stateRoot || !cacheRoot) throw new Error("No private state location is available.");
+  // On CI, count only in a validated per-job directory (see `telemetry enable-ci`).
+  const ciRoot = process.env.APP_TRACKING_CI_STATE_DIR;
+  const ciStateRoot =
+    isCiEnvironment() && ciRoot
+      ? await validateCiStateRoot(ciRoot, stateRoot).catch(() => undefined)
+      : undefined;
   // 3. One command, one observation; the package owns its background worker.
   const services = new CliClient({
     origin: HOSTED_REPORTING_ORIGIN,
     tool: config.tool,
     version: config.version,
-    stateRoot,
+    stateRoot: ciStateRoot ?? stateRoot,
     sharedProfileRoot: defaultSharedProfileRoot(),
     interaction: json ? "never" : "terminal",
-    policy: { offline, hostDisabled: noAnalytics },
+    policy: { offline, hostDisabled: noAnalytics, isolatedCiState: ciStateRoot !== undefined },
     invocation: { metric: "cli.invocation", categories: { build: { command: "build" } } },
     updates: {
       cacheRoot,
@@ -109,6 +116,9 @@ if (command === "telemetry") {
   [command reference](https://github.com/sebastian-software/app-tracking/blob/main/docs/client-comparison.md#delegated-telemetry-command-reference).
 - **Workers.** The package owns its background worker, so the host has no
   worker arguments to handle.
+- **CI reporting.** On CI, the example counts only in a validated
+  `APP_TRACKING_CI_STATE_DIR` (`isolatedCiState: true`), and only after an
+  operator has run `telemetry enable-ci`. Otherwise CI runs count nothing.
 - **Asking for permission.** Nothing above asks. At a suitable interactive
   point, call `offerHostedOptInReminder(config)` or let users run
   `example-tool telemetry enable`.

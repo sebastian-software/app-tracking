@@ -13,6 +13,7 @@ For the same tasks in both languages, start with the
 
 ```sh
 cargo add app-tracking --features clap
+cargo add clap --features derive
 ```
 
 The optional `clap` feature adds `cli::TelemetryCommand`, a ready-made
@@ -60,7 +61,7 @@ enum Command {
         #[command(flatten)]
         telemetry: TelemetryCommand,
         /// Describe a change without making it.
-        #[arg(long)]
+        #[arg(long, global = true)]
         dry_run: bool,
     },
 }
@@ -98,7 +99,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // 5. Check for updates where a notice fits the command's output.
             let mode = if cli.offline { Mode::Offline } else { Mode::Enabled };
             if is_ci_environment() {
-                let _ = config.spawn_ci_update_check(mode);
+                if cli.no_analytics {
+                    // The detached worker starts before flag parsing and can't
+                    // see this flag, so check in the foreground instead.
+                    let _ = config.ci_update_client()?.check(mode);
+                } else {
+                    let _ = config.spawn_ci_update_check(mode);
+                }
             } else if !cli.json
                 && let Ok(Some(update)) = config.update_client()?.check(mode)
             {
@@ -126,6 +133,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **Updates.** `update_client()` applies the saved personal `disabled` choice,
   `DO_NOT_TRACK`, and the service-statistics opt-outs before a request.
   `spawn_ci_update_check` runs a silent check in a detached worker on CI.
+- **Host flags and workers.** Internal workers start before flag parsing, so
+  they see only environment variables and saved state, not command-line flags.
+  The example therefore checks in the foreground when `--no-analytics` is set.
+  Settings backed by an environment variable
+  (`with_telemetry_env_var`, `with_service_metrics_env_var`) also reach the
+  workers.
+- **CI reporting.** `reporting_client()` uses the isolated CI state from
+  `APP_TRACKING_CI_STATE_DIR` once an operator has run `telemetry enable-ci`;
+  otherwise CI runs count nothing.
 
 Without the `clap` feature, map your parser's result to a
 `cli::TelemetryAction` and call the zero-dependency function:

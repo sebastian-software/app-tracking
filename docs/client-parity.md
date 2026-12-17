@@ -337,8 +337,9 @@ issue that tracks it. Remove an entry in the PR that closes its issue.
 
 ### Implicit `DO_NOT_TRACK` reads in low-level clients (intentional)
 
-- **Affected behavior:** Node's `UpdateClient`, `Client`, and `CliClient` apply
-  `DO_NOT_TRACK` and the other policy variables on their own. Rust's low-level
+- **Affected behavior:** Node's `Client` and `CliClient` apply `DO_NOT_TRACK`
+  and the other policy variables on their own, and Node's `UpdateClient` reads
+  `DO_NOT_TRACK` and the CI flags. Rust's low-level
   `UpdateClient` and `Client::registered` read no policy variables. A host that
   builds them directly must map `DO_NOT_TRACK` itself, for example with
   `UpdateClient::with_service_metrics(false)` and

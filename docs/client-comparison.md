@@ -29,7 +29,7 @@ ID. Neither program asks for permission. Offer the hosted reminder
 (`cli::offer_hosted_opt_in_reminder` / `offerHostedOptInReminder`) at a suitable
 interactive point, or let users run `<tool> telemetry enable`.
 
-**Rust** (`cargo add app-tracking --features clap`)
+**Rust** (`cargo add app-tracking --features clap` and `cargo add clap --features derive`)
 
 ```rust
 use app_tracking::Mode;
@@ -62,7 +62,7 @@ enum Command {
         #[command(flatten)]
         telemetry: TelemetryCommand,
         /// Describe a change without making it.
-        #[arg(long)]
+        #[arg(long, global = true)]
         dry_run: bool,
     },
 }
@@ -100,7 +100,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // 5. Check for updates where a notice fits the command's output.
             let mode = if cli.offline { Mode::Offline } else { Mode::Enabled };
             if is_ci_environment() {
-                let _ = config.spawn_ci_update_check(mode);
+                if cli.no_analytics {
+                    // The detached worker starts before flag parsing and can't
+                    // see this flag, so check in the foreground instead.
+                    let _ = config.ci_update_client()?.check(mode);
+                } else {
+                    let _ = config.spawn_ci_update_check(mode);
+                }
             } else if !cli.json
                 && let Ok(Some(update)) = config.update_client()?.check(mode)
             {
@@ -125,6 +131,7 @@ import {
   defaultSharedProfileRoot,
   isCiEnvironment,
   runTelemetryCommand,
+  validateCiStateRoot,
   type HostedCliConfig,
 } from "@sebastian-software/app-tracking";
 
@@ -155,15 +162,21 @@ if (command === "telemetry") {
   const stateRoot = defaultReportingStateRoot(config.tool);
   const cacheRoot = defaultCacheRoot(config.tool);
   if (!stateRoot || !cacheRoot) throw new Error("No private state location is available.");
+  // On CI, count only in a validated per-job directory (see `telemetry enable-ci`).
+  const ciRoot = process.env.APP_TRACKING_CI_STATE_DIR;
+  const ciStateRoot =
+    isCiEnvironment() && ciRoot
+      ? await validateCiStateRoot(ciRoot, stateRoot).catch(() => undefined)
+      : undefined;
   // 3. One command, one observation; the package owns its background worker.
   const services = new CliClient({
     origin: HOSTED_REPORTING_ORIGIN,
     tool: config.tool,
     version: config.version,
-    stateRoot,
+    stateRoot: ciStateRoot ?? stateRoot,
     sharedProfileRoot: defaultSharedProfileRoot(),
     interaction: json ? "never" : "terminal",
-    policy: { offline, hostDisabled: noAnalytics },
+    policy: { offline, hostDisabled: noAnalytics, isolatedCiState: ciStateRoot !== undefined },
     invocation: { metric: "cli.invocation", categories: { build: { command: "build" } } },
     updates: {
       cacheRoot,
@@ -191,6 +204,11 @@ Rust's `HostedCliConfig` builds the reporting and update clients itself. Node's
 `offerHostedOptInReminder`, so the host passes the same settings to `CliClient`.
 Rust dispatches a reserved worker argument and runs CI update checks in a
 detached worker; Node's package owns its worker and awaits its update check.
+Rust's workers start before flag parsing and can't see host flags, so the Rust
+example checks in the foreground when `--no-analytics` is set. Rust's
+`reporting_client()` picks the isolated CI state on its own; the Node example
+validates `APP_TRACKING_CI_STATE_DIR` and passes it to `CliClient`. Both count
+on CI only after an operator has run `telemetry enable-ci`.
 Without the `clap` feature, Rust hosts map their parser's result to a
 `cli::TelemetryAction` and call `cli::execute_telemetry_with_dry_run`.
 
