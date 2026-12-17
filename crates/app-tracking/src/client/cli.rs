@@ -25,7 +25,7 @@ pub use clap_args::{
 pub use telemetry_command::{
     HostedCliConfig, OutputMode, ProfileAction, ScopeAction, TelemetryAction,
     TelemetryCommandError, TelemetryStatusSnapshot, execute_telemetry,
-    offer_hosted_opt_in_reminder,
+    execute_telemetry_with_dry_run, offer_hosted_opt_in_reminder,
 };
 
 /// Reserved host entry point for the silent CI update background worker.

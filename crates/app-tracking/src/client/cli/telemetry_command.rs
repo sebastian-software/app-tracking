@@ -661,7 +661,6 @@ pub(super) fn format_json(value: &impl Serialize) -> Result<String, TelemetryCom
 }
 
 /// JSON body printed for `--dry-run` on a mutating action.
-#[cfg(any(feature = "clap", test))]
 pub(super) fn dry_run_json(tool: &str, action: &str) -> serde_json::Value {
     serde_json::json!({
         "dry_run": true,
@@ -695,7 +694,51 @@ pub fn execute_telemetry(
     execute_telemetry_with_dry_run(config, action, output_mode, false)
 }
 
-pub(super) fn execute_telemetry_with_dry_run(
+fn is_mutating(action: TelemetryAction) -> bool {
+    !matches!(
+        action,
+        TelemetryAction::Status
+            | TelemetryAction::Preview
+            | TelemetryAction::History(ScopeAction::Status)
+            | TelemetryAction::Publication(ScopeAction::Status)
+            | TelemetryAction::Profile(ProfileAction::Status)
+    )
+}
+
+fn action_label(action: TelemetryAction) -> &'static str {
+    match action {
+        TelemetryAction::Status => "status",
+        TelemetryAction::Preview => "preview",
+        TelemetryAction::Enable { .. } => "enable",
+        TelemetryAction::EnableCi => "enable-ci",
+        TelemetryAction::Disable => "disable",
+        TelemetryAction::Delete => "delete",
+        TelemetryAction::Sync => "sync",
+        TelemetryAction::History(ScopeAction::Enable { .. }) => "history enable",
+        TelemetryAction::History(ScopeAction::Disable) => "history disable",
+        TelemetryAction::History(ScopeAction::Status) => "history status",
+        TelemetryAction::History(ScopeAction::Sync) => "history sync",
+        TelemetryAction::Publication(ScopeAction::Enable { .. }) => "publication enable",
+        TelemetryAction::Publication(ScopeAction::Disable) => "publication disable",
+        TelemetryAction::Publication(ScopeAction::Status) => "publication status",
+        TelemetryAction::Publication(ScopeAction::Sync) => "publication sync",
+        TelemetryAction::Profile(ProfileAction::Enable { .. }) => "profile enable",
+        TelemetryAction::Profile(ProfileAction::Disable) => "profile disable",
+        TelemetryAction::Profile(ProfileAction::Status) => "profile status",
+        TelemetryAction::Profile(ProfileAction::Sync) => "profile sync",
+        TelemetryAction::Profile(ProfileAction::Reset { .. }) => "profile reset",
+    }
+}
+
+/// Execute a delegated `telemetry` subcommand action like [`execute_telemetry`],
+/// with the shared `--dry-run` option.
+///
+/// When `dry_run` is true, mutating actions only describe their planned effect
+/// and `status`/`preview` inspect state read-only. No local state is written
+/// and no network I/O happens. When `dry_run` is false this is identical to
+/// [`execute_telemetry`]. The optional `clap` integration's `run_telemetry`
+/// uses this function, so both paths print the same output.
+pub fn execute_telemetry_with_dry_run(
     config: &HostedCliConfig,
     action: TelemetryAction,
     output_mode: OutputMode,
@@ -703,6 +746,16 @@ pub(super) fn execute_telemetry_with_dry_run(
 ) -> Result<String, TelemetryCommandError> {
     if config.purpose.trim().is_empty() || config.command_name.trim().is_empty() {
         return Err(Error::Configuration.into());
+    }
+    if dry_run && is_mutating(action) {
+        let name = action_label(action);
+        return match output_mode {
+            OutputMode::Json => format_json(&dry_run_json(&config.tool, name)),
+            OutputMode::Human => Ok(format!(
+                "Dry run: would execute `{} {name}` for {} (no state or network changes made).",
+                config.command_name, config.tool
+            )),
+        };
     }
     match action {
         TelemetryAction::Status => {

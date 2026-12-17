@@ -685,22 +685,14 @@ fn telemetry_json_output_matches_shared_contract() {
             .map(|arg| arg.as_str().unwrap())
             .collect();
         let config = make_config(!step["online"].as_bool().unwrap_or(false));
-        let output = if argv.contains(&"--dry-run") {
-            let label = argv
-                .iter()
-                .filter(|arg| !arg.starts_with("--"))
-                .copied()
-                .collect::<Vec<_>>()
-                .join(" ");
-            super::telemetry_command::format_json(&super::telemetry_command::dry_run_json(
-                &config.tool,
-                &label,
-            ))
-            .unwrap()
-        } else {
-            execute_telemetry(&config, contract_action(&argv), OutputMode::Json)
-                .unwrap_or_else(|err| panic!("{argv:?} failed: {err}"))
-        };
+        let dry_run = argv.contains(&"--dry-run");
+        let output = execute_telemetry_with_dry_run(
+            &config,
+            contract_action(&argv),
+            OutputMode::Json,
+            dry_run,
+        )
+        .unwrap_or_else(|err| panic!("{argv:?} failed: {err}"));
         let value: serde_json::Value = serde_json::from_str(&output).unwrap();
         assert_telemetry_shape(
             &contract,
@@ -1536,6 +1528,50 @@ fn dry_run_status_preview_and_policy_probe_never_mutate_or_discard_state() {
         assert_eq!(fs::read(&queue_file).unwrap(), queue_before);
         assert_eq!(fs::read(&project_cache_file).unwrap(), cache_before);
     }
+}
+
+#[test]
+fn zero_dependency_dry_run_describes_mutations_without_writing_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_root = dir.path().join("state");
+    let config = HostedCliConfig::new(
+        "dalo",
+        "1.4.2",
+        "dalo telemetry",
+        "Help prioritize Dalo commands.",
+    )
+    .with_origin("http://127.0.0.1:1")
+    .with_state_root(&state_root)
+    .with_shared_profile_root(dir.path().join("profile"))
+    .with_cache_root(dir.path().join("cache"))
+    .with_interactive(false);
+
+    let human =
+        execute_telemetry_with_dry_run(&config, TelemetryAction::Delete, OutputMode::Human, true)
+            .unwrap();
+    assert_eq!(
+        human,
+        "Dry run: would execute `dalo telemetry delete` for dalo (no state or network changes made)."
+    );
+    let json = execute_telemetry_with_dry_run(
+        &config,
+        TelemetryAction::Profile(ProfileAction::Reset { all_tools: true }),
+        OutputMode::Json,
+        true,
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"dry_run": true, "tool": "dalo", "action": "profile reset"})
+    );
+    assert!(!state_root.exists());
+
+    let empty = HostedCliConfig::new("dalo", "1.4.2", " ", "Help prioritize Dalo commands.");
+    assert!(matches!(
+        execute_telemetry_with_dry_run(&empty, TelemetryAction::Delete, OutputMode::Json, true),
+        Err(TelemetryCommandError::Client(Error::Configuration))
+    ));
 }
 
 #[test]
