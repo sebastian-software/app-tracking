@@ -401,7 +401,7 @@ fn truncated_corrupt_and_future_schema_caches_recover() {
     for cache in ["{", "null", "{\"schema_version\":999}"] {
         let (base, _, join) = server(200, fixture().to_string(), "", Duration::ZERO);
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("dalo.npm.stable.json"), cache).unwrap();
+        write_private(&dir.path().join("dalo.npm.stable.json"), cache);
         assert!(
             client(&base, dir.path(), "1.0.0")
                 .check_at(Mode::Enabled, now())
@@ -414,6 +414,169 @@ fn truncated_corrupt_and_future_schema_caches_recover() {
         assert_eq!(state["schema_version"], 1);
         join.join().unwrap();
     }
+}
+
+fn write_private(path: &Path, contents: &str) {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options
+        .open(path)
+        .unwrap()
+        .write_all(contents.as_bytes())
+        .unwrap();
+}
+
+/// Run an update check on a worker thread so a blocking open fails the test
+/// instead of hanging it.
+#[cfg(unix)]
+fn check_without_blocking(c: UpdateClient) -> Result<Option<Update>, Error> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(c.check_at(Mode::Enabled, now()));
+    });
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("an unsafe cache entry must not block the update check")
+}
+
+#[cfg(unix)]
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn fifo_cache_entries_fail_the_check_without_blocking() {
+    for name in ["dalo.npm.stable.json", "dalo.npm.stable.lock"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let c = client("http://127.0.0.1:1", dir.path(), "1.0.0");
+        assert!(
+            matches!(check_without_blocking(c), Err(Error::Cache)),
+            "{name}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_cache_entries_are_never_followed() {
+    for name in ["dalo.npm.stable.json", "dalo.npm.stable.lock"] {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let target = elsewhere.path().join("target");
+        write_private(&target, "unchanged");
+        std::os::unix::fs::symlink(&target, dir.path().join(name)).unwrap();
+        let c = client("http://127.0.0.1:1", dir.path(), "1.0.0");
+        assert!(
+            matches!(check_without_blocking(c), Err(Error::Cache)),
+            "{name}"
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "unchanged");
+
+        // A dangling link must not create its target either.
+        let dangling = elsewhere.path().join("missing");
+        fs::remove_file(dir.path().join(name)).unwrap();
+        std::os::unix::fs::symlink(&dangling, dir.path().join(name)).unwrap();
+        let c = client("http://127.0.0.1:1", dir.path(), "1.0.0");
+        assert!(matches!(check_without_blocking(c), Err(Error::Cache)));
+        assert!(!dangling.exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn permissive_cache_entries_and_directories_are_rejected() {
+    // A readable or writable cache entry is not trusted.
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("dalo.npm.stable.json");
+    write_private(&entry, "{}");
+    set_mode(&entry, 0o644);
+    let c = client("http://127.0.0.1:1", dir.path(), "1.0.0");
+    assert!(matches!(check_without_blocking(c), Err(Error::Cache)));
+
+    // Another user could plant entries in a world-writable cache directory.
+    let dir = tempfile::tempdir().unwrap();
+    let shared = dir.path().join("shared");
+    fs::create_dir(&shared).unwrap();
+    set_mode(&shared, 0o777);
+    let c = client("http://127.0.0.1:1", &shared, "1.0.0");
+    assert!(matches!(check_without_blocking(c), Err(Error::Cache)));
+    assert!(!shared.join("dalo.npm.stable.lock").exists());
+
+    // The cache directory itself must not be a symlink.
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    fs::create_dir(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let c = client("http://127.0.0.1:1", &link, "1.0.0");
+    assert!(matches!(check_without_blocking(c), Err(Error::Cache)));
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_ancestors_are_checked_where_they_resolve() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = dir.path().join("open");
+    fs::create_dir_all(open.join("real")).unwrap();
+    set_mode(&open, 0o777);
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(open.join("real"), &link).unwrap();
+    let c = client("http://127.0.0.1:1", &link.join("cache"), "1.0.0");
+    assert!(matches!(check_without_blocking(c), Err(Error::Cache)));
+    assert!(!open.join("real/cache").exists());
+
+    // A link that resolves to a private location stays usable.
+    let private = dir.path().join("private");
+    fs::create_dir(&private).unwrap();
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&private, &alias).unwrap();
+    assert!(
+        Store::claim(&alias.join("cache"), "dalo.npm.stable")
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn new_cache_directories_are_private_and_legacy_locks_are_restricted() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache").join("ci");
+    drop(Store::claim(&cache, "dalo.npm.stable").unwrap().unwrap());
+    assert_eq!(mode_of(&dir.path().join("cache")), 0o700);
+    assert_eq!(mode_of(&cache), 0o700);
+    assert_eq!(mode_of(&cache.join("dalo.npm.stable.lock")), 0o600);
+
+    // Earlier releases created the lock with the default umask.
+    let legacy = dir.path().join("legacy");
+    fs::create_dir(&legacy).unwrap();
+    set_mode(&legacy, 0o755);
+    let lock = legacy.join("dalo.npm.stable.lock");
+    fs::write(&lock, "").unwrap();
+    set_mode(&lock, 0o644);
+    assert!(Store::claim(&legacy, "dalo.npm.stable").unwrap().is_some());
+    assert_eq!(mode_of(&lock), 0o600);
+    assert_eq!(mode_of(&legacy), 0o755);
 }
 
 #[test]
@@ -521,7 +684,7 @@ fn weak_etags_are_opaque_and_304_needs_a_valid_cached_representation() {
     let store = Store::claim(dir.path(), "dalo.npm.stable")
         .unwrap()
         .unwrap();
-    let mut state = store.load(&c.resource, now());
+    let mut state = store.load(&c.resource, now()).unwrap();
     state.release = Some(serde_json::from_value(fixture()).unwrap());
     state.etag = Some("W/\"opaque\"".into());
     store.save(&state).unwrap();
@@ -677,7 +840,7 @@ fn shared_conditional_response_fixtures() {
         let store = Store::claim(directory.path(), "ardo.github.stable")
             .unwrap()
             .unwrap();
-        let mut state = store.load(&c.resource, at);
+        let mut state = store.load(&c.resource, at).unwrap();
         if case["cached"] == true {
             state.release = Some(serde_json::from_value(contract["release"].clone()).unwrap());
         }
@@ -700,7 +863,7 @@ fn shared_conditional_response_fixtures() {
             let store = Store::claim(directory.path(), "ardo.github.stable")
                 .unwrap()
                 .unwrap();
-            let saved = store.load(&c.resource, at);
+            let saved = store.load(&c.resource, at).unwrap();
             assert_eq!(
                 saved.etag.as_deref(),
                 case["response_etag"].as_str().or(case["etag"].as_str())

@@ -243,10 +243,25 @@ released v1 behavior.
 - **Durability and Unix path hardening:** Both clients fsync update cache writes
   and parent directories on Unix, and durable `state.json` writes fsync their
   parent directory on Unix. Rust verifies current-user ownership (`geteuid`) on
-  private state directories/files and rejects unsticky shared writable ancestor
-  directories on Unix, maps update-worker spawn failures to `Error::Background`,
-  and preserves error categories in `handle_internal_workers` and
-  `handle_legacy_worker`.
+  private state directories/files and rejects shared writable ancestor
+  directories on Unix unless they are sticky and owned by root or the current
+  user; symlinked ancestors must belong to root or the current user, and the
+  directories they resolve to pass the same check. Rust also maps update-worker
+  spawn failures to `Error::Background`, and preserves error categories in
+  `handle_internal_workers` and `handle_legacy_worker`.
+- **Update cache entries:** Both clients read the update cache only from a
+  regular, non-symlink file, opened with `O_NOFOLLOW | O_NONBLOCK` on Unix and
+  owned by the current user without group/other permission bits. An unsafe
+  entry (a FIFO, a symlink, or a permissive file) fails the check with the
+  `Cache` error instead of blocking or being trusted. Rust additionally creates
+  its cache directory with mode 0700, applies the ancestor check above, rejects
+  a symlinked or other-user cache directory, opens its OS lock with the same
+  private-file checks, and narrows a lock file that an earlier release created
+  with the default umask to 0600. Rust tolerates an existing cache directory
+  that is group-writable by its owner, because the cache directory is the
+  host's cache root and user-private-group systems create it with umask 002.
+  Node's `node-updates-v1` directory is always created by the client with mode
+  0700 and its lease is a directory, so it needs no lock-file migration.
 - **Node packaging:** `dist/index.mjs` is a thin ESM wrapper over
   `dist/index.cjs` so dual CJS/ESM consumers share one `TrackingError` /
   `UpdateError` / `Client` class identity and in-process registry. Type

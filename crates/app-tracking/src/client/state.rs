@@ -422,10 +422,35 @@ impl Drop for Guard {
     }
 }
 
+/// Whether `uid` may be trusted not to tamper with a directory it owns: the
+/// current user or root.
+#[cfg(unix)]
+fn trusted_owner(uid: u32, euid: u32) -> bool {
+    uid == euid || uid == 0
+}
+
+/// Decide whether a non-symlink ancestor directory with `mode` and owner `uid`
+/// lets only the current user or root replace the entries below it.
+#[cfg(unix)]
+fn ancestor_is_safe(mode: u32, uid: u32, euid: u32) -> bool {
+    let trusted = trusted_owner(uid, euid);
+    let sticky = mode & 0o1000 != 0;
+    let world_writable = mode & 0o002 != 0;
+    let group_writable = mode & 0o020 != 0;
+    // A sticky shared directory such as `/tmp` protects entries from other
+    // users only while its owner is trusted.
+    if world_writable && !(sticky && trusted) {
+        return false;
+    }
+    !(group_writable && !trusted)
+}
+
 #[cfg(unix)]
 pub(crate) fn check_parent_safety(path: &Path) -> Result<(), Error> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let euid = rustix::process::geteuid().as_raw();
+    let mut deepest_existing = None;
+    let mut saw_symlink = false;
     for ancestor in path.ancestors().skip(1) {
         if ancestor.as_os_str().is_empty() {
             break;
@@ -433,51 +458,120 @@ pub(crate) fn check_parent_safety(path: &Path) -> Result<(), Error> {
         let Ok(meta) = fs::symlink_metadata(ancestor) else {
             continue;
         };
+        deepest_existing.get_or_insert(ancestor);
         if meta.file_type().is_symlink() {
-            // System symlinks such as `/var` -> `private/var` on macOS are expected.
+            // System links such as macOS `/var` -> `private/var` are expected.
+            // Accept a link only when no other user can repoint it; its target
+            // is checked below.
+            if !trusted_owner(meta.uid(), euid) {
+                return Err(Error::State);
+            }
+            saw_symlink = true;
             continue;
         }
-        let mode = meta.permissions().mode();
-        let sticky = mode & 0o1000 != 0;
-        let world_writable = mode & 0o002 != 0;
-        let group_writable_other_owner =
-            (mode & 0o020 != 0) && meta.uid() != euid && meta.uid() != 0;
-        if !sticky && (world_writable || group_writable_other_owner) {
+        if !ancestor_is_safe(meta.permissions().mode(), meta.uid(), euid) {
+            return Err(Error::State);
+        }
+    }
+    if saw_symlink {
+        // Apply the same rules to the directories the links resolve to.
+        let resolved = deepest_existing
+            .and_then(|ancestor| fs::canonicalize(ancestor).ok())
+            .ok_or(Error::State)?;
+        for ancestor in resolved.ancestors() {
+            let meta = fs::symlink_metadata(ancestor).map_err(|_| Error::State)?;
+            if meta.file_type().is_symlink()
+                || !ancestor_is_safe(meta.permissions().mode(), meta.uid(), euid)
+            {
+                return Err(Error::State);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reject anything but a regular, non-symlink file and, on Unix, a file that
+/// is not owned by the current user or grants group/other permissions.
+fn verify_private(meta: &fs::Metadata) -> Result<(), Error> {
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Err(Error::State);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.permissions().mode() & 0o077 != 0
+            || meta.uid() != rustix::process::geteuid().as_raw()
+        {
             return Err(Error::State);
         }
     }
     Ok(())
 }
 
-pub(super) fn private_file(path: &Path, create: bool) -> Result<File, Error> {
-    let metadata = fs::symlink_metadata(path).ok();
-    if metadata
-        .as_ref()
-        .is_some_and(|meta| !meta.is_file() || meta.file_type().is_symlink())
-    {
-        return Err(Error::State);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let euid = rustix::process::geteuid().as_raw();
-        if metadata.is_some_and(|meta| meta.permissions().mode() & 0o077 != 0 || meta.uid() != euid)
-        {
-            return Err(Error::State);
-        }
+/// Open a private file without following a final symlink or blocking on a
+/// FIFO, and verify the opened file itself. Returns `Ok(None)` when the file
+/// does not exist and `create` is false.
+fn open_private(path: &Path, write: bool, create: bool) -> Result<Option<File>, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => verify_private(&meta)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(Error::State),
     }
     let mut options = OpenOptions::new();
     options
         .read(true)
-        .write(true)
-        .create(create)
+        .write(write)
+        .create(write && create)
         .truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
+        options.custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+        );
     }
-    options.open(path).map_err(|_| Error::State)
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !create => return Ok(None),
+        Err(_) => return Err(Error::State),
+    };
+    verify_private(&file.metadata().map_err(|_| Error::State)?)?;
+    Ok(Some(file))
+}
+
+pub(crate) fn private_file(path: &Path, create: bool) -> Result<File, Error> {
+    open_private(path, true, create)?.ok_or(Error::State)
+}
+
+/// Open an existing private file read-only; `Ok(None)` when it does not exist.
+pub(crate) fn read_private_file(path: &Path) -> Result<Option<File>, Error> {
+    open_private(path, false, false)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn shared_ancestors_must_belong_to_root_or_the_current_user() {
+    let me = 501;
+    let other = 502;
+    for (mode, owner, safe) in [
+        (0o755, other, true),
+        (0o1777, 0, true),
+        (0o1777, me, true),
+        (0o1777, other, false),
+        (0o0777, 0, false),
+        (0o0777, me, false),
+        (0o775, me, true),
+        (0o775, 0, true),
+        (0o775, other, false),
+        (0o1775, other, false),
+    ] {
+        assert_eq!(
+            ancestor_is_safe(mode, owner, me),
+            safe,
+            "{mode:o} owned by {owner}"
+        );
+    }
 }
 
 pub(super) fn lock(path: &Path) -> Result<Guard, Error> {

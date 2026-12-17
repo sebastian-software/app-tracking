@@ -1,4 +1,4 @@
-import { constants } from "node:fs";
+import { constants, type Stats } from "node:fs";
 import { lstat, open, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { isIP } from "node:net";
@@ -39,6 +39,12 @@ export type {
 } from "./update-contract.ts";
 const MAX_CACHE = 65_536;
 const integer = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) >= 0;
+/** A regular, non-link cache entry; on Unix also owned by this user without group/other bits. */
+function privateFile(meta: Stats): boolean {
+  if (meta.isSymbolicLink() || !meta.isFile()) return false;
+  if (process.platform === "win32") return true;
+  return (meta.mode & 0o077) === 0 && (!process.geteuid || meta.uid === process.geteuid());
+}
 
 /** Independent advisory updates. Construction performs no I/O or collection. */
 export class UpdateClient {
@@ -163,16 +169,16 @@ export class UpdateClient {
     let file;
     try {
       const meta = await lstat(this.#path);
-      if (
-        meta.isSymbolicLink() ||
-        !meta.isFile() ||
-        (process.platform !== "win32" && (meta.mode & 0o077) !== 0)
-      )
-        throw new UpdateError("Cache");
+      if (!privateFile(meta)) throw new UpdateError("Cache");
       if (meta.size > MAX_CACHE) return empty(this.#resource);
-      file = await open(this.#path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      // Never follow a link or wait for a writer if the entry was swapped after lstat.
+      file = await open(
+        this.#path,
+        constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+      );
       const actual = await file.stat();
-      if (actual.ino !== meta.ino || actual.dev !== meta.dev) throw new UpdateError("Cache");
+      if (!privateFile(actual) || actual.ino !== meta.ino || actual.dev !== meta.dev)
+        throw new UpdateError("Cache");
       const buffer = Buffer.alloc(MAX_CACHE + 1);
       let bytesRead = 0;
       while (bytesRead < buffer.length) {
