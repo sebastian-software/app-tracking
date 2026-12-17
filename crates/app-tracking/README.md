@@ -25,8 +25,9 @@ own parser produces. Both paths print the same output.
 
 ## Quick start for a new CLI
 
-A new tool must be registered with the service first; otherwise reporting
-clients and update checks fail with a configuration error. See
+A new tool must be registered with the service first. Otherwise reporting
+clients reject its ID with a configuration error, and update checks get
+`404 unknown_tool` from the service. See
 [add a new tool](https://github.com/sebastian-software/app-tracking/blob/main/docs/add-a-tool.md).
 Then `cli::HostedCliConfig` wires a CLI to the hosted service:
 

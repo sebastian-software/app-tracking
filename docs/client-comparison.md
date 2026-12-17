@@ -230,26 +230,30 @@ on CI only after an operator has run `telemetry enable-ci`.
 Without the `clap` feature, Rust hosts map their parser's result to a
 `cli::TelemetryAction` and call `cli::execute_telemetry_with_dry_run`.
 
-| Host setting                              | Rust `HostedCliConfig`                                                     | Node `HostedCliConfig`                    | Node `CliClient` options                   |
-| ----------------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------ |
-| `--offline` or an offline config value    | `with_offline(true)`, plus `Mode::Offline` for checks on `update_client()` | `offline: true`                           | `policy: { offline: true }`                |
-| An analytics opt-out flag or config value | `with_host_telemetry_disabled(true)`                                       | `hostTelemetryDisabled: true`             | `policy: { hostDisabled: true }`           |
-| A separate service-statistics opt-out     | `with_host_service_metrics_disabled(true)`                                 | `hostServiceMetricsDisabled: true`        | `updates: { serviceMetrics: false, ... }`  |
-| A host environment variable for either    | `with_telemetry_env_var`, `with_service_metrics_env_var`                   | `telemetryEnvVar`, `serviceMetricsEnvVar` | Read it and set the options above          |
-| JSON, editor, or agent output             | `with_interactive(false)`                                                  | `interactive: false`                      | `interaction: "never"`                     |
-| An existing state directory to keep       | `with_state_root(path)`                                                    | `stateRoot`                               | `stateRoot`                                |
-| A custom shared profile root              | `with_shared_profile_root(path)`                                           | `sharedProfileRoot`                       | `sharedProfileRoot`                        |
-| A custom update cache root                | `with_cache_root(path)`                                                    | Not used                                  | `updates: { cacheRoot, ... }`              |
-| A host-named CI state directory variable  | `with_ci_state_dir_env_var(name)`                                          | `ciStateDirEnvVar`                        | `hostedCiReportingClient` for CI reporting |
-| How the tool was installed                | `with_distribution("github")` (default)                                    | Not used                                  | `updates: { distribution: "github", ... }` |
-| A test or staging service                 | `with_origin(origin)`                                                      | `origin`                                  | `origin`                                   |
-| Reporting client for one command          | `reporting_client()`, wrapped in `cli::CliClient`                          | Not used                                  | `new CliClient(options)`                   |
-| Update check                              | `update_client()`, `spawn_ci_update_check(mode)` on CI                     | Not used                                  | `checkForUpdates()`                        |
-| Internal workers                          | `handle_internal_workers(args)` before parsing                             | Not needed                                | Not needed                                 |
+| Host setting                              | Rust `HostedCliConfig`                                                     | Node `HostedCliConfig`                    | Node `CliClient` options                                                                                      |
+| ----------------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `--offline` or an offline config value    | `with_offline(true)`, plus `Mode::Offline` for checks on `update_client()` | `offline: true`                           | `policy: { offline: true }`                                                                                   |
+| An analytics opt-out flag or config value | `with_host_telemetry_disabled(true)`                                       | `hostTelemetryDisabled: true`             | `policy: { hostDisabled: true }`                                                                              |
+| A separate service-statistics opt-out     | `with_host_service_metrics_disabled(true)`                                 | `hostServiceMetricsDisabled: true`        | `updates: { serviceMetrics: false, ... }`                                                                     |
+| A host environment variable for either    | `with_telemetry_env_var`, `with_service_metrics_env_var`                   | `telemetryEnvVar`, `serviceMetricsEnvVar` | Read it and set the options above                                                                             |
+| JSON, editor, or agent output             | `with_interactive(false)`                                                  | `interactive: false`                      | `interaction: "never"`                                                                                        |
+| An existing state directory to keep       | `with_state_root(path)`                                                    | `stateRoot`                               | `stateRoot`                                                                                                   |
+| A custom shared profile root              | `with_shared_profile_root(path)`                                           | `sharedProfileRoot`                       | `sharedProfileRoot`                                                                                           |
+| A custom update cache root                | `with_cache_root(path)`                                                    | Not used                                  | `updates: { cacheRoot, ... }`                                                                                 |
+| A host-named CI state directory variable  | `with_ci_state_dir_env_var(name)`                                          | `ciStateDirEnvVar`                        | Read it, check it with `validateCiStateRoot`, pass it as `stateRoot` with `policy: { isolatedCiState: true }` |
+| How the tool was installed                | `with_distribution("github")` (default)                                    | Not used                                  | `updates: { distribution: "github", ... }`                                                                    |
+| A test or staging service                 | `with_origin(origin)`                                                      | `origin`                                  | `origin`                                                                                                      |
+| Reporting client for one command          | `reporting_client()`, wrapped in `cli::CliClient`                          | Not used                                  | `new CliClient(options)`                                                                                      |
+| Update check                              | `update_client()`, `spawn_ci_update_check(mode)` on CI                     | Not used                                  | `checkForUpdates()`                                                                                           |
+| Internal workers                          | `handle_internal_workers(args)` before parsing                             | Not needed                                | Not needed                                                                                                    |
 
-Unset roots use the SDK defaults (`cli::default_state_root` /
-`defaultReportingStateRoot`, `cli::default_shared_profile_root` /
-`defaultSharedProfileRoot`, `cli::default_cache_root` / `defaultCacheRoot`). The
+Both `HostedCliConfig` types fall back to the SDK defaults for unset roots
+(`cli::default_state_root` / `defaultReportingStateRoot`,
+`cli::default_shared_profile_root` / `defaultSharedProfileRoot`, and in Rust
+`cli::default_cache_root`). Node's `CliClient` has no such defaults: it requires
+`stateRoot` and, with updates, `updates.cacheRoot`, and links no shared profile
+without `sharedProfileRoot`. Resolve them with the default-root helpers and pass
+them in, as the quick start does. The
 [environment variable reference](environment-variables.md) lists every variable
 these helpers read.
 

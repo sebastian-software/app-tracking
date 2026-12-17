@@ -27,8 +27,9 @@ The package has no runtime dependencies and no install script.
 
 ## Quick start for a new CLI
 
-A new tool must be registered with the service first; otherwise reporting
-clients and update checks fail with a configuration error. See
+A new tool must be registered with the service first. Otherwise reporting
+clients reject its ID with a configuration error, and update checks get
+`404 unknown_tool` from the service. See
 [add a new tool](https://github.com/sebastian-software/app-tracking/blob/main/docs/add-a-tool.md).
 Then `runTelemetryCommand` and `CliClient` wire a CLI to the hosted service:
 
@@ -141,22 +142,26 @@ async function commandServices(): Promise<CliClient | undefined> {
 `offerHostedOptInReminder`. Pass the same settings to `CliClient` so both
 agree:
 
-| Host setting                              | `HostedCliConfig`                         | `CliClient` options                            |
-| ----------------------------------------- | ----------------------------------------- | ---------------------------------------------- |
-| `--offline` or an offline config value    | `offline: true`                           | `policy: { offline: true }`                    |
-| An analytics opt-out flag or config value | `hostTelemetryDisabled: true`             | `policy: { hostDisabled: true }`               |
-| A separate service-statistics opt-out     | `hostServiceMetricsDisabled: true`        | `updates: { serviceMetrics: false, ... }`      |
-| A host environment variable for either    | `telemetryEnvVar`, `serviceMetricsEnvVar` | Read it yourself and set the options above     |
-| JSON, editor, or agent output             | `interactive: false`                      | `interaction: "never"`                         |
-| An existing state directory to keep       | `stateRoot`                               | `stateRoot`                                    |
-| A custom shared profile root              | `sharedProfileRoot`                       | `sharedProfileRoot`                            |
-| A host-named CI state directory variable  | `ciStateDirEnvVar`                        | Use `hostedCiReportingClient` for CI reporting |
-| How the tool was installed                | Not used                                  | `updates: { distribution: "github", ... }`     |
-| A test or staging service                 | `origin`                                  | `origin`                                       |
+| Host setting                              | `HostedCliConfig`                         | `CliClient` options                                                                                                                 |
+| ----------------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `--offline` or an offline config value    | `offline: true`                           | `policy: { offline: true }`                                                                                                         |
+| An analytics opt-out flag or config value | `hostTelemetryDisabled: true`             | `policy: { hostDisabled: true }`                                                                                                    |
+| A separate service-statistics opt-out     | `hostServiceMetricsDisabled: true`        | `updates: { serviceMetrics: false, ... }`                                                                                           |
+| A host environment variable for either    | `telemetryEnvVar`, `serviceMetricsEnvVar` | Read it yourself and set the options above                                                                                          |
+| JSON, editor, or agent output             | `interactive: false`                      | `interaction: "never"`                                                                                                              |
+| An existing state directory to keep       | `stateRoot`                               | `stateRoot`                                                                                                                         |
+| A custom shared profile root              | `sharedProfileRoot`                       | `sharedProfileRoot`                                                                                                                 |
+| A host-named CI state directory variable  | `ciStateDirEnvVar`                        | Read the variable, check it with `validateCiStateRoot`, and pass the result as `stateRoot` with `policy: { isolatedCiState: true }` |
+| How the tool was installed                | Not used                                  | `updates: { distribution: "github", ... }`                                                                                          |
+| A test or staging service                 | `origin`                                  | `origin`                                                                                                                            |
 
-Unset roots use `defaultReportingStateRoot`, `defaultSharedProfileRoot`, and
-`defaultCacheRoot`. Rust's `HostedCliConfig` also builds the reporting and
-update clients; in Node, the host passes these options to `CliClient` itself.
+`runTelemetryCommand` falls back to `defaultReportingStateRoot` and
+`defaultSharedProfileRoot` for unset roots. `CliClient` has no such defaults:
+it requires `stateRoot`, and `updates.cacheRoot` when updates are configured,
+and it links no shared profile without `sharedProfileRoot`. Resolve them with
+`defaultReportingStateRoot`, `defaultSharedProfileRoot`, and `defaultCacheRoot`
+and pass them in, as the quick start does. Rust's `HostedCliConfig` builds the
+reporting and update clients itself.
 
 ## Build and verify
 
