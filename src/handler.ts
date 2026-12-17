@@ -44,7 +44,6 @@ export function createHandler(
   fallback?: () => VersionCache | undefined,
 ) {
   const now = options.now ?? Date.now;
-  const resolve = createResolver({ ...options, fetch: options.fetch ?? fetch, now });
   const background = (work: Promise<unknown>) => {
     try {
       options.waitUntil?.(work);
@@ -52,6 +51,27 @@ export function createHandler(
       // Background scheduling cannot change an update response.
     }
   };
+  // Stores a refreshed result once it arrives, so cold instances see it even
+  // when this instance receives no further request.
+  const persistAfter = (work: Promise<unknown>, persist?: (checked: CheckedRelease) => void) =>
+    persist
+      ? work.then(
+          (checked) => {
+            if (checked && typeof checked === "object" && "checkedAt" in checked)
+              persist(checked as CheckedRelease);
+          },
+          () => undefined,
+        )
+      : work;
+  // The resolver hands its background refresh to waitUntil synchronously while
+  // `resolve(entry)` runs; this names the store for that route meanwhile.
+  let refreshTarget: ((checked: CheckedRelease) => void) | undefined;
+  const resolve = createResolver({
+    ...options,
+    fetch: options.fetch ?? fetch,
+    now,
+    waitUntil: (work) => background(persistAfter(work, refreshTarget)),
+  });
   const isFresh = (checked: CheckedRelease) => now() - checked.checkedAt < FRESH_SECONDS * 1_000;
 
   // Prefers the edge cache's fresh result, then the resolver's in-memory
@@ -66,7 +86,16 @@ export function createHandler(
   ): Promise<{ checked?: CheckedRelease; stored?: CheckedRelease; hit: boolean }> {
     let stored = edgeCache ? await edgeCache.read(origin, entry, now()) : undefined;
     if (stored && isFresh(stored)) return { checked: stored, stored, hit: true };
-    const pending = resolve(entry);
+    const persist = store
+      ? (checked: CheckedRelease) => store.write(origin, entry, checked, now())
+      : undefined;
+    let pending: Promise<CheckedRelease | undefined>;
+    refreshTarget = persist;
+    try {
+      pending = resolve(entry);
+    } finally {
+      refreshTarget = undefined;
+    }
     if (!store) return { checked: await pending, hit: false };
     let memory = await settledNow(pending);
     if (memory !== PENDING && memory && isFresh(memory))
@@ -76,7 +105,7 @@ export function createHandler(
       if (!stored) return { checked: await pending, hit: false };
       memory = await settledNow(pending);
       if (memory === PENDING) {
-        background(pending);
+        background(persistAfter(pending, persist));
         return { checked: stored, stored, hit: true };
       }
     }

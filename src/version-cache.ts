@@ -21,6 +21,37 @@ const MAX_WRITTEN_KEYS = 64;
 const key = (origin: string, entry: Distribution) =>
   new Request(new URL(versionPath(entry), origin));
 
+async function parse(
+  result: Response | undefined,
+  entry: Distribution,
+  now: number,
+): Promise<CheckedRelease | undefined> {
+  if (!result || result.status !== 200) return;
+  const value = record(await result.json());
+  const release = record(value?.release);
+  const checkedAt = value?.checkedAt;
+  const version = release?.latest_version;
+  const published = timestamp(release?.published_at, now);
+  if (
+    !stableVersion(version) ||
+    !published ||
+    typeof checkedAt !== "number" ||
+    !Number.isSafeInteger(checkedAt) ||
+    checkedAt > now ||
+    now - checkedAt >= MAX_AGE_SECONDS * 1000 ||
+    Date.parse(published) > checkedAt
+  )
+    return;
+  const tag = encodeURIComponent(entry.source.tagPrefix + version);
+  const url =
+    "https://github.com/sebastian-software/" + entry.source.repository + "/releases/tag/" + tag;
+  if (release?.release_url !== url) return;
+  return {
+    checkedAt,
+    release: { latest_version: version, published_at: published, release_url: url },
+  };
+}
+
 export function createVersionCache(
   open: () => Promise<EdgeCache>,
   waitUntil: (work: Promise<unknown>) => void,
@@ -33,36 +64,8 @@ export function createVersionCache(
       // A slow cache must leave time for regular update resolution.
       let stop = () => {};
       try {
-        const lookup = (async () => {
-          const result = await (await open()).match(key(origin, entry));
-          if (!result || result.status !== 200) return;
-          const value = record(await result.json());
-          const release = record(value?.release);
-          const checkedAt = value?.checkedAt;
-          const version = release?.latest_version;
-          const published = timestamp(release?.published_at, now);
-          if (
-            !stableVersion(version) ||
-            !published ||
-            typeof checkedAt !== "number" ||
-            !Number.isSafeInteger(checkedAt) ||
-            checkedAt > now ||
-            now - checkedAt >= MAX_AGE_SECONDS * 1000 ||
-            Date.parse(published) > checkedAt
-          )
-            return;
-          const tag = encodeURIComponent(entry.source.tagPrefix + version);
-          const url =
-            "https://github.com/sebastian-software/" +
-            entry.source.repository +
-            "/releases/tag/" +
-            tag;
-          if (release?.release_url !== url) return;
-          return {
-            checkedAt,
-            release: { latest_version: version, published_at: published, release_url: url },
-          };
-        })();
+        const lookup = (async () =>
+          parse(await (await open()).match(key(origin, entry)), entry, now))();
         return await Promise.race([
           lookup,
           new Promise<undefined>((resolve) => {
@@ -86,6 +89,15 @@ export function createVersionCache(
       written.set(request.url, checked.checkedAt);
       const write = async () => {
         const cache = await open();
+        // Another instance may already have stored a newer snapshot. The Cache
+        // API offers no atomic replace, so this narrows rather than closes
+        // the window for an out-of-order write.
+        const current = await parse(
+          await cache.match(request).catch(() => undefined),
+          entry,
+          now,
+        ).catch(() => undefined);
+        if (current && current.checkedAt >= checked.checkedAt) return;
         await cache.put(
           request,
           Response.json(checked, { headers: { "Cache-Control": "max-age=" + remaining } }),

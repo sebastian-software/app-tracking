@@ -702,8 +702,7 @@ test("future generatedAt within five minutes is accepted and clamped to now whil
   assert.equal(calls, 1, "timestamps beyond the five-minute clock-skew window are not retried");
 });
 
-function memoryCache() {
-  const entries = new Map<string, { body: string; maxAge: number }>();
+function memoryCache(entries = new Map<string, { body: string; maxAge: number }>()) {
   const writes: Promise<unknown>[] = [];
   const cache = createVersionCache(
     async () => ({
@@ -765,10 +764,23 @@ test("a cold instance serves the stored last eligible result as stale during an 
   const generatedAt = new Date(now).toISOString();
   upstream.complete(Response.json(metricsDocument("1.2.3", generatedAt)));
   await Promise.all(background);
+  await Promise.all(writes);
+  assert.equal(writes.length, 2, "the background refresh stores its newer snapshot");
+  // A third cold instance sees the refresh, even though the refreshing
+  // instance received no further request.
+  const third = createHandler(
+    { now: () => now, fetch: async () => new Response(null, { status: 503 }) },
+    undefined,
+    undefined,
+    () => cache,
+  );
+  const thirdBody = await (await third(request())).json();
+  assert.equal(thirdBody.checked_at, generatedAt);
+  assert.equal(thirdBody.stale, false);
   const refreshed = await cold(request());
   assert.equal((await refreshed.json()).checked_at, generatedAt);
   await Promise.all(writes);
-  assert.equal(writes.length, 2, "a newer snapshot replaces the stored result");
+  assert.equal(writes.length, 2, "the same snapshot is not stored again");
 
   now += 25 * 3_600_000;
   const expired = createHandler(
@@ -880,4 +892,69 @@ test("with edge reuse, a stale stored result is a cache hit and a fresh one skip
   assert.equal(stale.headers.get("x-app-version-cache"), "HIT");
   assert.equal(stale.headers.get("cache-control"), "no-store");
   assert.equal((await stale.json()).stale, true);
+});
+
+test("a warm instance stores the result of its own stale-while-revalidate refresh", async () => {
+  let now = NOW;
+  const { cache, writes } = memoryCache();
+  const upstream = deferredUpstream();
+  const background: Promise<unknown>[] = [];
+  const warm = createHandler(
+    { now: () => now, fetch: upstream.fetch, waitUntil: (work) => background.push(work) },
+    undefined,
+    undefined,
+    () => cache,
+  );
+  const first = warm(request());
+  upstream.complete(Response.json(metricsDocument()));
+  assert.equal((await first).status, 200);
+  await Promise.all(writes);
+  now += 2 * 3_600_000;
+  const stale = await warm(request());
+  assert.equal((await stale.json()).stale, true);
+  assert.equal(background.length, 1);
+  const generatedAt = new Date(now).toISOString();
+  upstream.complete(Response.json(metricsDocument("1.2.3", generatedAt)));
+  await Promise.all(background);
+  await Promise.all(writes);
+  const cold = createHandler(
+    { now: () => now, fetch: async () => new Response(null, { status: 503 }) },
+    undefined,
+    undefined,
+    () => cache,
+  );
+  assert.equal((await (await cold(request())).json()).checked_at, generatedAt);
+});
+
+test("an instance with an older fresh snapshot does not replace a newer stored one", async () => {
+  let now = NOW;
+  const shared = new Map<string, { body: string; maxAge: number }>();
+  const first = memoryCache(shared);
+  const newer = createHandler(
+    { now: () => now, fetch: async () => Response.json(metricsDocument()) },
+    undefined,
+    undefined,
+    () => first.cache,
+  );
+  assert.equal((await newer(request())).status, 200);
+  await Promise.all(first.writes);
+  const [stored] = shared.values();
+  now += 60_000;
+  const second = memoryCache(shared);
+  const olderGeneratedAt = new Date(NOW - 600_000).toISOString();
+  const older = createHandler(
+    {
+      now: () => now,
+      fetch: async () => Response.json(metricsDocument("1.2.3", olderGeneratedAt)),
+    },
+    undefined,
+    undefined,
+    () => second.cache,
+  );
+  const body = await (await older(request())).json();
+  assert.equal(body.checked_at, olderGeneratedAt, "the instance still answers from memory");
+  await Promise.all(second.writes);
+  assert.equal(second.writes.length, 1);
+  const [after] = shared.values();
+  assert.equal(after?.body, stored?.body, "the newer stored snapshot stays in place");
 });

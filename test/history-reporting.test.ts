@@ -103,7 +103,7 @@ test("the fixed public projection skips maintainer auth and never exports privat
   assert.equal(disabledResponse.headers.get("cache-control"), "no-store");
 });
 
-test("public usage caches successful responses within TTL, coalesces concurrent reads, never caches errors, and falls back to the last good body", async () => {
+test("public usage caches successful responses within TTL, coalesces concurrent reads, and never caches errors", async () => {
   const auth = reportingFixtureAuth();
   let now = Date.parse("2026-10-22T09:00:00.000Z");
   let queries = 0;
@@ -163,22 +163,17 @@ test("public usage caches successful responses within TTL, coalesces concurrent 
   assert.equal((await refreshed.json()).series[0].count, "260");
   assert.equal(queries, 2);
 
-  // A database failure falls back to the last good body with a short shared
-  // lifetime; the fallback is not cached as a fresh success.
+  // Errors and 404 responses are never cached and keep Cache-Control: no-store.
   now += 300_000;
   mode = "error";
   const failed = await handler(new Request("https://stats.example/v1/public/usage"));
-  assert.equal(failed.status, 200);
-  assert.equal(failed.headers.get("cache-control"), "public, max-age=60, s-maxage=60");
-  assert.equal(failed.headers.get("cdn-cache-control"), "public, max-age=60");
-  assert.equal((await failed.json()).series[0].count, "260");
+  assert.equal(failed.status, 503);
+  assert.equal(failed.headers.get("cache-control"), "no-store");
   assert.equal(queries, 3);
   const failedAgain = await handler(new Request("https://stats.example/v1/public/usage"));
-  assert.equal(failedAgain.status, 200);
-  assert.equal(queries, 4, "A stale fallback must not suppress the next database read");
+  assert.equal(failedAgain.status, 503);
+  assert.equal(queries, 4, "503 responses must not be cached");
 
-  // 404 responses are never cached and drop the retained body, so a later
-  // failure cannot resurface withdrawn totals.
   mode = "not_found";
   const missing = await handler(new Request("https://stats.example/v1/public/usage"));
   assert.equal(missing.status, 404);
@@ -187,25 +182,12 @@ test("public usage caches successful responses within TTL, coalesces concurrent 
   const missingAgain = await handler(new Request("https://stats.example/v1/public/usage"));
   assert.equal(missingAgain.status, 404);
   assert.equal(queries, 6, "404 responses must not be cached");
-  mode = "error";
-  const unavailable = await handler(new Request("https://stats.example/v1/public/usage"));
-  assert.equal(unavailable.status, 503);
-  assert.equal(unavailable.headers.get("cache-control"), "no-store");
-  assert.equal(queries, 7);
 
   mode = "ok";
   const recovered = await handler(new Request("https://stats.example/v1/public/usage"));
   assert.equal(recovered.status, 200);
-  assert.equal((await recovered.json()).series[0].count, "320");
-  assert.equal(queries, 8);
-
-  // The fallback is bounded: a body older than 24 hours is no longer served.
-  now += 86_400_000;
-  mode = "error";
-  const expired = await handler(new Request("https://stats.example/v1/public/usage"));
-  assert.equal(expired.status, 503);
-  assert.equal(expired.headers.get("cache-control"), "no-store");
-  assert.equal(queries, 9);
+  assert.equal((await recovered.json()).series[0].count, "310");
+  assert.equal(queries, 7);
 });
 
 test("historical-retention permission requires its own bounded authenticated request and exact acknowledgement", async () => {

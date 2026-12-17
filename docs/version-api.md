@@ -159,7 +159,7 @@ time. An instance prefers the newer of its in-memory and stored results. A cold
 instance with a stored result answers at once (with `stale: true` once that
 result is an hour old) and refreshes in the background, as above; only a cold
 instance without one waits for the lookup or, during an outage, returns `503`.
-Each instance stores a given snapshot once. The Cache API is regional and best
+Background refreshes store their result as soon as it arrives. Each instance stores a given snapshot once and does not replace a newer stored one. The Cache API is regional and best
 effort: eviction, a zone purge, or a new region can still leave nothing stored.
 Without service statistics, the stored result is used only when memory has no
 fresh result, and the response cache policy is unchanged. With service

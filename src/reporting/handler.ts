@@ -10,10 +10,6 @@ import { serviceQuery, checkedServiceRequests } from "./service-requests.ts";
 
 export const PUBLIC_USAGE_CACHE_SECONDS = 300;
 const PUBLIC_USAGE_BROWSER_MAX_AGE_SECONDS = 60;
-// Totals change monthly, so a database outage may fall back to the last good
-// body for a bounded time. Its shorter shared lifetime retries soon after.
-export const PUBLIC_USAGE_STALE_SECONDS = 86_400;
-const PUBLIC_USAGE_STALE_CACHE_SECONDS = 60;
 
 export interface ReportingHandlerOptions {
   now?: () => number;
@@ -66,12 +62,6 @@ export function createReportingHandler(
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
       };
-      const staleHeaders = {
-        ...successHeaders,
-        "Cache-Control": `public, max-age=${PUBLIC_USAGE_STALE_CACHE_SECONDS}, s-maxage=${PUBLIC_USAGE_STALE_CACHE_SECONDS}`,
-        "CDN-Cache-Control": `public, max-age=${PUBLIC_USAGE_STALE_CACHE_SECONDS}`,
-        "Surrogate-Control": `max-age=${PUBLIC_USAGE_STALE_CACHE_SECONDS}`,
-      };
       if (request.method !== "GET" || url.search)
         return Response.json({ error: "invalid_request" }, { status: 400, headers: errorHeaders });
       const current = now();
@@ -83,11 +73,8 @@ export function createReportingHandler(
           const pending = (async (): Promise<{ status: 200; body: string } | { status: 404 }> => {
             try {
               const result = await storage().publicUsage?.(AbortSignal.timeout(2800));
-              if (result && "error" in result && result.error === "not_found") {
-                // Disabled or withdrawn publication must never resurface from memory.
-                publicCache = undefined;
+              if (result && "error" in result && result.error === "not_found")
                 return { status: 404 };
-              }
               const body = JSON.stringify(checkedPublicUsage(result));
               const cachedAt = now();
               publicCache = { body, cachedAt, expiresAt: cachedAt + publicCacheTtlMs };
@@ -105,13 +92,6 @@ export function createReportingHandler(
           return Response.json({ error: "not_found" }, { status: 404, headers: errorHeaders });
         return new Response(outcome.body, { status: 200, headers: successHeaders });
       } catch {
-        const failedAt = now();
-        if (
-          publicCache &&
-          failedAt >= publicCache.cachedAt &&
-          failedAt - publicCache.cachedAt < PUBLIC_USAGE_STALE_SECONDS * 1_000
-        )
-          return new Response(publicCache.body, { status: 200, headers: staleHeaders });
         return Response.json(
           { error: "service_unavailable" },
           { status: 503, headers: errorHeaders },
