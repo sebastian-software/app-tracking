@@ -16,7 +16,9 @@ or manual promotion gate.
 With service statistics enabled, publishing verifies Bunny's
 [before-cache execution phase](https://bunny.net/docs/scripting/before-cache)
 and keeps caching inside the version handler. The application stores only
-fresh public release metadata there. The cache key contains the host and
+public release metadata there, at most until the 24-hour stale bound of its
+snapshot. Without service statistics, the same store only bridges cold
+instances; see the [version API](version-api.md#freshness-etags-and-outages). The cache key contains the host and
 catalog route. Each eligible request can contribute its own validated fields,
 regardless of the metadata cache result.
 

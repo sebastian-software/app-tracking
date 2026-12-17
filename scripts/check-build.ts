@@ -12,67 +12,73 @@ const background: Promise<unknown>[] = [];
 const cachedVersions = new Map<string, Response>();
 const diagnostics: string[] = [];
 const bundle = await readFile("dist/edge.js", "utf8");
-runInNewContext(bundle, {
-  Bunny: {
-    v1: {
-      waitUntil(work: Promise<unknown>) {
-        background.push(work);
-      },
-      serve(value: Handler) {
-        handle = value;
-      },
-    },
-  },
-  caches: {
-    async open(name: string) {
-      assert.equal(name, "app-tracking-version-v1");
-      return {
-        async match(key: Request) {
-          return cachedVersions.get(key.url)?.clone();
+let clock = NOW;
+let upstreamDown = false;
+// Each call starts a new isolate that shares the edge cache with the others.
+const startIsolate = () =>
+  runInNewContext(bundle, {
+    Bunny: {
+      v1: {
+        waitUntil(work: Promise<unknown>) {
+          background.push(work);
         },
-        async put(key: Request, response: Response) {
-          cachedVersions.set(key.url, response.clone());
+        serve(value: Handler) {
+          handle = value;
         },
-      };
+      },
     },
-  },
-  console: {
-    warn(value: string) {
-      diagnostics.push(value);
+    caches: {
+      async open(name: string) {
+        assert.equal(name, "app-tracking-version-v1");
+        return {
+          async match(key: Request) {
+            return cachedVersions.get(key.url)?.clone();
+          },
+          async put(key: Request, response: Response) {
+            cachedVersions.set(key.url, response.clone());
+          },
+        };
+      },
     },
-  },
-  Request,
-  Response,
-  Headers,
-  URL,
-  TextEncoder,
-  TextDecoder,
-  btoa,
-  atob,
-  CryptoKey,
-  structuredClone,
-  AbortController,
-  AbortSignal,
-  URLSearchParams,
-  performance,
-  Deno: { env: { get: (name: string) => environment.get(name) } },
-  crypto,
-  setTimeout,
-  clearTimeout,
-  Date: class extends Date {
-    static now() {
-      return NOW;
-    }
-  },
-  fetch: async (input: RequestInfo | URL) => {
-    if (String(input).includes("fixture.pg.psdb.cloud")) {
-      databaseRequests++;
-      throw new Error("synthetic database outage");
-    }
-    requests++;
-    return Response.json(metricsDocument());
-  },
-});
+    console: {
+      warn(value: string) {
+        diagnostics.push(value);
+      },
+    },
+    Request,
+    Response,
+    Headers,
+    URL,
+    TextEncoder,
+    TextDecoder,
+    btoa,
+    atob,
+    CryptoKey,
+    structuredClone,
+    AbortController,
+    AbortSignal,
+    URLSearchParams,
+    performance,
+    Deno: { env: { get: (name: string) => environment.get(name) } },
+    crypto,
+    setTimeout,
+    clearTimeout,
+    Date: class extends Date {
+      static now() {
+        return clock;
+      }
+    },
+    fetch: async (input: RequestInfo | URL) => {
+      if (String(input).includes("fixture.pg.psdb.cloud")) {
+        databaseRequests++;
+        throw new Error("synthetic database outage");
+      }
+      requests++;
+      if (upstreamDown) throw new TypeError("synthetic upstream outage");
+      return Response.json(metricsDocument());
+    },
+  });
+startIsolate();
 assert.ok(handle, "The shipped SDK must register the HTTP handler through Bunny.v1.serve");
 assert.equal(requests, 0, "Importing the bundle must not start a network request");
 const version = await handle(request(path));
@@ -81,6 +87,11 @@ assert.deepEqual(await version.json(), versionFixture());
 assert.equal((await handle(request("/v1/versions/dalo/standalone/stable"))).status, 200);
 assert.equal((await handle(request("/health"))).headers.get("cache-control"), "no-store");
 assert.equal(requests, 1);
+await Promise.all(background);
+assert.ok(
+  cachedVersions.has("https://example.com" + path),
+  "The last eligible result must be stored for cold isolates without service statistics",
+);
 assert.equal((await handle(request("/v1/usage-batches", { method: "POST" }))).status, 404);
 environment.set("APP_TRACKING_TELEMETRY_ENABLED", "1");
 environment.set("APP_TRACKING_DATABASE_URL", "synthetic invalid secret");
@@ -145,23 +156,40 @@ environment.set("APP_TRACKING_REPORTING_ENABLED", "0");
 assert.equal((await handle(request(reportingPath))).status, 404);
 environment.set("APP_TRACKING_SERVICE_METRICS_ENABLED", "1");
 const before = databaseRequests;
+const writes = background.length;
 for (const name of ["DNT", "Sec-GPC"]) {
   const response = await handle(request(path, { headers: { [name]: "1" } }));
   assert.equal(response.status, 200);
-  assert.equal(response.headers.get("x-app-version-cache"), name === "DNT" ? "MISS" : "HIT");
+  assert.equal(response.headers.get("x-app-version-cache"), "HIT");
   await Promise.all(background);
 }
-assert.equal(background.length, 1, "Only the public metadata cache was written");
+assert.equal(background.length, writes, "Opted-out cache hits schedule no background work");
 assert.equal(databaseRequests, before);
 const hit = await handle(request(path));
 assert.equal(hit.status, 200);
 assert.equal(hit.headers.get("x-app-version-cache"), "HIT");
 await Promise.all(background);
-assert.equal(background.length, 2);
+assert.equal(background.length, writes + 1);
 assert.equal(databaseRequests, before + 1);
 assert.deepEqual(diagnostics, ["service_statistics_write_failed"]);
 assert.equal((await handle(request("/health"))).status, 200);
-assert.equal(background.length, 2);
+assert.equal(background.length, writes + 1);
+// A cold isolate during an upstream outage serves the stored result as stale
+// instead of 503, and keeps refreshing in the background.
+environment.set("APP_TRACKING_SERVICE_METRICS_ENABLED", "0");
+clock = NOW + 2 * 3_600_000;
+upstreamDown = true;
+handle = undefined;
+startIsolate();
+const cold = handle as Handler | undefined;
+assert.ok(cold, "The cold isolate must register its handler");
+const coldRequests = requests;
+const stale = await cold(request(path));
+assert.equal(stale.status, 200);
+assert.equal(stale.headers.get("cache-control"), "no-store");
+assert.deepEqual(await stale.json(), { ...versionFixture(), stale: true });
+await Promise.all(background);
+assert.ok(requests > coldRequests, "The cold isolate must refresh in the background");
 console.log(
   "Deployment bundle: SDK registration, version contract, and health passed (local runtime harness).",
 );

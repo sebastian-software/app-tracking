@@ -14,8 +14,9 @@ export function createService(
   reporting: () => Handler | undefined = () => undefined,
   observer?: VersionObserver,
   cache?: () => VersionCache | undefined,
+  fallback?: () => VersionCache | undefined,
 ): Handler {
-  const version = createHandler(options, observer, cache);
+  const version = createHandler(options, observer, cache, fallback);
   return async (request) => {
     const path = new URL(request.url).pathname;
     if (
