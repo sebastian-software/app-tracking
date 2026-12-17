@@ -89,7 +89,8 @@ export const adminJS = String.raw`
   class Notice extends Error {}
   const unavailable='Statistics are unavailable. No zero values have been substituted.';
   const validInput=(value,month)=>{
-    if(!(month?/^\d{4}-(0[1-9]|1[0-2])$/:/^\d{4}-\d{2}-\d{2}$/).test(value)) return false;
+    // Mirror the server's utcDay(): year 0000 parses in JavaScript but is rejected there.
+    if(!(month?/^\d{4}-(0[1-9]|1[0-2])$/:/^\d{4}-\d{2}-\d{2}$/).test(value) || value.startsWith('0000')) return false;
     const date=new Date(value+(month?'-01':'')+'T00:00:00Z');
     return !Number.isNaN(date.getTime()) && day(date).startsWith(value);
   };

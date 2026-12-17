@@ -163,12 +163,17 @@ async function checkMonthTextFallback(errors: string[]) {
     assert.equal(await through.getAttribute("placeholder"), "YYYY-MM");
     const defaultThrough = await through.inputValue();
     assert.match(defaultThrough, /^\d{4}-\d{2}$/);
-    for (const value of ["Nov 2026", "2026-1", "11/2026", "2026-13", "2026-02-01"]) {
+    // Count browser requests: the handler rejects malformed queries before storage runs.
+    let historyRequests = 0;
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/v1/admin/history") historyRequests++;
+    });
+    for (const value of ["Nov 2026", "2026-1", "11/2026", "2026-13", "2026-02-01", "0000-01"]) {
       await through.fill(value);
-      const before = requests;
+      const before = historyRequests;
       await page.getByRole("button", { name: "Apply filters" }).click();
       await page.getByText("Enter a valid Through month (YYYY-MM).", { exact: true }).waitFor();
-      assert.equal(requests, before, value);
+      assert.equal(historyRequests, before, value);
       assert.equal(await page.locator("#months").innerText(), "", value);
       assert.equal(await through.getAttribute("aria-invalid"), "true", value);
       assert.equal(await page.locator("#retry").isVisible(), false, value);
