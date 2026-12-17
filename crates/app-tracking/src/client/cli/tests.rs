@@ -1,6 +1,6 @@
 use super::super::Store;
 use super::*;
-use crate::client::OptInDecision;
+use crate::client::{OptInDecision, PermissionOutcome};
 use crate::telemetry::CONSENT_REVISION;
 
 fn reporting(path: &Path, policy: Policy) -> Client {
@@ -599,6 +599,10 @@ fn assert_telemetry_shape(
         "decision" => assert!(
             contract["decisions"].as_array().unwrap().contains(value),
             "{path}: unexpected decision {value}"
+        ),
+        "blocked_by" => assert!(
+            value.is_null() || contract["blocked_by"].as_array().unwrap().contains(value),
+            "{path}: unexpected blocked_by {value}"
         ),
         shape => {
             let expected = contract["shapes"][shape]
@@ -1712,5 +1716,285 @@ fn cli_record_and_complete_clamps_future_retry_deadlines_and_keeps_ordinary_back
             .unwrap();
         assert_eq!(store.state.next_attempt, two_hours);
         assert!(store.state.job.is_none());
+    }
+}
+
+fn message_contract() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "../../../fixtures/telemetry-command-messages.json"
+    ))
+    .unwrap()
+}
+
+const CLEAN_ENVIRONMENT: [&str; 15] = [
+    "CI",
+    "CONTINUOUS_INTEGRATION",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "BUILDKITE",
+    "CIRCLECI",
+    "JENKINS_URL",
+    "TF_BUILD",
+    "DO_NOT_TRACK",
+    "APP_TRACKING_TELEMETRY",
+    "APP_TRACKING_SERVICE_STATISTICS",
+    "APP_TRACKING_CI",
+    "APP_TRACKING_CI_STATE_DIR",
+    "APP_TRACKING_STATE_DIR",
+    "APP_TRACKING_CONSENT",
+];
+
+fn message_case_action(argv: &[&str]) -> (TelemetryAction, OutputMode) {
+    let accept = argv.contains(&"--accept");
+    let mode = if argv.contains(&"--json") {
+        OutputMode::Json
+    } else {
+        OutputMode::Human
+    };
+    let positional: Vec<&str> = argv
+        .iter()
+        .copied()
+        .filter(|arg| !arg.starts_with("--"))
+        .collect();
+    let scope = |sub: &str| match sub {
+        "status" => ScopeAction::Status,
+        "enable" => ScopeAction::Enable { accept },
+        "disable" => ScopeAction::Disable,
+        "sync" => ScopeAction::Sync,
+        other => panic!("unmapped scope action {other}"),
+    };
+    let action = match positional.as_slice() {
+        ["status"] => TelemetryAction::Status,
+        ["enable"] => TelemetryAction::Enable { accept },
+        ["disable"] => TelemetryAction::Disable,
+        ["delete"] => TelemetryAction::Delete,
+        ["sync"] => TelemetryAction::Sync,
+        ["history", sub] => TelemetryAction::History(scope(sub)),
+        ["publication", sub] => TelemetryAction::Publication(scope(sub)),
+        ["profile", "enable"] => TelemetryAction::Profile(ProfileAction::Enable { accept }),
+        other => panic!("unmapped message case argv {other:?}"),
+    };
+    (action, mode)
+}
+
+fn run_message_case(contract: &serde_json::Value, case: &serde_json::Value) {
+    let setup = &contract["case_config"];
+    let text = |key: &str| setup[key].as_str().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config = HostedCliConfig::new(
+        text("tool"),
+        text("version"),
+        text("command"),
+        text("purpose"),
+    )
+    .with_origin("http://127.0.0.1:1")
+    .with_state_root(dir.path().join("state"))
+    .with_shared_profile_root(dir.path().join("profile"))
+    .with_cache_root(dir.path().join("cache"))
+    .with_offline(setup["offline"].as_bool().unwrap())
+    .with_interactive(setup["interactive"].as_bool().unwrap());
+    let disclosure = format!("{}\n\n{}", text("purpose"), hosted_reporting_notice());
+    let placeholders = [
+        ("disclosure", disclosure.as_str()),
+        ("history_notice", crate::client::HISTORY_NOTICE),
+    ];
+    let name = case["name"].as_str().unwrap();
+    for step in case["steps"].as_array().unwrap() {
+        let argv: Vec<&str> = step["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap())
+            .collect();
+        let (action, mode) = message_case_action(&argv);
+        let result = execute_telemetry(&config, action, mode);
+        if let Some(expected) = step["output"].as_str() {
+            let actual = result.unwrap_or_else(|err| panic!("{name}: {argv:?} failed: {err}"));
+            assert_eq!(
+                actual,
+                super::messages::render(expected, &placeholders),
+                "{name}: {argv:?}"
+            );
+        } else if let Some(expected) = step["error"].as_str() {
+            let error = result.expect_err(&format!("{name}: {argv:?} should fail"));
+            assert_eq!(
+                error.to_string(),
+                super::messages::render(expected, &placeholders),
+                "{name}: {argv:?}"
+            );
+        } else {
+            let json: serde_json::Value = serde_json::from_str(
+                &result.unwrap_or_else(|err| panic!("{name}: {argv:?} failed: {err}")),
+            )
+            .unwrap();
+            assert_eq!(json["blocked_by"], step["blocked_by"], "{name}: {argv:?}");
+        }
+    }
+}
+
+#[test]
+fn telemetry_wording_matches_shared_message_cases() {
+    const CASE_ENV: &str = "APP_TRACKING_MESSAGE_CASE";
+    let contract = message_contract();
+    let cases = contract["cases"].as_array().unwrap();
+    if let Some(index) = std::env::var_os(CASE_ENV) {
+        let index: usize = index.to_str().unwrap().parse().unwrap();
+        run_message_case(&contract, &cases[index]);
+        return;
+    }
+    for (index, case) in cases.iter().enumerate() {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "client::cli::tests::telemetry_wording_matches_shared_message_cases",
+        ]);
+        for key in CLEAN_ENVIRONMENT {
+            cmd.env_remove(key);
+        }
+        if let Some(env) = case["env"].as_object() {
+            for (key, value) in env {
+                cmd.env(key, value.as_str().unwrap());
+            }
+        }
+        cmd.env(CASE_ENV, index.to_string());
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "case {}\nstdout:\n{}\nstderr:\n{}",
+            case["name"],
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn every_telemetry_message_template_and_error_renders() {
+    let contract = message_contract();
+    for section in ["messages", "errors", "status"] {
+        for key in contract[section].as_object().unwrap().keys() {
+            let text = match section {
+                "messages" => super::messages::message(key),
+                "errors" => super::messages::error(key),
+                _ => super::messages::status(key),
+            };
+            assert!(!text.is_empty(), "{section}.{key}");
+        }
+    }
+    assert_eq!(
+        TelemetryCommandError::Client(Error::HttpStatus(503)).to_string(),
+        "The reporting service returned HTTP 503. Try again later."
+    );
+    assert_eq!(
+        TelemetryCommandError::Offline.to_string(),
+        TelemetryCommandError::Client(Error::Offline).to_string()
+    );
+    let blocks = contract["blocked_by"].as_object().unwrap();
+    for value in telemetry_contract()["blocked_by"].as_array().unwrap() {
+        assert!(blocks.contains_key(value.as_str().unwrap()), "{value}");
+    }
+}
+
+#[test]
+fn settings_actions_reconsider_declined_additional_scopes() {
+    if !run_in_clean_local_env(
+        "APP_TRACKING_SCOPE_RECONSIDER_TEST",
+        "client::cli::tests::settings_actions_reconsider_declined_additional_scopes",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let config = HostedCliConfig::new("dalo", "1.4.2", "dalo telemetry", "Help.")
+        .with_origin("http://127.0.0.1:1")
+        .with_state_root(dir.path().join("state"))
+        .with_shared_profile_root(dir.path().join("profile"))
+        .with_offline(true);
+    let client = config.reporting_client().unwrap();
+    client.set_opt_in(true).unwrap();
+    let never = |_: &str| -> Result<Option<bool>, Error> { panic!("must not ask") };
+    let yes = |_: &str| -> Result<Option<bool>, Error> { Ok(Some(true)) };
+
+    client.set_history_opt_in(false).unwrap();
+    assert_eq!(
+        client
+            .request_history_with("Help.", false, true, never)
+            .unwrap(),
+        PermissionOutcome::Declined
+    );
+    assert_eq!(
+        client
+            .request_history_with("Help.", true, false, never)
+            .unwrap(),
+        PermissionOutcome::Unavailable
+    );
+    assert_eq!(
+        client
+            .request_history_with("Help.", true, true, yes)
+            .unwrap(),
+        PermissionOutcome::Granted
+    );
+    assert_eq!(
+        client.history_status().unwrap().decision,
+        OptInDecision::Granted
+    );
+
+    client.set_public_usage_opt_in(false).unwrap();
+    assert_eq!(
+        client
+            .request_public_usage_with("Help.", false, true, never)
+            .unwrap(),
+        PermissionOutcome::Declined
+    );
+    assert_eq!(
+        client
+            .request_public_usage_with("Help.", true, true, yes)
+            .unwrap(),
+        PermissionOutcome::Granted
+    );
+
+    client.set_profile_linking_v2(false).unwrap();
+    assert_eq!(
+        client
+            .request_profile_linking_v2_with("Help.", false, true, never)
+            .unwrap(),
+        PermissionOutcome::Declined
+    );
+    assert_eq!(
+        client
+            .request_profile_linking_v2_with("Help.", true, true, yes)
+            .unwrap(),
+        PermissionOutcome::Granted
+    );
+    assert_eq!(
+        client.profile_status_v2().unwrap().decision,
+        OptInDecision::Granted
+    );
+}
+
+#[cfg(feature = "clap")]
+#[test]
+fn clap_help_descriptions_match_shared_command_list() {
+    use clap::{CommandFactory, Parser};
+
+    #[derive(Parser)]
+    struct TestCli {
+        #[command(flatten)]
+        telemetry: TelemetryCommand,
+    }
+
+    let command = TestCli::command();
+    let contract = message_contract();
+    let commands = contract["commands"].as_array().unwrap();
+    assert_eq!(command.get_subcommands().count(), commands.len());
+    for entry in commands {
+        let name = entry["name"].as_str().unwrap();
+        let subcommand = command
+            .find_subcommand(name)
+            .unwrap_or_else(|| panic!("missing subcommand {name}"));
+        assert_eq!(
+            subcommand.get_about().map(ToString::to_string).as_deref(),
+            entry["about"].as_str(),
+            "{name}"
+        );
     }
 }

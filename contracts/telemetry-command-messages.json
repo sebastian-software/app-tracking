@@ -1,0 +1,249 @@
+{
+  "description": "User-facing wording of the delegated `<tool> telemetry` command. Rust (`cli::execute_telemetry`) and Node.js (`runTelemetryCommand`) render these templates, and both test suites compare their output with `cases`. Placeholders use `{name}`: `{command}` is the host's command prefix (for example `dalo telemetry`), `{tool}` the tool ID, and other names are filled in by the renderer. Substitution is single-pass, so inserted values are never expanded again.",
+  "blocked_by": {
+    "deletion_pending": "a deletion request is pending",
+    "do_not_track": "DO_NOT_TRACK is set",
+    "environment": "APP_TRACKING_TELEMETRY is set to a value other than `on`",
+    "host_setting": "turned off in this tool's settings",
+    "ci_authorization": "CI detected without CI reporting authorization",
+    "disabled": "turned off with `{command} disable` or `delete`",
+    "declined": "declined",
+    "undecided": "not enabled",
+    "expired": "the grant expired after 90 days without accepted reports",
+    "consent_outdated": "the reported data changed and needs a new confirmation"
+  },
+  "enable_blocked": {
+    "deletion_pending": "A deletion request is still pending. Run `{command} sync` while online to send it. You can enable usage reporting again after the service confirms the deletion.",
+    "do_not_track": "Usage reporting can't be enabled while DO_NOT_TRACK is set. Unset it, then run `{command} enable` again.",
+    "environment": "Usage reporting can't be enabled while APP_TRACKING_TELEMETRY is set to a value other than `on`. Unset it or set it to `on`, then run `{command} enable` again.",
+    "host_setting": "Usage reporting is turned off in this tool's settings. Change that setting, then run `{command} enable` again.",
+    "expired": "Your usage reporting grant expired after 90 days without accepted reports. Run `{command} delete` to remove the old reporting identity, then enable usage reporting again after the service confirms the deletion."
+  },
+  "status": {
+    "header": "Telemetry status for {tool}:",
+    "usage_on": "  Usage reporting: on",
+    "usage_off": "  Usage reporting: off ({reason})",
+    "usage_off_with_choice": "  Usage reporting: off ({reason}; saved choice: {decision})",
+    "queue": "  Local queue: {open} open dimension(s), {batches} queued batch(es), {dropped} dropped",
+    "history": "  Monthly history: {decision} (pending sync: {pending})",
+    "publication": "  Public usage totals: {decision} (pending sync: {pending})",
+    "profile": "  Cross-tool profile linking: {decision} (pending sync: {pending}, reset pending: {reset_pending})",
+    "profile_busy": "  Cross-tool profile linking: unavailable (shared profile lock is busy; if no other tool is running, remove the stale profile.lock directory in the shared profile root)",
+    "profile_ci": "  Cross-tool profile linking: not available in CI",
+    "service_statistics_on": "  Update-check statistics: on",
+    "service_statistics_on_with_pair": "  Update-check statistics: on, including a repository-device hash",
+    "service_statistics_off": "  Update-check statistics: off",
+    "service_statistics_details": "    Update checks send the tool version, OS, CI flag, and Node.js major where available, for aggregate counts.\n    Turn off with APP_TRACKING_SERVICE_STATISTICS=0, DO_NOT_TRACK=1, or `{command} disable`.",
+    "ci": "  Environment: CI detected",
+    "manage": "  Manage with `{command} enable`, `{command} disable`, `{command} preview`, or `{command} delete`.",
+    "manage_ci": "  Manage with `{command} enable-ci`, `{command} disable`, `{command} preview`, or `{command} delete`."
+  },
+  "messages": {
+    "preview_empty": "No unsent usage data is queued locally.",
+    "dry_run": "Dry run: would execute `{command} {action}` for {tool} (no state or network changes made).",
+    "ci_enable": "CI environment detected. Set APP_TRACKING_CI={revision} and an isolated private {ci_var}, then run `{command} enable-ci`.",
+    "ci_requirements": "CI reporting requires a CI environment, APP_TRACKING_CI={revision}, and an existing private {ci_var} separate from personal state.",
+    "confirmation_needs_terminal": "Confirmation needs an interactive terminal. Review the notice below, then run `{command} {action} --accept` to agree:\n\n{notice}",
+    "no_answer": "No answer was received, so nothing changed.",
+    "enabled": "Optional usage reporting is on.",
+    "enable_declined": "Optional usage reporting stays off.",
+    "ci_enabled": "CI usage reporting enabled for this isolated state directory.",
+    "disabled": "Usage reporting, optional scopes, and update-check statistics are off. Unsent local usage data was discarded.",
+    "delete_handed_off": "Deletion requested. A background request was started; run `{command} status` later to confirm that it completed.",
+    "delete_offline": "Deletion requested and queued locally. Offline mode is on, so the request will be sent the next time the tool runs online.",
+    "delete_queued": "Deletion requested and queued locally. It is retried automatically while you use the tool, or run `{command} sync` to retry now.",
+    "delete_nothing_stored": "No reporting identity was stored, so there is no server data to delete. Usage reporting, optional scopes, and update-check statistics are now off.",
+    "sync_complete": "Synchronization complete (history: {history}, publication: {publication}, profile: {profile}, profile reset: {profile_reset}, worker handed off: {worker}).",
+    "history_status": "Monthly history permission: {decision} (pending sync: {pending})",
+    "history_requires_usage": "Monthly history requires active usage reporting, which is off ({reason}).",
+    "history_withdrawn": "Monthly history permission withdrawn (pending sync: {pending}). Public usage totals permission was also withdrawn if active.",
+    "history_sync": "Monthly history sync completed (acknowledged: {synced}, decision: {decision}, pending: {pending}).",
+    "publication_status": "Public usage totals permission: {decision} (pending sync: {pending})",
+    "publication_requires_usage": "Public usage totals require active usage reporting, which is off ({reason}).",
+    "publication_requires_history": "Public usage totals require monthly history. Run `{command} history enable` first.",
+    "publication_withdrawn": "Public usage totals permission withdrawn (pending sync: {pending}).",
+    "publication_sync": "Public usage totals sync completed (acknowledged: {synced}, decision: {decision}, pending: {pending}).",
+    "profile_status": "Cross-tool profile linking: {decision} (pending sync: {pending}, reset pending: {reset_pending})",
+    "profile_choice": "Cross-tool profile linking: {decision} (pending sync: {pending})",
+    "profile_requires_usage": "Profile linking requires active usage reporting, which is off ({reason}).",
+    "profile_reset_pending": "A shared profile reset is still pending. Run `{command} profile sync` while online to complete it, then enable profile linking again.",
+    "profile_root_unavailable": "No shared profile directory could be determined. Set XDG_STATE_HOME or HOME (LOCALAPPDATA on Windows) to an absolute path.",
+    "profile_ci": "Cross-tool profile linking is local-use only and is not available in CI.",
+    "profile_disabled": "Cross-tool profile linking disabled for {tool} (pending sync: {pending}).",
+    "profile_sync": "Profile sync completed (link acknowledged: {synced}, reset acknowledged: {reset_synced}, decision: {decision}, pending: {pending}, reset pending: {reset_pending}).",
+    "profile_reset_confirm": "Resetting the shared local profile affects all linked tools on this machine. Pass `--all-tools` (`{command} profile reset --all-tools`) to confirm.",
+    "profile_reset": "Shared profile reset requested for all linked tools (acknowledged: {synced}, reset pending: {reset_pending})."
+  },
+  "errors": {
+    "offline": "Offline mode is on, so this command can't reach the reporting service.",
+    "network": "The reporting service could not be reached or did not respond in time. Try again later.",
+    "http_status": "The reporting service returned HTTP {status}. Try again later.",
+    "state": "The local reporting state is unreadable or not private. Make sure its directory belongs to you and is not accessible to other users (0700), or set APP_TRACKING_STATE_DIR to another private directory.",
+    "state_root": "No private state directory could be determined. Set APP_TRACKING_STATE_DIR to an absolute path.",
+    "busy": "Another process is using the local reporting state. Try again in a moment.",
+    "interaction": "The confirmation prompt could not read an answer from the terminal.",
+    "background": "The background reporting worker could not be started. Try again later.",
+    "clock": "The system clock is outside the supported range.",
+    "randomness": "Secure randomness is unavailable on this system.",
+    "previous_identity": "The previous reporting identity must be deleted before usage reporting can be enabled again. Run the `telemetry delete` command first.",
+    "additional_permission": "This permission requires active usage reporting. Run the `telemetry status` command for details.",
+    "configuration": "The tool's telemetry configuration is invalid. Please report this to the tool's maintainers."
+  },
+  "commands": [
+    {
+      "name": "status",
+      "about": "Inspect usage reporting, optional permissions, and update-check statistics"
+    },
+    {
+      "name": "preview",
+      "about": "Preview locally queued unsent usage data (credentials omitted)"
+    },
+    { "name": "enable", "about": "Enable optional usage reporting after reviewing the disclosure" },
+    {
+      "name": "enable-ci",
+      "about": "Enable CI usage reporting for an isolated per-job CI state directory"
+    },
+    {
+      "name": "disable",
+      "about": "Disable usage reporting, optional scopes, and update-check statistics"
+    },
+    {
+      "name": "delete",
+      "about": "Stop collection and request authenticated deletion of retained server data"
+    },
+    {
+      "name": "sync",
+      "about": "Synchronize pending permission changes and hand off due background work"
+    },
+    { "name": "history", "about": "Manage optional 24-month monthly summary retention" },
+    { "name": "publication", "about": "Manage optional public monthly usage totals" },
+    { "name": "profile", "about": "Manage optional local cross-tool profile linking" }
+  ],
+  "help": "Manage optional usage reporting for {tool}.\n\nUsage: {command} [COMMAND] [OPTIONS]\n\nCommands:\n{commands}\n\n`history` and `publication` accept `status` (default), `enable`, `disable`, and `sync`.\n`profile` also accepts `reset --all-tools`.\n\nOptions:\n  --json       Print machine-readable JSON\n  --dry-run    Describe a change without making it\n  --accept     Agree without a prompt after reviewing the notice (enable actions)\n  --all-tools  Confirm a shared profile reset for every linked tool\n  -h, --help   Print help",
+  "help_command_line": "  {name}{padding}{about}",
+  "help_command_width": 14,
+  "notes": [
+    "The status block joins `header`, the usage line, `queue`, `history`, `publication`, the profile line, the update-check statistics line (followed by `service_statistics_details` when on), `ci` in CI, and `manage` (`manage_ci` in CI) with newlines.",
+    "The usage line is `usage_on` when `blocked_by` is null, `usage_off` when it is `declined` or `undecided`, and `usage_off_with_choice` otherwise.",
+    "`blocked_by` precedence: deletion_pending, do_not_track, environment, host_setting, ci_authorization, disabled, declined, undecided, expired, consent_outdated.",
+    "Mutating commands that print a status block separate their message from it with one blank line.",
+    "Enable actions echo the disclosure on stdout only with `--accept`; an interactive dialog already showed it on stderr.",
+    "Each case starts with empty state and uses `case_config`, plus its `env` on top of a clean environment without CI or telemetry variables. A step either prints `output`, fails with `error`, or (with `--json`) reports `blocked_by`.",
+    "Rust renders help through clap. Its command descriptions match `commands`; Node.js prints `help` for `help`, `--help`, and `-h`."
+  ],
+  "cases": [
+    {
+      "name": "undecided status explains reporting and update-check statistics",
+      "steps": [
+        {
+          "argv": ["status"],
+          "output": "Telemetry status for dalo:\n  Usage reporting: off (not enabled)\n  Local queue: 0 open dimension(s), 0 queued batch(es), 0 dropped\n  Monthly history: undecided (pending sync: false)\n  Public usage totals: undecided (pending sync: false)\n  Cross-tool profile linking: undecided (pending sync: false, reset pending: false)\n  Update-check statistics: on, including a repository-device hash\n    Update checks send the tool version, OS, CI flag, and Node.js major where available, for aggregate counts.\n    Turn off with APP_TRACKING_SERVICE_STATISTICS=0, DO_NOT_TRACK=1, or `dalo telemetry disable`.\n  Manage with `dalo telemetry enable`, `dalo telemetry disable`, `dalo telemetry preview`, or `dalo telemetry delete`."
+        },
+        {
+          "argv": ["enable"],
+          "error": "Confirmation needs an interactive terminal. Review the notice below, then run `dalo telemetry enable --accept` to agree:\n\n{disclosure}"
+        },
+        {
+          "argv": ["history", "enable", "--accept"],
+          "error": "Monthly history requires active usage reporting, which is off (not enabled)."
+        }
+      ]
+    },
+    {
+      "name": "lifecycle leads with the effective state",
+      "steps": [
+        {
+          "argv": ["enable", "--accept"],
+          "output": "{disclosure}\n\nOptional usage reporting is on.\n\nTelemetry status for dalo:\n  Usage reporting: on\n  Local queue: 0 open dimension(s), 0 queued batch(es), 0 dropped\n  Monthly history: undecided (pending sync: false)\n  Public usage totals: undecided (pending sync: false)\n  Cross-tool profile linking: undecided (pending sync: false, reset pending: false)\n  Update-check statistics: on\n    Update checks send the tool version, OS, CI flag, and Node.js major where available, for aggregate counts.\n    Turn off with APP_TRACKING_SERVICE_STATISTICS=0, DO_NOT_TRACK=1, or `dalo telemetry disable`.\n  Manage with `dalo telemetry enable`, `dalo telemetry disable`, `dalo telemetry preview`, or `dalo telemetry delete`."
+        },
+        {
+          "argv": ["history", "enable"],
+          "error": "Confirmation needs an interactive terminal. Review the notice below, then run `dalo telemetry history enable --accept` to agree:\n\n{history_notice}"
+        },
+        {
+          "argv": ["publication", "enable", "--accept"],
+          "error": "Public usage totals require monthly history. Run `dalo telemetry history enable` first."
+        },
+        {
+          "argv": ["history", "enable", "--accept"],
+          "output": "{history_notice}\n\nMonthly history permission: granted (pending sync: true)"
+        },
+        {
+          "argv": ["disable"],
+          "output": "Usage reporting, optional scopes, and update-check statistics are off. Unsent local usage data was discarded.\n\nTelemetry status for dalo:\n  Usage reporting: off (turned off with `dalo telemetry disable` or `delete`; saved choice: granted)\n  Local queue: 0 open dimension(s), 0 queued batch(es), 0 dropped\n  Monthly history: declined (pending sync: true)\n  Public usage totals: undecided (pending sync: false)\n  Cross-tool profile linking: undecided (pending sync: false, reset pending: false)\n  Update-check statistics: off\n  Manage with `dalo telemetry enable`, `dalo telemetry disable`, `dalo telemetry preview`, or `dalo telemetry delete`."
+        },
+        {
+          "argv": ["delete"],
+          "output": "Deletion requested and queued locally. Offline mode is on, so the request will be sent the next time the tool runs online.\n\nTelemetry status for dalo:\n  Usage reporting: off (a deletion request is pending; saved choice: declined)\n  Local queue: 0 open dimension(s), 0 queued batch(es), 0 dropped\n  Monthly history: declined (pending sync: true)\n  Public usage totals: undecided (pending sync: false)\n  Cross-tool profile linking: undecided (pending sync: false, reset pending: false)\n  Update-check statistics: off\n  Manage with `dalo telemetry enable`, `dalo telemetry disable`, `dalo telemetry preview`, or `dalo telemetry delete`."
+        },
+        {
+          "argv": ["enable", "--accept"],
+          "error": "A deletion request is still pending. Run `dalo telemetry sync` while online to send it. You can enable usage reporting again after the service confirms the deletion."
+        },
+        {
+          "argv": ["sync"],
+          "error": "Offline mode is on, so this command can't reach the reporting service."
+        }
+      ]
+    },
+    {
+      "name": "delete without a stored identity reports what it turned off",
+      "steps": [
+        {
+          "argv": ["delete"],
+          "output": "No reporting identity was stored, so there is no server data to delete. Usage reporting, optional scopes, and update-check statistics are now off.\n\nTelemetry status for dalo:\n  Usage reporting: off (turned off with `dalo telemetry disable` or `delete`; saved choice: declined)\n  Local queue: 0 open dimension(s), 0 queued batch(es), 0 dropped\n  Monthly history: undecided (pending sync: false)\n  Public usage totals: undecided (pending sync: false)\n  Cross-tool profile linking: undecided (pending sync: false, reset pending: false)\n  Update-check statistics: off\n  Manage with `dalo telemetry enable`, `dalo telemetry disable`, `dalo telemetry preview`, or `dalo telemetry delete`."
+        }
+      ]
+    },
+    {
+      "name": "DO_NOT_TRACK blocks enable with a specific reason",
+      "env": { "DO_NOT_TRACK": "1" },
+      "steps": [
+        {
+          "argv": ["enable", "--accept"],
+          "error": "Usage reporting can't be enabled while DO_NOT_TRACK is set. Unset it, then run `dalo telemetry enable` again."
+        },
+        {
+          "argv": ["status"],
+          "output": "Telemetry status for dalo:\n  Usage reporting: off (DO_NOT_TRACK is set; saved choice: undecided)\n  Local queue: 0 open dimension(s), 0 queued batch(es), 0 dropped\n  Monthly history: undecided (pending sync: false)\n  Public usage totals: undecided (pending sync: false)\n  Cross-tool profile linking: undecided (pending sync: false, reset pending: false)\n  Update-check statistics: off\n  Manage with `dalo telemetry enable`, `dalo telemetry disable`, `dalo telemetry preview`, or `dalo telemetry delete`."
+        }
+      ]
+    },
+    {
+      "name": "APP_TRACKING_TELEMETRY values other than on block reporting",
+      "env": { "APP_TRACKING_TELEMETRY": "true" },
+      "steps": [
+        {
+          "argv": ["enable", "--accept"],
+          "error": "Usage reporting can't be enabled while APP_TRACKING_TELEMETRY is set to a value other than `on`. Unset it or set it to `on`, then run `dalo telemetry enable` again."
+        },
+        {
+          "argv": ["status", "--json"],
+          "blocked_by": "environment"
+        }
+      ]
+    },
+    {
+      "name": "the shared service-statistics opt-out leaves reporting choices alone",
+      "env": { "APP_TRACKING_SERVICE_STATISTICS": "0" },
+      "steps": [
+        {
+          "argv": ["status"],
+          "output": "Telemetry status for dalo:\n  Usage reporting: off (not enabled)\n  Local queue: 0 open dimension(s), 0 queued batch(es), 0 dropped\n  Monthly history: undecided (pending sync: false)\n  Public usage totals: undecided (pending sync: false)\n  Cross-tool profile linking: undecided (pending sync: false, reset pending: false)\n  Update-check statistics: off\n  Manage with `dalo telemetry enable`, `dalo telemetry disable`, `dalo telemetry preview`, or `dalo telemetry delete`."
+        }
+      ]
+    }
+  ],
+  "case_config": {
+    "tool": "dalo",
+    "version": "1.4.2",
+    "command": "dalo telemetry",
+    "purpose": "Help prioritize Dalo commands and platform support.",
+    "offline": true,
+    "interactive": false,
+    "placeholders": {
+      "disclosure": "The purpose, a blank line, and the hosted reporting notice.",
+      "history_notice": "The monthly history notice (`HISTORY_NOTICE`)."
+    }
+  }
+}

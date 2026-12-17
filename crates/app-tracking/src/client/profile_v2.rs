@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 #[cfg(unix)]
 use std::fs::File;
-use std::io::{IsTerminal, Read, Write};
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -335,6 +335,49 @@ impl Client {
     }
     /// The library owns the optional dialog; saved refusals remain effective.
     pub fn request_profile_linking_v2(&self, reason: &str) -> Result<PermissionOutcome, Error> {
+        self.request_profile_linking_v2_with(
+            reason,
+            false,
+            super::permission::terminal(),
+            |prompt| {
+                super::permission::ask(
+                    &mut std::io::stdin().lock(),
+                    &mut std::io::stderr().lock(),
+                    prompt,
+                )
+            },
+        )
+    }
+
+    /// Ask from an explicit settings action. Unlike
+    /// [`Self::request_profile_linking_v2`], a saved refusal or unlink for this
+    /// tool is reconsidered with a fresh terminal answer. A pending shared
+    /// reset, vetoes, and unattended modes still block the dialog.
+    pub fn request_profile_linking_v2_in_settings(
+        &self,
+        reason: &str,
+    ) -> Result<PermissionOutcome, Error> {
+        self.request_profile_linking_v2_with(
+            reason,
+            true,
+            super::permission::terminal(),
+            |prompt| {
+                super::permission::ask(
+                    &mut std::io::stdin().lock(),
+                    &mut std::io::stderr().lock(),
+                    prompt,
+                )
+            },
+        )
+    }
+
+    pub(super) fn request_profile_linking_v2_with(
+        &self,
+        reason: &str,
+        reconsider: bool,
+        interactive: bool,
+        answer: impl FnOnce(&str) -> Result<Option<bool>, Error>,
+    ) -> Result<PermissionOutcome, Error> {
         if reason.trim().is_empty()
             || reason.len() > 4096
             || reason
@@ -355,16 +398,13 @@ impl Client {
         let generation = store.state.generation;
         drop(store);
         let status = self.profile_status_v2()?;
-        if matches!(status.decision, super::OptInDecision::Declined) {
+        if !reconsider && matches!(status.decision, super::OptInDecision::Declined) {
             return Ok(PermissionOutcome::Declined);
         }
         if matches!(status.decision, super::OptInDecision::Granted) {
             return Ok(PermissionOutcome::Granted);
         }
-        if status.reset_pending
-            || self.interaction != super::Interaction::Terminal
-            || !std::io::stdin().is_terminal()
-            || !std::io::stderr().is_terminal()
+        if status.reset_pending || self.interaction != super::Interaction::Terminal || !interactive
         {
             return Ok(PermissionOutcome::Unavailable);
         }
@@ -374,12 +414,7 @@ impl Client {
             reason.trim(),
             PROFILE_NOTICE
         );
-        let Some(enabled) = super::permission::ask(
-            &mut std::io::stdin().lock(),
-            &mut std::io::stderr().lock(),
-            &prompt,
-        )?
-        else {
+        let Some(enabled) = answer(&prompt)? else {
             return Ok(PermissionOutcome::Unavailable);
         };
         // Check under the same state lock that saves the new choice.

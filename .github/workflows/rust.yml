@@ -47,6 +47,8 @@ jobs:
       - run: cargo +${{ steps.rust.outputs.version }} fmt --all --check
       - run: cargo +${{ steps.rust.outputs.version }} clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo +${{ steps.rust.outputs.version }} test --locked --workspace
+      - name: Test the optional clap integration
+        run: cargo +${{ steps.rust.outputs.version }} test --locked --workspace --features clap client::cli::tests::clap
       - name: Verify canonical bytes with consumer-enabled JSON insertion order
         run: cargo +${{ steps.rust.outputs.version }} test --locked --workspace --features serde_json/preserve_order telemetry::tests::payloads_match_golden
       - run: cargo +${{ steps.rust.outputs.version }} build --locked --examples

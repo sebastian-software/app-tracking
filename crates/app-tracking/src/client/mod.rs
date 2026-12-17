@@ -27,7 +27,7 @@ pub use hosted::{
     CiConsent, HostedOptions, hosted_reporting_notice, hosted_reporting_origin,
     hosted_reporting_reminder_message, hosted_reporting_reminder_template,
 };
-pub use permission::{Interaction, OptInDecision, PermissionOutcome};
+pub use permission::{Interaction, OptInDecision, PermissionOutcome, UsageBlock};
 pub use profile::{PROFILE_CONSENT_REVISION, PROFILE_NOTICE, ProfilePermissionStatus};
 pub use public_usage::{
     PUBLIC_USAGE_CONSENT_REVISION, PUBLIC_USAGE_NOTICE, PublicUsagePermissionStatus,
@@ -642,6 +642,59 @@ impl Client {
     pub(super) fn status_read_only(&self) -> Result<Status, Error> {
         let store = self.inspect_with_save(false)?;
         Ok(self.status_of(store.as_ref().map(|s| &s.state)))
+    }
+
+    /// Explain why opt-in collection is off without writing local state.
+    /// Returns `None` exactly when [`Status::collect_opt_in`] is true.
+    pub(crate) fn usage_block_read_only(&self) -> Result<Option<UsageBlock>, Error> {
+        let store = self.inspect_with_save(false)?;
+        Ok(self.usage_block_of(store.as_ref().map(|s| &s.state)))
+    }
+
+    fn usage_block_of(&self, state: Option<&State>) -> Option<UsageBlock> {
+        if state.is_some_and(|s| s.deleting) {
+            return Some(UsageBlock::DeletionPending);
+        }
+        if self.policy.do_not_track {
+            return Some(UsageBlock::DoNotTrack);
+        }
+        if self.policy.telemetry.as_deref().is_some_and(|s| s != "on") {
+            return Some(UsageBlock::Environment);
+        }
+        if self.policy.host_disabled {
+            return Some(UsageBlock::HostSetting);
+        }
+        if self.policy.ci
+            && (!self.policy.isolated_ci_state
+                || self.policy.ci_revision.as_deref() != Some(crate::telemetry::CONSENT_REVISION))
+        {
+            return Some(UsageBlock::CiAuthorization);
+        }
+        let Some(state) = state else {
+            return Some(UsageBlock::Undecided);
+        };
+        if state.disabled {
+            return Some(UsageBlock::Disabled);
+        }
+        match state.opt_in {
+            None => return Some(UsageBlock::Undecided),
+            Some(false) => return Some(UsageBlock::Declined),
+            Some(true) => {}
+        }
+        if self.allowed(state, Collection::OptIn) {
+            return None;
+        }
+        let expired = state.identity.as_ref().is_some_and(|id| {
+            now().is_ok_and(|at| {
+                let activity = id.consented_at.max(id.last_accepted_at).min(at);
+                at - activity >= 7_776_000_000
+            })
+        });
+        Some(if expired {
+            UsageBlock::Expired
+        } else {
+            UsageBlock::ConsentOutdated
+        })
     }
 
     fn status_of(&self, state: Option<&State>) -> Status {

@@ -78,7 +78,10 @@ when saved state cannot be read. The service statistics control works both local
 and in CI, and a saved personal `disabled` veto also suppresses CI service
 statistics. Declining additional local reporting does not disable these
 aggregate functional-request statistics; use `<tool> telemetry disable` or the
-independent service-statistics opt-out. `APP_TRACKING_SERVICE_STATISTICS=0`
+independent service-statistics opt-out. The hosted in-tool notice
+(`contracts/hosted-reporting-notice.json`) summarizes these fields, the
+repository–device hash, and the opt-outs, and `<tool> telemetry status` reports
+them as "Update-check statistics". `APP_TRACKING_SERVICE_STATISTICS=0`
 (or `false`, `off`, `no`, `disabled`) is the shared opt-out for every tool
 whose host evaluates this policy; see the
 [environment variable reference](environment-variables.md).

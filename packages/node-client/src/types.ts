@@ -97,6 +97,22 @@ export interface Status {
   dropped: number;
 }
 
+/**
+ * Why opt-in usage reporting is not collecting, in precedence order. `null` means it collects.
+ * Values match `blocked_by` in `contracts/telemetry-command.json`.
+ */
+export type UsageBlock =
+  | "deletion_pending"
+  | "do_not_track"
+  | "environment"
+  | "host_setting"
+  | "ci_authorization"
+  | "disabled"
+  | "declined"
+  | "undecided"
+  | "expired"
+  | "consent_outdated";
+
 /** Caller-owned resource descriptor for verified downloads via `Client.download`. */
 export interface Resource {
   /** Validated resource identifier (1–128 lowercase ASCII alphanumeric, `.`, `_`, or `-`). */

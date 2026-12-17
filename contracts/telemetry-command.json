@@ -1,6 +1,18 @@
 {
-  "description": "Machine-readable output of the delegated `<tool> telemetry ... --json` subcommand. Rust (`cli::execute_telemetry` / `cli::run_telemetry`) and Node.js (`runTelemetryCommand`) must print JSON with exactly these keys. Keys use snake_case. Key order is not part of the contract. A field value naming another shape is a nested object with exactly that shape's keys; `boolean`, `integer`, `string`, and `decision` are scalar types.",
+  "description": "Machine-readable output of the delegated `<tool> telemetry ... --json` subcommand. Rust (`cli::execute_telemetry` / `cli::run_telemetry`) and Node.js (`runTelemetryCommand`) must print JSON with exactly these keys. Keys use snake_case. Key order is not part of the contract. A field value naming another shape is a nested object with exactly that shape's keys; `boolean`, `integer`, `string`, `decision`, and `blocked_by` are scalar types. `blocked_by` is `null` while usage reporting collects; otherwise it names why it doesn't, using one of the `blocked_by` values (see `telemetry-command-messages.json` for their precedence and wording).",
   "decisions": ["undecided", "granted", "declined"],
+  "blocked_by": [
+    "deletion_pending",
+    "do_not_track",
+    "environment",
+    "host_setting",
+    "ci_authorization",
+    "disabled",
+    "declined",
+    "undecided",
+    "expired",
+    "consent_outdated"
+  ],
   "shapes": {
     "usage": {
       "opt_in": "boolean",
@@ -29,6 +41,7 @@
       "publication": "scope",
       "profile": "profile",
       "profile_reset_pending": "boolean",
+      "blocked_by": "blocked_by",
       "service_statistics_allowed": "boolean",
       "repository_device_statistics_allowed": "boolean"
     },
@@ -75,6 +88,7 @@
   },
   "notes": [
     "`preview --json` prints the locally queued wire rows and batches unchanged (`open` and `batches` arrays), so its inner keys follow the telemetry wire contract instead of this file.",
+    "In CI, `profile` always reports `undecided` because profile linking is local-use only; the human status says it is not available in CI.",
     "`enable-ci` prints the `status` shape and needs a CI environment with an isolated state directory, so the local scenario below omits it."
   ],
   "scenario": [

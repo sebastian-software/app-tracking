@@ -1,5 +1,6 @@
 //! Zero-dependency delegated `telemetry` subcommand execution and hosted CLI helpers.
 
+use super::messages::{self, block_reason, enable_blocked, render};
 use super::{
     ServiceStatisticsPolicy, default_cache_root, default_shared_profile_root, default_state_root,
     env_flag_disabled, handle_internal_workers, hosted_reporting_notice, hosted_reporting_origin,
@@ -9,13 +10,14 @@ use super::{
 use crate::client::{
     CiConsent, Client, Error, HISTORY_NOTICE, HistoryPermissionStatus, Interaction, OptInDecision,
     PROFILE_NOTICE, PUBLIC_USAGE_NOTICE, PermissionOutcome, ProfilePermissionStatus,
-    PublicUsagePermissionStatus, Status,
+    PublicUsagePermissionStatus, Status, UsageBlock,
 };
 use crate::telemetry::{CONSENT_REVISION, Policy};
 use crate::{Mode, Tool, UpdateClient};
 use serde::Serialize;
 use std::env;
 use std::ffi::OsString;
+use std::io::IsTerminal;
 use std::path::PathBuf;
 
 /// Output rendering format for [`execute_telemetry`].
@@ -67,7 +69,7 @@ pub enum ProfileAction {
 /// Full `telemetry` subcommand action tree shared across integrating CLIs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TelemetryAction {
-    /// Inspect current usage reporting, additional permissions, and service statistics.
+    /// Inspect usage reporting, optional permissions, and update-check statistics.
     Status,
     /// Preview locally queued unsent usage data (credentials omitted).
     Preview,
@@ -78,7 +80,7 @@ pub enum TelemetryAction {
     },
     /// Enable CI usage reporting for an isolated per-job CI state directory.
     EnableCi,
-    /// Disable usage reporting, optional scopes, and service statistics.
+    /// Disable usage reporting, optional scopes, and update-check statistics.
     Disable,
     /// Stop collection and request authenticated deletion of retained server data.
     Delete,
@@ -109,6 +111,10 @@ pub struct TelemetryStatusSnapshot {
     pub profile: ProfilePermissionStatus,
     /// Whether a shared-profile reset is queued locally and awaiting server confirmation.
     pub profile_reset_pending: bool,
+    /// Why opt-in usage reporting is not collecting, or `None` while it collects.
+    /// The saved decision in `usage` can differ, for example a grant overridden
+    /// by `DO_NOT_TRACK` or a later `disable`.
+    pub blocked_by: Option<UsageBlock>,
     /// Whether functional update-request service statistics are currently allowed.
     pub service_statistics_allowed: bool,
     /// Whether standard-mode repository–device pair statistics are currently allowed.
@@ -116,6 +122,8 @@ pub struct TelemetryStatusSnapshot {
 }
 
 /// Errors produced by [`execute_telemetry`] with actionable US-English messages.
+/// The wording is shared with the Node.js client through
+/// `contracts/telemetry-command-messages.json`.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum TelemetryCommandError {
@@ -123,10 +131,10 @@ pub enum TelemetryCommandError {
     #[error("{0}")]
     Usage(String),
     /// A network synchronization action was requested while offline mode is active.
-    #[error("offline mode prevents network synchronization")]
+    #[error("{}", messages::error("offline"))]
     Offline,
-    /// Underlying reporting client failure.
-    #[error(transparent)]
+    /// Underlying reporting client failure, shown with command-specific guidance.
+    #[error("{}", messages::client_error(.0))]
     Client(#[from] Error),
     /// JSON serialization of the command output failed.
     #[error("failed to serialize telemetry output")]
@@ -533,6 +541,41 @@ fn usage_disclosure(config: &HostedCliConfig) -> String {
     format!("{}\n\n{}", config.purpose.trim(), hosted_reporting_notice())
 }
 
+fn usage_error(template: &str, values: &[(&str, &str)]) -> TelemetryCommandError {
+    TelemetryCommandError::Usage(render(template, values))
+}
+
+/// A terminal dialog can run: the host allows it, this is not CI, and stdin
+/// and stderr are terminals. Otherwise only `--accept` can record a choice.
+fn can_prompt(config: &HostedCliConfig) -> bool {
+    config.interactive
+        && !is_ci_environment()
+        && std::io::stdin().is_terminal()
+        && std::io::stderr().is_terminal()
+}
+
+fn needs_terminal(config: &HostedCliConfig, action: &str, notice: &str) -> TelemetryCommandError {
+    usage_error(
+        messages::message("confirmation_needs_terminal"),
+        &[
+            ("command", &config.command_name),
+            ("action", action),
+            ("notice", notice),
+        ],
+    )
+}
+
+fn no_answer() -> TelemetryCommandError {
+    TelemetryCommandError::Usage(messages::message("no_answer").into())
+}
+
+fn ci_state_var(config: &HostedCliConfig) -> &str {
+    config
+        .ci_state_dir_env_var
+        .as_deref()
+        .unwrap_or("APP_TRACKING_CI_STATE_DIR")
+}
+
 struct SnapshotView {
     snapshot: TelemetryStatusSnapshot,
     profile_lock_busy: bool,
@@ -548,6 +591,7 @@ fn build_snapshot(
     } else {
         client.status()?
     };
+    let blocked_by = client.usage_block_read_only()?;
     let history = client.history_status()?;
     let publication = client.public_usage_status()?;
     let (profile, profile_reset_pending, profile_lock_busy) = if is_ci_environment() {
@@ -588,6 +632,7 @@ fn build_snapshot(
             publication,
             profile,
             profile_reset_pending,
+            blocked_by,
             service_statistics_allowed: stats_policy.service_statistics_allowed(),
             repository_device_statistics_allowed: stats_policy
                 .repository_device_statistics_allowed(),
@@ -604,53 +649,84 @@ fn decision_label(decision: OptInDecision) -> &'static str {
     }
 }
 
+fn bool_label(value: bool) -> &'static str {
+    if value { "true" } else { "false" }
+}
+
 fn format_status_human(view: &SnapshotView, command_name: &str) -> String {
     let snapshot = &view.snapshot;
-    let profile_line = if view.profile_lock_busy {
-        "  Cross-tool profile linking: unavailable (shared profile lock is busy; if no other tool is running, remove the stale profile.lock directory in the shared profile root)".into()
-    } else {
-        format!(
-            "  Cross-tool profile linking: {} (pending sync: {}, reset pending: {})",
-            decision_label(snapshot.profile.decision),
-            snapshot.profile.pending,
-            snapshot.profile_reset_pending
-        )
-    };
-    let mut lines = vec![
-        format!("Telemetry status for {}:", snapshot.tool),
-        format!(
-            "  Usage reporting: {} (collecting: {}, disabled: {}, deletion pending: {})",
-            decision_label(snapshot.usage.decision),
-            snapshot.usage.collect_opt_in,
-            snapshot.usage.disabled,
-            snapshot.usage.deletion_pending
+    let status = messages::status;
+    let command = ("command", command_name);
+    let mut lines = vec![render(status("header"), &[("tool", &snapshot.tool)])];
+    lines.push(match snapshot.blocked_by {
+        None => status("usage_on").into(),
+        Some(block @ (UsageBlock::Declined | UsageBlock::Undecided)) => render(
+            status("usage_off"),
+            &[("reason", &block_reason(block, command_name))],
         ),
-        format!(
-            "  Local queue: {} open dimension(s), {} queued batch(es), {} dropped",
-            snapshot.usage.open_dimensions, snapshot.usage.queued_batches, snapshot.usage.dropped
+        Some(block) => render(
+            status("usage_off_with_choice"),
+            &[
+                ("reason", &block_reason(block, command_name)),
+                ("decision", decision_label(snapshot.usage.decision)),
+            ],
         ),
-        format!(
-            "  Monthly history: {} (pending sync: {})",
-            decision_label(snapshot.history.decision),
-            snapshot.history.pending
-        ),
-        format!(
-            "  Public usage totals: {} (pending sync: {})",
-            decision_label(snapshot.publication.decision),
-            snapshot.publication.pending
-        ),
-        profile_line,
-        format!(
-            "  Service statistics: allowed={}, repository-device pairs allowed={}",
-            snapshot.service_statistics_allowed, snapshot.repository_device_statistics_allowed
-        ),
-    ];
-    if snapshot.ci {
-        lines.push("  Environment: CI detected".into());
-    }
-    lines.push(format!(
-        "  Manage with `{command_name} enable`, `{command_name} disable`, `{command_name} preview`, or `{command_name} delete`."
+    });
+    lines.push(render(
+        status("queue"),
+        &[
+            ("open", &snapshot.usage.open_dimensions.to_string()),
+            ("batches", &snapshot.usage.queued_batches.to_string()),
+            ("dropped", &snapshot.usage.dropped.to_string()),
+        ],
     ));
+    lines.push(render(
+        status("history"),
+        &[
+            ("decision", decision_label(snapshot.history.decision)),
+            ("pending", bool_label(snapshot.history.pending)),
+        ],
+    ));
+    lines.push(render(
+        status("publication"),
+        &[
+            ("decision", decision_label(snapshot.publication.decision)),
+            ("pending", bool_label(snapshot.publication.pending)),
+        ],
+    ));
+    lines.push(if snapshot.ci {
+        status("profile_ci").into()
+    } else if view.profile_lock_busy {
+        status("profile_busy").into()
+    } else {
+        render(
+            status("profile"),
+            &[
+                ("decision", decision_label(snapshot.profile.decision)),
+                ("pending", bool_label(snapshot.profile.pending)),
+                ("reset_pending", bool_label(snapshot.profile_reset_pending)),
+            ],
+        )
+    });
+    if snapshot.service_statistics_allowed {
+        lines.push(
+            if snapshot.repository_device_statistics_allowed {
+                status("service_statistics_on_with_pair")
+            } else {
+                status("service_statistics_on")
+            }
+            .into(),
+        );
+        lines.push(render(status("service_statistics_details"), &[command]));
+    } else {
+        lines.push(status("service_statistics_off").into());
+    }
+    if snapshot.ci {
+        lines.push(status("ci").into());
+        lines.push(render(status("manage_ci"), &[command]));
+    } else {
+        lines.push(render(status("manage"), &[command]));
+    }
     lines.join("\n")
 }
 
@@ -670,6 +746,19 @@ pub(super) fn dry_run_json(tool: &str, action: &str) -> serde_json::Value {
     })
 }
 
+/// Human text printed for `--dry-run` on a mutating action.
+#[cfg(feature = "clap")]
+pub(super) fn dry_run_human(config: &HostedCliConfig, action: &str) -> String {
+    render(
+        messages::message("dry_run"),
+        &[
+            ("command", &config.command_name),
+            ("action", action),
+            ("tool", &config.tool),
+        ],
+    )
+}
+
 fn best_effort_sync_withdrawals(config: &HostedCliConfig, client: &Client) {
     if config.offline {
         return;
@@ -682,6 +771,25 @@ fn best_effort_sync_withdrawals(config: &HostedCliConfig, client: &Client) {
     }
     if !is_ci_environment() && client.profile_status_v2().is_ok_and(|s| s.pending) {
         let _ = client.sync_profile_linking_v2();
+    }
+}
+
+fn render_status(
+    config: &HostedCliConfig,
+    client: &Client,
+    output_mode: OutputMode,
+    lead: Option<&str>,
+) -> Result<String, TelemetryCommandError> {
+    let view = build_snapshot(config, client, false)?;
+    match output_mode {
+        OutputMode::Json => format_json(&view.snapshot),
+        OutputMode::Human => {
+            let status = format_status_human(&view, &config.command_name);
+            Ok(match lead {
+                Some(lead) => format!("{lead}\n\n{status}"),
+                None => status,
+            })
+        }
     }
 }
 
@@ -704,13 +812,24 @@ pub(super) fn execute_telemetry_with_dry_run(
     if config.purpose.trim().is_empty() || config.command_name.trim().is_empty() {
         return Err(Error::Configuration.into());
     }
+    // Every action except `enable-ci` can fall back to personal state, which
+    // needs a resolvable private root.
+    if action != TelemetryAction::EnableCi
+        && config.resolved_state_root().is_none()
+        && !(is_ci_environment() && config.ci_client().is_ok())
+    {
+        return Err(TelemetryCommandError::Usage(
+            messages::error("state_root").into(),
+        ));
+    }
+    let command = config.command_name.as_str();
     match action {
         TelemetryAction::Status => {
             let client = config.reporting_client()?;
             let view = build_snapshot(config, &client, dry_run)?;
             match output_mode {
                 OutputMode::Json => format_json(&view.snapshot),
-                OutputMode::Human => Ok(format_status_human(&view, &config.command_name)),
+                OutputMode::Human => Ok(format_status_human(&view, command)),
             }
         }
         TelemetryAction::Preview => {
@@ -728,7 +847,7 @@ pub(super) fn execute_telemetry_with_dry_run(
                     let empty_open = parsed["open"].as_array().is_none_or(Vec::is_empty);
                     let empty_batches = parsed["batches"].as_array().is_none_or(Vec::is_empty);
                     if empty_open && empty_batches {
-                        Ok("No unsent usage data is queued locally.".into())
+                        Ok(messages::message("preview_empty").into())
                     } else {
                         format_json(&parsed)
                     }
@@ -737,82 +856,69 @@ pub(super) fn execute_telemetry_with_dry_run(
         }
         TelemetryAction::Enable { accept } => {
             if is_ci_environment() {
-                let ci_var = config
-                    .ci_state_dir_env_var
-                    .as_deref()
-                    .unwrap_or("APP_TRACKING_CI_STATE_DIR");
-                return Err(TelemetryCommandError::Usage(format!(
-                    "CI environment detected. Set APP_TRACKING_CI={CONSENT_REVISION} and an isolated private {ci_var}, then run `{} enable-ci`.",
-                    config.command_name
-                )));
+                return Err(usage_error(
+                    messages::message("ci_enable"),
+                    &[
+                        ("revision", CONSENT_REVISION),
+                        ("ci_var", ci_state_var(config)),
+                        ("command", command),
+                    ],
+                ));
             }
             let client = config.personal_client()?;
+            // Explain blocks that agreeing can't lift before asking anything.
+            if let Some(message) = client
+                .usage_block_read_only()?
+                .and_then(|block| enable_blocked(block, command))
+            {
+                return Err(TelemetryCommandError::Usage(message));
+            }
             let disclosure = usage_disclosure(config);
-            if accept {
+            let lead = if accept {
                 client.set_opt_in(true)?;
                 client.set_disabled(false)?;
+                // The disclosure was not shown in a dialog, so echo it once.
+                format!("{disclosure}\n\n{}", messages::message("enabled"))
             } else {
-                match client.request_opt_in_in_settings(&disclosure)? {
-                    PermissionOutcome::Granted => {}
-                    PermissionOutcome::Declined => {
-                        let view = build_snapshot(config, &client, false)?;
-                        return match output_mode {
-                            OutputMode::Json => format_json(&view.snapshot),
-                            OutputMode::Human => Ok(format!(
-                                "Optional usage reporting remains declined.\n\n{}",
-                                format_status_human(&view, &config.command_name)
-                            )),
-                        };
-                    }
-                    PermissionOutcome::Unavailable => {
-                        return Err(TelemetryCommandError::Usage(format!(
-                            "Interactive confirmation is unavailable. Review the disclosure below and rerun with `{} enable --accept`:\n\n{disclosure}",
-                            config.command_name
-                        )));
-                    }
+                if !can_prompt(config) {
+                    return Err(needs_terminal(config, "enable", &disclosure));
                 }
-            }
-            let view = build_snapshot(config, &client, false)?;
-            match output_mode {
-                OutputMode::Json => format_json(&view.snapshot),
-                OutputMode::Human => Ok(format!(
-                    "{disclosure}\n\nOptional usage reporting enabled.\n\n{}",
-                    format_status_human(&view, &config.command_name)
-                )),
-            }
+                match client.request_opt_in_in_settings(&disclosure)? {
+                    PermissionOutcome::Granted => messages::message("enabled").into(),
+                    PermissionOutcome::Declined => messages::message("enable_declined").into(),
+                    PermissionOutcome::Unavailable => return Err(no_answer()),
+                }
+            };
+            render_status(config, &client, output_mode, Some(&lead))
         }
         TelemetryAction::EnableCi => {
-            let ci_var = config
-                .ci_state_dir_env_var
-                .as_deref()
-                .unwrap_or("APP_TRACKING_CI_STATE_DIR");
             let client = config.ci_client().map_err(|_| {
-                TelemetryCommandError::Usage(format!(
-                    "CI reporting requires a CI environment, APP_TRACKING_CI={CONSENT_REVISION}, and an existing private {ci_var} separate from personal state."
-                ))
+                usage_error(
+                    messages::message("ci_requirements"),
+                    &[
+                        ("revision", CONSENT_REVISION),
+                        ("ci_var", ci_state_var(config)),
+                    ],
+                )
             })?;
             client.enable_ci_reporting(CiConsent::Informed)?;
-            let view = build_snapshot(config, &client, false)?;
-            match output_mode {
-                OutputMode::Json => format_json(&view.snapshot),
-                OutputMode::Human => Ok(format!(
-                    "CI usage reporting enabled for this isolated state directory.\n\n{}",
-                    format_status_human(&view, &config.command_name)
-                )),
-            }
+            render_status(
+                config,
+                &client,
+                output_mode,
+                Some(messages::message("ci_enabled")),
+            )
         }
         TelemetryAction::Disable => {
             let client = config.withdrawal_client()?;
             client.set_disabled(true)?;
             best_effort_sync_withdrawals(config, &client);
-            let view = build_snapshot(config, &client, false)?;
-            match output_mode {
-                OutputMode::Json => format_json(&view.snapshot),
-                OutputMode::Human => Ok(format!(
-                    "Usage reporting, optional scopes, and service statistics disabled. Unsent local usage data was discarded.\n\n{}",
-                    format_status_human(&view, &config.command_name)
-                )),
-            }
+            render_status(
+                config,
+                &client,
+                output_mode,
+                Some(messages::message("disabled")),
+            )
         }
         TelemetryAction::Delete => {
             let client = config.withdrawal_client()?;
@@ -830,18 +936,19 @@ pub(super) fn execute_telemetry_with_dry_run(
                     "status": view.snapshot,
                 })),
                 OutputMode::Human => {
-                    let message = if view.snapshot.usage.deletion_pending {
-                        if handed_off {
-                            "Deletion requested and handed off to the background worker. Check status later for server acknowledgement."
-                        } else {
-                            "Deletion requested and queued locally. Run sync once online to deliver the request."
-                        }
+                    let key = if !view.snapshot.usage.deletion_pending {
+                        "delete_nothing_stored"
+                    } else if handed_off {
+                        "delete_handed_off"
+                    } else if config.offline {
+                        "delete_offline"
                     } else {
-                        "No retained reporting identity exists locally. Reporting remains disabled."
+                        "delete_queued"
                     };
                     Ok(format!(
-                        "{message}\n\n{}",
-                        format_status_human(&view, &config.command_name)
+                        "{}\n\n{}",
+                        render(messages::message(key), &[("command", command)]),
+                        format_status_human(&view, command)
                     ))
                 }
             }
@@ -888,14 +995,87 @@ pub(super) fn execute_telemetry_with_dry_run(
                     "status": view.snapshot,
                 })),
                 OutputMode::Human => Ok(format!(
-                    "Synchronization complete (history: {history_synced}, publication: {publication_synced}, profile: {profile_synced}, profile reset: {profile_reset_synced}, worker handed off: {worker_handed_off}).\n\n{}",
-                    format_status_human(&view, &config.command_name)
+                    "{}\n\n{}",
+                    render(
+                        messages::message("sync_complete"),
+                        &[
+                            ("history", bool_label(history_synced)),
+                            ("publication", bool_label(publication_synced)),
+                            ("profile", bool_label(profile_synced)),
+                            ("profile_reset", bool_label(profile_reset_synced)),
+                            ("worker", bool_label(worker_handed_off)),
+                        ],
+                    ),
+                    format_status_human(&view, command)
                 )),
             }
         }
         TelemetryAction::History(sub) => execute_history(config, sub, output_mode),
         TelemetryAction::Publication(sub) => execute_publication(config, sub, output_mode),
         TelemetryAction::Profile(sub) => execute_profile(config, sub, output_mode),
+    }
+}
+
+fn scope_line(key: &str, decision: OptInDecision, pending: bool) -> String {
+    render(
+        messages::message(key),
+        &[
+            ("decision", decision_label(decision)),
+            ("pending", bool_label(pending)),
+        ],
+    )
+}
+
+/// Record an additional-scope choice from `enable`: `--accept` saves it,
+/// otherwise a settings dialog may reconsider an earlier refusal.
+fn choose_scope(
+    config: &HostedCliConfig,
+    accept: bool,
+    action: &str,
+    notice: &str,
+    save: impl FnOnce() -> Result<(), Error>,
+    request: impl FnOnce() -> Result<PermissionOutcome, Error>,
+    sync: impl FnOnce(),
+) -> Result<(), TelemetryCommandError> {
+    let granted = if accept {
+        save()?;
+        true
+    } else {
+        if !can_prompt(config) {
+            return Err(needs_terminal(config, action, notice));
+        }
+        match request()? {
+            PermissionOutcome::Granted => true,
+            PermissionOutcome::Declined => false,
+            PermissionOutcome::Unavailable => return Err(no_answer()),
+        }
+    };
+    if granted && !config.offline {
+        sync();
+    }
+    Ok(())
+}
+
+/// Echo a scope notice on stdout only when no dialog showed it.
+fn with_notice(accept: bool, notice: &str, line: String) -> String {
+    if accept {
+        format!("{notice}\n\n{line}")
+    } else {
+        line
+    }
+}
+
+fn require_usage(
+    client: &Client,
+    template_key: &str,
+    command: &str,
+) -> Result<(), TelemetryCommandError> {
+    match client.usage_block_read_only()? {
+        Some(block) => Err(usage_error(
+            messages::message(template_key),
+            &[("reason", &block_reason(block, command))],
+        )),
+        None => Ok(()),
     }
 }
 
@@ -914,42 +1094,33 @@ fn execute_history(
             let status = client.history_status()?;
             match output_mode {
                 OutputMode::Json => format_json(&status),
-                OutputMode::Human => Ok(format!(
-                    "Monthly history permission: {} (pending sync: {})",
-                    decision_label(status.decision),
-                    status.pending
+                OutputMode::Human => Ok(scope_line(
+                    "history_status",
+                    status.decision,
+                    status.pending,
                 )),
             }
         }
         ScopeAction::Enable { accept } => {
-            if accept {
-                client.set_history_opt_in(true)?;
-                if !config.offline {
+            require_usage(&client, "history_requires_usage", &config.command_name)?;
+            choose_scope(
+                config,
+                accept,
+                "history enable",
+                HISTORY_NOTICE,
+                || client.set_history_opt_in(true),
+                || client.request_history_opt_in_in_settings(&config.purpose),
+                || {
                     let _ = client.sync_history_permission();
-                }
-            } else {
-                match client.request_history_opt_in(&config.purpose)? {
-                    PermissionOutcome::Granted => {
-                        if !config.offline {
-                            let _ = client.sync_history_permission();
-                        }
-                    }
-                    PermissionOutcome::Declined => {}
-                    PermissionOutcome::Unavailable => {
-                        return Err(TelemetryCommandError::Usage(format!(
-                            "Interactive confirmation is unavailable (or usage reporting is not active). Review the disclosure below and rerun with `{} history enable --accept`:\n\n{HISTORY_NOTICE}",
-                            config.command_name
-                        )));
-                    }
-                }
-            }
+                },
+            )?;
             let status = client.history_status()?;
             match output_mode {
                 OutputMode::Json => format_json(&status),
-                OutputMode::Human => Ok(format!(
-                    "{HISTORY_NOTICE}\n\nMonthly history permission: {} (pending sync: {})",
-                    decision_label(status.decision),
-                    status.pending
+                OutputMode::Human => Ok(with_notice(
+                    accept,
+                    HISTORY_NOTICE,
+                    scope_line("history_status", status.decision, status.pending),
                 )),
             }
         }
@@ -959,9 +1130,9 @@ fn execute_history(
             let status = client.history_status()?;
             match output_mode {
                 OutputMode::Json => format_json(&status),
-                OutputMode::Human => Ok(format!(
-                    "Monthly history permission withdrawn (pending sync: {}). Public usage totals permission was also withdrawn if active.",
-                    status.pending
+                OutputMode::Human => Ok(render(
+                    messages::message("history_withdrawn"),
+                    &[("pending", bool_label(status.pending))],
                 )),
             }
         }
@@ -976,10 +1147,13 @@ fn execute_history(
                     "synced": synced,
                     "history": status,
                 })),
-                OutputMode::Human => Ok(format!(
-                    "Monthly history sync completed (acknowledged: {synced}, decision: {}, pending: {}).",
-                    decision_label(status.decision),
-                    status.pending
+                OutputMode::Human => Ok(render(
+                    messages::message("history_sync"),
+                    &[
+                        ("synced", bool_label(synced)),
+                        ("decision", decision_label(status.decision)),
+                        ("pending", bool_label(status.pending)),
+                    ],
                 )),
             }
         }
@@ -1001,42 +1175,39 @@ fn execute_publication(
             let status = client.public_usage_status()?;
             match output_mode {
                 OutputMode::Json => format_json(&status),
-                OutputMode::Human => Ok(format!(
-                    "Public usage totals permission: {} (pending sync: {})",
-                    decision_label(status.decision),
-                    status.pending
+                OutputMode::Human => Ok(scope_line(
+                    "publication_status",
+                    status.decision,
+                    status.pending,
                 )),
             }
         }
         ScopeAction::Enable { accept } => {
-            if accept {
-                client.set_public_usage_opt_in(true)?;
-                if !config.offline {
-                    let _ = client.sync_public_usage_permission();
-                }
-            } else {
-                match client.request_public_usage_opt_in(&config.purpose)? {
-                    PermissionOutcome::Granted => {
-                        if !config.offline {
-                            let _ = client.sync_public_usage_permission();
-                        }
-                    }
-                    PermissionOutcome::Declined => {}
-                    PermissionOutcome::Unavailable => {
-                        return Err(TelemetryCommandError::Usage(format!(
-                            "Interactive confirmation is unavailable (or usage reporting and monthly history are not active). Review the disclosure below and rerun with `{} publication enable --accept`:\n\n{PUBLIC_USAGE_NOTICE}",
-                            config.command_name
-                        )));
-                    }
-                }
+            require_usage(&client, "publication_requires_usage", &config.command_name)?;
+            if client.history_status()?.decision != OptInDecision::Granted {
+                return Err(usage_error(
+                    messages::message("publication_requires_history"),
+                    &[("command", &config.command_name)],
+                ));
             }
+            choose_scope(
+                config,
+                accept,
+                "publication enable",
+                PUBLIC_USAGE_NOTICE,
+                || client.set_public_usage_opt_in(true),
+                || client.request_public_usage_opt_in_in_settings(&config.purpose),
+                || {
+                    let _ = client.sync_public_usage_permission();
+                },
+            )?;
             let status = client.public_usage_status()?;
             match output_mode {
                 OutputMode::Json => format_json(&status),
-                OutputMode::Human => Ok(format!(
-                    "{PUBLIC_USAGE_NOTICE}\n\nPublic usage totals permission: {} (pending sync: {})",
-                    decision_label(status.decision),
-                    status.pending
+                OutputMode::Human => Ok(with_notice(
+                    accept,
+                    PUBLIC_USAGE_NOTICE,
+                    scope_line("publication_status", status.decision, status.pending),
                 )),
             }
         }
@@ -1046,9 +1217,9 @@ fn execute_publication(
             let status = client.public_usage_status()?;
             match output_mode {
                 OutputMode::Json => format_json(&status),
-                OutputMode::Human => Ok(format!(
-                    "Public usage totals permission withdrawn (pending sync: {}).",
-                    status.pending
+                OutputMode::Human => Ok(render(
+                    messages::message("publication_withdrawn"),
+                    &[("pending", bool_label(status.pending))],
                 )),
             }
         }
@@ -1063,10 +1234,13 @@ fn execute_publication(
                     "synced": synced,
                     "publication": status,
                 })),
-                OutputMode::Human => Ok(format!(
-                    "Public usage totals sync completed (acknowledged: {synced}, decision: {}, pending: {}).",
-                    decision_label(status.decision),
-                    status.pending
+                OutputMode::Human => Ok(render(
+                    messages::message("publication_sync"),
+                    &[
+                        ("synced", bool_label(synced)),
+                        ("decision", decision_label(status.decision)),
+                        ("pending", bool_label(status.pending)),
+                    ],
                 )),
             }
         }
@@ -1080,10 +1254,20 @@ fn execute_profile(
 ) -> Result<String, TelemetryCommandError> {
     if is_ci_environment() {
         return Err(TelemetryCommandError::Usage(
-            "Cross-tool profile linking is local-use only and is not available in CI.".into(),
+            messages::message("profile_ci").into(),
         ));
     }
     let client = config.personal_client()?;
+    let profile_line = |status: &ProfilePermissionStatus, reset_pending: bool| {
+        render(
+            messages::message("profile_status"),
+            &[
+                ("decision", decision_label(status.decision)),
+                ("pending", bool_label(status.pending)),
+                ("reset_pending", bool_label(reset_pending)),
+            ],
+        )
+    };
     match action {
         ProfileAction::Status => {
             let status = client.profile_status_v2()?;
@@ -1093,43 +1277,40 @@ fn execute_profile(
                     "profile": status,
                     "profile_reset_pending": reset_pending,
                 })),
-                OutputMode::Human => Ok(format!(
-                    "Cross-tool profile linking: {} (pending sync: {}, reset pending: {})",
-                    decision_label(status.decision),
-                    status.pending,
-                    reset_pending
-                )),
+                OutputMode::Human => Ok(profile_line(&status, reset_pending)),
             }
         }
         ProfileAction::Enable { accept } => {
-            if accept {
-                client.set_profile_linking_v2(true)?;
-                if !config.offline {
-                    let _ = client.sync_profile_linking_v2();
-                }
-            } else {
-                match client.request_profile_linking_v2(&config.purpose)? {
-                    PermissionOutcome::Granted => {
-                        if !config.offline {
-                            let _ = client.sync_profile_linking_v2();
-                        }
-                    }
-                    PermissionOutcome::Declined => {}
-                    PermissionOutcome::Unavailable => {
-                        return Err(TelemetryCommandError::Usage(format!(
-                            "Interactive confirmation is unavailable (or usage reporting is not active). Review the disclosure below and rerun with `{} profile enable --accept`:\n\n{PROFILE_NOTICE}",
-                            config.command_name
-                        )));
-                    }
-                }
+            require_usage(&client, "profile_requires_usage", &config.command_name)?;
+            if config.resolved_shared_profile_root().is_none() {
+                return Err(TelemetryCommandError::Usage(
+                    messages::message("profile_root_unavailable").into(),
+                ));
             }
+            if client.profile_reset_pending_v2().unwrap_or(false) {
+                return Err(usage_error(
+                    messages::message("profile_reset_pending"),
+                    &[("command", &config.command_name)],
+                ));
+            }
+            choose_scope(
+                config,
+                accept,
+                "profile enable",
+                PROFILE_NOTICE,
+                || client.set_profile_linking_v2(true),
+                || client.request_profile_linking_v2_in_settings(&config.purpose),
+                || {
+                    let _ = client.sync_profile_linking_v2();
+                },
+            )?;
             let status = client.profile_status_v2()?;
             match output_mode {
                 OutputMode::Json => format_json(&status),
-                OutputMode::Human => Ok(format!(
-                    "{PROFILE_NOTICE}\n\nCross-tool profile linking: {} (pending sync: {})",
-                    decision_label(status.decision),
-                    status.pending
+                OutputMode::Human => Ok(with_notice(
+                    accept,
+                    PROFILE_NOTICE,
+                    scope_line("profile_choice", status.decision, status.pending),
                 )),
             }
         }
@@ -1139,9 +1320,12 @@ fn execute_profile(
             let status = client.profile_status_v2()?;
             match output_mode {
                 OutputMode::Json => format_json(&status),
-                OutputMode::Human => Ok(format!(
-                    "Cross-tool profile linking disabled for {} (pending sync: {}).",
-                    config.tool, status.pending
+                OutputMode::Human => Ok(render(
+                    messages::message("profile_disabled"),
+                    &[
+                        ("tool", &config.tool),
+                        ("pending", bool_label(status.pending)),
+                    ],
                 )),
             }
         }
@@ -1164,20 +1348,24 @@ fn execute_profile(
                     "profile": status,
                     "profile_reset_pending": reset_pending,
                 })),
-                OutputMode::Human => Ok(format!(
-                    "Profile sync completed (link acknowledged: {synced}, reset acknowledged: {reset_synced}, decision: {}, pending: {}, reset pending: {}).",
-                    decision_label(status.decision),
-                    status.pending,
-                    reset_pending
+                OutputMode::Human => Ok(render(
+                    messages::message("profile_sync"),
+                    &[
+                        ("synced", bool_label(synced)),
+                        ("reset_synced", bool_label(reset_synced)),
+                        ("decision", decision_label(status.decision)),
+                        ("pending", bool_label(status.pending)),
+                        ("reset_pending", bool_label(reset_pending)),
+                    ],
                 )),
             }
         }
         ProfileAction::Reset { all_tools } => {
             if !all_tools {
-                return Err(TelemetryCommandError::Usage(format!(
-                    "Resetting the shared local profile affects all linked tools on this machine. Pass `--all-tools` (`{} profile reset --all-tools`) to confirm.",
-                    config.command_name
-                )));
+                return Err(usage_error(
+                    messages::message("profile_reset_confirm"),
+                    &[("command", &config.command_name)],
+                ));
             }
             client.request_profile_reset_v2()?;
             let synced = if config.offline {
@@ -1191,8 +1379,12 @@ fn execute_profile(
                     "reset_synced": synced,
                     "profile_reset_pending": reset_pending,
                 })),
-                OutputMode::Human => Ok(format!(
-                    "Shared profile reset requested for all linked tools (acknowledged: {synced}, reset pending: {reset_pending})."
+                OutputMode::Human => Ok(render(
+                    messages::message("profile_reset"),
+                    &[
+                        ("synced", bool_label(synced)),
+                        ("reset_pending", bool_label(reset_pending)),
+                    ],
                 )),
             }
         }

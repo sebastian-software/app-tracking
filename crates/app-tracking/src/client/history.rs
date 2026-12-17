@@ -1,7 +1,6 @@
 //! Separate consent for screened monthly summaries; ordinary usage grants do not include it.
 use super::{Client, Collection, Error, PermissionOutcome, Store, now};
 use serde::{Deserialize, Serialize};
-use std::io::IsTerminal;
 use std::time::Duration;
 
 /// Current consent revision identifier for 24-month monthly summary retention.
@@ -73,6 +72,38 @@ impl Client {
     /// confirmed grants are reused; CI, workers, JSON modes, and nonterminals
     /// never open a dialog. Neither this method nor construction sends data.
     pub fn request_history_opt_in(&self, reason: &str) -> Result<PermissionOutcome, Error> {
+        self.request_history_with(reason, false, super::permission::terminal(), |prompt| {
+            super::permission::ask(
+                &mut std::io::stdin().lock(),
+                &mut std::io::stderr().lock(),
+                prompt,
+            )
+        })
+    }
+
+    /// Ask from an explicit settings action. Unlike [`Self::request_history_opt_in`],
+    /// a saved refusal or withdrawal is reconsidered with a fresh terminal answer.
+    /// The same prerequisites, vetoes, and unattended-mode rules apply.
+    pub fn request_history_opt_in_in_settings(
+        &self,
+        reason: &str,
+    ) -> Result<PermissionOutcome, Error> {
+        self.request_history_with(reason, true, super::permission::terminal(), |prompt| {
+            super::permission::ask(
+                &mut std::io::stdin().lock(),
+                &mut std::io::stderr().lock(),
+                prompt,
+            )
+        })
+    }
+
+    pub(super) fn request_history_with(
+        &self,
+        reason: &str,
+        reconsider: bool,
+        interactive: bool,
+        answer: impl FnOnce(&str) -> Result<Option<bool>, Error>,
+    ) -> Result<PermissionOutcome, Error> {
         if reason.trim().is_empty()
             || reason.len() > 4096
             || reason
@@ -89,9 +120,10 @@ impl Client {
         }
         if let Some(choice) = &store.state.history {
             if !choice.enabled {
-                return Ok(PermissionOutcome::Declined);
-            }
-            if choice.revision == HISTORY_CONSENT_REVISION
+                if !reconsider {
+                    return Ok(PermissionOutcome::Declined);
+                }
+            } else if choice.revision == HISTORY_CONSENT_REVISION
                 && (choice.confirmed || now()?.saturating_sub(choice.changed_at) < 7_776_000_000)
             {
                 return Ok(PermissionOutcome::Granted);
@@ -99,11 +131,7 @@ impl Client {
         }
         let generation = store.state.generation;
         drop(store);
-        if self.policy.ci
-            || self.interaction != super::Interaction::Terminal
-            || !std::io::stdin().is_terminal()
-            || !std::io::stderr().is_terminal()
-        {
+        if self.policy.ci || self.interaction != super::Interaction::Terminal || !interactive {
             return Ok(PermissionOutcome::Unavailable);
         }
         let prompt = format!(
@@ -112,12 +140,7 @@ impl Client {
             reason.trim(),
             HISTORY_NOTICE
         );
-        let Some(enabled) = super::permission::ask(
-            &mut std::io::stdin().lock(),
-            &mut std::io::stderr().lock(),
-            &prompt,
-        )?
-        else {
+        let Some(enabled) = answer(&prompt)? else {
             return Ok(PermissionOutcome::Unavailable);
         };
         let Some(mut store) = Store::open(self, false)? else {

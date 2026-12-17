@@ -1151,6 +1151,42 @@ test("concurrent refusal wins over an interactive affirmative answer", async () 
   }
 });
 
+test("settings requests ask again after a saved refusal of an additional scope", async () => {
+  const stateRoot = join(await fs.mkdtemp(join(fixture, "prompt-reconsider-")), "private");
+  const options = {
+    origin: "http://127.0.0.1:1",
+    stateRoot,
+    tool: "ferriki",
+    version: "1.2.3",
+    interaction: "terminal",
+  };
+  const c = await client(options);
+  await c.setOptIn(true);
+  await c.setHistoryOptIn(false);
+  const ask = async (method, input) => {
+    const script = `Object.defineProperty(process.stdin,'isTTY',{value:true});Object.defineProperty(process.stderr,'isTTY',{value:true});const {Client}=require(${JSON.stringify(installed)});new Client(${JSON.stringify(options)}).${method}('Settings').then(v=>console.log(v)).catch(e=>{console.error(e);process.exitCode=1});`;
+    const child = spawn(process.execPath, ["-e", script], { stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    child.stdin.end(input);
+    const [code] = await once(child, "exit");
+    assert.equal(code, 0, stderr);
+    return { outcome: stdout.trim(), prompted: stderr.includes("Allow monthly summaries? [y/N]") };
+  };
+  assert.deepEqual(await ask("requestHistoryOptIn", "y\n"), {
+    outcome: "declined",
+    prompted: false,
+  });
+  assert.equal((await c.historyStatus()).decision, "declined");
+  assert.deepEqual(await ask("requestHistoryOptInInSettings", "y\n"), {
+    outcome: "granted",
+    prompted: true,
+  });
+  assert.equal((await c.historyStatus()).decision, "granted");
+});
+
 test("concurrent publication refusal wins over an interactive affirmative answer", async () => {
   const stateRoot = join(await fs.mkdtemp(join(fixture, "prompt-extra-")), "private");
   const options = {
@@ -1383,8 +1419,9 @@ test(
         else assert.equal(code, 0, prompt);
         return { output, prompt };
       }
-      for (const answer of ["never\n", "no\n"]) {
-        const root = join(fixture, `reminder-${answer.trim()}`);
+      // "no" is ambiguous between later and never, so it asks again before declining.
+      for (const answer of ["never\n", "no\nnever\n"]) {
+        const root = join(fixture, `reminder-${answer.trim().split("\n")[0]}`);
         const first = await run(root, answer);
         assert.equal(first.output, "declined");
         assert.match(first.prompt, /Is ferriki working well for you\?/);
@@ -3449,6 +3486,7 @@ function assertTelemetryShape(value, kind, path) {
     integer: (v) => Number.isInteger(v) && v >= 0,
     string: (v) => typeof v === "string",
     decision: (v) => telemetryCommandContract.decisions.includes(v),
+    blocked_by: (v) => v === null || telemetryCommandContract.blocked_by.includes(v),
   }[kind];
   if (scalar) {
     assert.ok(scalar(value), `${path}: expected ${kind}, got ${JSON.stringify(value)}`);
@@ -3485,6 +3523,117 @@ test("Node runTelemetryCommand --json output matches the shared Rust contract", 
     ]);
     assertTelemetryShape(JSON.parse(result.output), step.shape, label);
   }
+});
+
+const telemetryMessagesContract = require("../../../contracts/telemetry-command-messages.json");
+
+const telemetryCaseEnvKeys = [
+  "CI",
+  "CONTINUOUS_INTEGRATION",
+  "GITHUB_ACTIONS",
+  "GITLAB_CI",
+  "BUILDKITE",
+  "CIRCLECI",
+  "JENKINS_URL",
+  "TF_BUILD",
+  "DO_NOT_TRACK",
+  "APP_TRACKING_TELEMETRY",
+  "APP_TRACKING_SERVICE_STATISTICS",
+  "APP_TRACKING_CI",
+  "APP_TRACKING_CI_STATE_DIR",
+  "APP_TRACKING_STATE_DIR",
+  "APP_TRACKING_CONSENT",
+];
+
+test("Node runTelemetryCommand wording matches the shared message cases", async () => {
+  const {
+    runTelemetryCommand,
+    TelemetryCommandError,
+    HOSTED_REPORTING_NOTICE,
+    HISTORY_NOTICE,
+  } = require(installed);
+  const caseConfig = telemetryMessagesContract.case_config;
+  const placeholders = {
+    disclosure: `${caseConfig.purpose}\n\n${HOSTED_REPORTING_NOTICE}`,
+    history_notice: HISTORY_NOTICE,
+  };
+  const expand = (text) =>
+    text.replace(/\{(disclosure|history_notice)\}/g, (_, name) => placeholders[name]);
+  const saved = Object.fromEntries(telemetryCaseEnvKeys.map((key) => [key, process.env[key]]));
+  try {
+    for (const c of telemetryMessagesContract.cases) {
+      for (const key of telemetryCaseEnvKeys) delete process.env[key];
+      Object.assign(process.env, c.env ?? {});
+      const root = await fs.mkdtemp(join(fixture, "telemetry-messages-"));
+      const config = {
+        tool: caseConfig.tool,
+        version: caseConfig.version,
+        commandName: caseConfig.command,
+        purpose: caseConfig.purpose,
+        origin: "http://127.0.0.1:1",
+        stateRoot: join(root, "state"),
+        sharedProfileRoot: join(root, "profile"),
+        offline: caseConfig.offline,
+        interactive: caseConfig.interactive,
+      };
+      for (const step of c.steps) {
+        const label = `${c.name}: ${step.argv.join(" ")}`;
+        if (step.error !== undefined) {
+          await assert.rejects(runTelemetryCommand(config, step.argv), (error) => {
+            assert.ok(error instanceof TelemetryCommandError, label);
+            assert.equal(error.message, expand(step.error), label);
+            return true;
+          });
+          continue;
+        }
+        const result = await runTelemetryCommand(config, step.argv);
+        if (step.output !== undefined) assert.equal(result.output, expand(step.output), label);
+        if (step.blocked_by !== undefined)
+          assert.equal(JSON.parse(result.output).blocked_by, step.blocked_by, label);
+      }
+    }
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test("Node runTelemetryCommand prints shared help and maps library errors", async () => {
+  const { runTelemetryCommand, TelemetryCommandError } = require(installed);
+  const root = await fs.mkdtemp(join(fixture, "telemetry-help-"));
+  const config = {
+    tool: "dalo",
+    version: "1.4.2",
+    commandName: "dalo telemetry",
+    purpose: "Help prioritize Dalo commands.",
+    origin: "http://127.0.0.1:1",
+    stateRoot: join(root, "state"),
+    sharedProfileRoot: join(root, "profile"),
+    offline: true,
+    interactive: false,
+  };
+  for (const argv of [["help"], ["--help"], ["-h"], ["history", "--help"]]) {
+    const result = await runTelemetryCommand(config, argv);
+    assert.ok(result.output.startsWith("Manage optional usage reporting for dalo.\n"));
+    assert.ok(result.output.includes("Usage: dalo telemetry [COMMAND] [OPTIONS]"));
+    for (const { name, about } of telemetryMessagesContract.commands)
+      assert.ok(result.output.includes(`  ${name}`.padEnd(16) + about), name);
+    assert.equal(result.json, undefined);
+  }
+  await assert.rejects(fs.stat(join(root, "state")), { code: "ENOENT" });
+  await assert.rejects(runTelemetryCommand(config, ["history", "sync"]), (error) => {
+    assert.ok(error instanceof TelemetryCommandError);
+    assert.equal(error.code, "Offline");
+    assert.equal(error.message, telemetryMessagesContract.errors.offline);
+    return true;
+  });
+  await assert.rejects(runTelemetryCommand(config, ["--bogus"]), (error) => {
+    assert.ok(error instanceof TelemetryCommandError);
+    assert.equal(error.code, "Usage");
+    return true;
+  });
 });
 
 test("Node runTelemetryCommand respects personal disabled veto in CI with and without isolated CI state", async () => {
