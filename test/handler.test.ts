@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createHandler } from "../src/handler.ts";
 import { createVersionCache } from "../src/version-cache.ts";
-import { metricsDocument, NOW, path, request, versionFixture } from "./helpers.ts";
+import { catalog } from "../src/catalog.ts";
+import { metricsDocument, NOW, path, published, request, versionFixture } from "./helpers.ts";
 
 test("oss-metrics returns the complete version contract without reporting fields or forwarded credentials", async () => {
   const handle = createHandler({
@@ -957,4 +958,67 @@ test("an instance with an older fresh snapshot does not replace a newer stored o
   assert.equal(second.writes.length, 1);
   const [after] = shared.values();
   assert.equal(after?.body, stored?.body, "the newer stored snapshot stays in place");
+});
+
+test("a failed cache lookup skips the write and allows a retry", async () => {
+  let failLookup = true;
+  const puts: string[] = [];
+  const writes: Promise<unknown>[] = [];
+  const cache = createVersionCache(
+    async () => ({
+      async match() {
+        if (failLookup) throw new Error("synthetic cache outage");
+        return undefined;
+      },
+      async put(key) {
+        puts.push(key.url);
+      },
+    }),
+    (work) => writes.push(work),
+  );
+  const [entry] = catalog;
+  assert.ok(entry);
+  const checked = {
+    checkedAt: NOW,
+    release: { latest_version: "1.2.3", published_at: published, release_url: "x" },
+  };
+  cache.write("https://example.com", entry, checked, NOW);
+  await Promise.all(writes);
+  assert.deepEqual(puts, [], "an unknown stored entry must not be replaced");
+  failLookup = false;
+  cache.write("https://example.com", entry, checked, NOW);
+  await Promise.all(writes);
+  assert.equal(puts.length, 1, "the skipped write is retried later");
+});
+
+test("a throwing store never causes an unhandled rejection", async () => {
+  let unhandled = 0;
+  const onUnhandled = () => {
+    unhandled++;
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const now = NOW + 2 * 3_600_000;
+    const store = {
+      async read() {
+        return { checkedAt: NOW, release: versionFixture() };
+      },
+      write() {
+        throw new Error("synthetic store failure");
+      },
+    };
+    const upstream = deferredUpstream();
+    const handle = createHandler(
+      { now: () => now, fetch: upstream.fetch },
+      undefined,
+      undefined,
+      () => store as unknown as ReturnType<typeof createVersionCache>,
+    );
+    assert.equal((await handle(request())).status, 200);
+    upstream.complete(Response.json(metricsDocument("1.2.3", new Date(now).toISOString())));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(unhandled, 0);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
 });

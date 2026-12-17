@@ -92,11 +92,9 @@ export function createVersionCache(
         // Another instance may already have stored a newer snapshot. The Cache
         // API offers no atomic replace, so this narrows rather than closes
         // the window for an out-of-order write.
-        const current = await parse(
-          await cache.match(request).catch(() => undefined),
-          entry,
-          now,
-        ).catch(() => undefined);
+        // A failed lookup skips this write (and allows a retry) rather than
+        // risk replacing a newer entry; an unreadable entry is replaced.
+        const current = await parse(await cache.match(request), entry, now).catch(() => undefined);
         if (current && current.checkedAt >= checked.checkedAt) return;
         await cache.put(
           request,

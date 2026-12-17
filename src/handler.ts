@@ -55,13 +55,12 @@ export function createHandler(
   // when this instance receives no further request.
   const persistAfter = (work: Promise<unknown>, persist?: (checked: CheckedRelease) => void) =>
     persist
-      ? work.then(
-          (checked) => {
+      ? work
+          .then((checked) => {
             if (checked && typeof checked === "object" && "checkedAt" in checked)
               persist(checked as CheckedRelease);
-          },
-          () => undefined,
-        )
+          })
+          .catch(() => undefined)
       : work;
   // The resolver hands its background refresh to waitUntil synchronously while
   // `resolve(entry)` runs; this names the store for that route meanwhile.
