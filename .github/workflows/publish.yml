@@ -312,10 +312,34 @@ jobs:
           test -f "$archive"
           integrity="sha512-$(openssl dgst -sha512 -binary "$archive" | base64 -w 0)"
           test "$integrity" = "$EXPECTED_INTEGRITY"
+          tar -tzf "$archive" > "$RUNNER_TEMP/packed-entries.txt"
+          tar -tvzf "$archive" | cut -c 1 > "$RUNNER_TEMP/packed-types.txt"
           tar -xzOf "$archive" package/package.json > "$RUNNER_TEMP/packed-package.json"
-          node --input-type=module - "$RUNNER_TEMP/packed-package.json" <<'JS'
+          node --input-type=module - "$RUNNER_TEMP" <<'JS'
           import { readFileSync } from 'node:fs';
-          const packed = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          import { join } from 'node:path';
+          const read = (name) => readFileSync(join(process.argv[2], name), 'utf8');
+          // npm strips the first path component when it reads an archive, so
+          // require the plain npm pack layout: regular files and directories
+          // under package/, each path once, and exactly one package.json.
+          const entries = read('packed-entries.txt').split('\n').filter(Boolean);
+          const types = read('packed-types.txt').split('\n').filter(Boolean);
+          const normalized = entries.map((entry) => entry.replace(/\/+$/, ''));
+          if (
+            entries.length === 0 ||
+            types.length !== entries.length ||
+            types.some((type) => type !== '-' && type !== 'd') ||
+            normalized.some(
+              (entry) =>
+                !entry.startsWith('package/') ||
+                entry.split('/').some((part) => part === '' || part === '.' || part === '..'),
+            ) ||
+            new Set(normalized).size !== normalized.length ||
+            normalized.filter((entry) => entry === 'package/package.json').length !== 1
+          ) {
+            throw new Error('The npm archive layout differs from npm pack output');
+          }
+          const packed = JSON.parse(read('packed-package.json'));
           const source = JSON.parse(readFileSync('packages/node-client/package.json', 'utf8'));
           // publishConfig can change the registry and other publish settings,
           // so it must match the tagged source exactly.
