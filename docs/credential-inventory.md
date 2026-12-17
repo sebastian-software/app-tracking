@@ -26,13 +26,16 @@ the consumer in the last column before retiring the previous credential.
 | `BUNNY_API_KEY`                       | Provider provisioning and deployment  | Verify scripts, storage, pull zones, cache purges, Shield and both download services. |
 | `RETENTION_HEARTBEAT_URL`             | Optional external monitor             | Confirm receipt after scheduled retention succeeds.                                   |
 
-The scheduled retention and operations checks use the migration credential.
-`run-retention.ts` and `check-operations.ts` prefer an optional
-least-privilege maintenance login, `MAINTENANCE_DATABASE_URL`, when it is set.
-Its role, named by `MAINTENANCE_ROLE` when running `grant-maintenance.ts`, can
-execute only the bounded maintenance and operations-health functions. No
-workflow passes it yet; wiring it in needs a workflow change and a new
-environment secret, verified with both scheduled runs. It cannot run schema
+The scheduled `retention` and `operations` workflows pass
+`APP_TRACKING_MAINTENANCE_DATABASE_URL` as `MAINTENANCE_DATABASE_URL` and fall
+back to the migration credential while that `production` secret doesn't exist.
+`run-retention.ts` and `check-operations.ts` treat an empty value as unset.
+The maintenance login's role, named by `MAINTENANCE_ROLE` when running
+`grant-maintenance.ts`, can execute only the bounded maintenance and
+operations-health functions. After creating the secret, confirm that a
+scheduled run of each workflow reached and passed its database step (an
+`operations` run skips its database check while telemetry is disabled), then
+remove the fallback. It cannot run schema
 changes or history recovery, which stay with the migration credential. See the
 [storage proof runbook](storage-proof.md) for setup.
 
