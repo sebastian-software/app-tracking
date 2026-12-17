@@ -1,5 +1,10 @@
 import { profileQuery, checkedProfiles } from "./profiles.ts";
-import { historyQuery, checkedHistory, checkedPublicUsage } from "./history.ts";
+import {
+  historyQuery,
+  checkedHistory,
+  checkedPublicUsage,
+  PUBLIC_USAGE_CACHE_SECONDS,
+} from "./history.ts";
 import { eventQuery, checkedEvents } from "./events.ts";
 import { adminReply, checkedUsage, privateHeaders, utcDay, usageQuery } from "./contract.ts";
 import type { ReportingStorage } from "./storage.ts";
@@ -8,10 +13,7 @@ import { adminHTML, adminCSS, adminJS } from "./view.ts";
 import type { ReportingAuth } from "./auth.ts";
 import { serviceQuery, checkedServiceRequests } from "./service-requests.ts";
 
-// Each isolate memoizes a successful public snapshot to avoid a database query per
-// request (#184). HTTP responses stay `no-store`: the oss-metrics adapters require it,
-// and shared or browser caches would otherwise keep figures after a withdrawal.
-export const PUBLIC_USAGE_CACHE_SECONDS = 300;
+export { PUBLIC_USAGE_CACHE_SECONDS };
 
 export interface ReportingHandlerOptions {
   now?: () => number;

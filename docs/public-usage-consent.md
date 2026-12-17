@@ -49,7 +49,7 @@ send `no-store` responses and replace current snapshots without a stale
 fallback, but cannot recall external copies. To avoid a database query per
 request, each service isolate reuses a successful snapshot for up to 300
 seconds. After a withdrawal clears a public month, an isolate can therefore
-keep serving the earlier figures for up to five minutes. Shared and browser
+keep serving the earlier figures for about five minutes after its query. Shared and browser
 caches do not extend this, and errors are never reused. The consent notice
 states that copies held by others cannot be recalled; it does not mention this
 short delay.

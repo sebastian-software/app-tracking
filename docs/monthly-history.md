@@ -101,7 +101,7 @@ series and observation totals rounded down to multiples of ten. It exposes no
 unique counts, command/version/system breakdowns, installation or project IDs,
 credentials, or raw rows. Unavailable totals are null. Responses use `no-store`.
 Each service isolate reuses a successful snapshot for up to 300 seconds, so a
-cleared month can still appear for up to five minutes; `snapshot_at` keeps the
+cleared month can still appear for about five minutes after the query; `snapshot_at` keeps the
 original query time. Errors and 404 responses are never reused. Consumers must
 replace an entire current snapshot and preserve gaps, rather than append old
 values or turn a missing response into zero.

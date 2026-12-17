@@ -1,5 +1,11 @@
 import { utcDay } from "./contract.ts";
 import { eventMetrics } from "./events.ts";
+
+// Each isolate memoizes a successful public snapshot to avoid a database query per
+// request (#184). HTTP responses stay `no-store`: the oss-metrics adapters require it,
+// and shared or browser caches would otherwise keep figures after a withdrawal.
+// Kept here, free of runtime dependencies, so standalone scripts can import it.
+export const PUBLIC_USAGE_CACHE_SECONDS = 300;
 export interface HistoryQuery {
   from: string;
   until: string;

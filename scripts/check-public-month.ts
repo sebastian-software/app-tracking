@@ -1,5 +1,8 @@
-import { checkedPublicUsage, type PublicUsageResult } from "../src/reporting/history.ts";
-import { PUBLIC_USAGE_CACHE_SECONDS } from "../src/reporting/handler.ts";
+import {
+  checkedPublicUsage,
+  PUBLIC_USAGE_CACHE_SECONDS,
+  type PublicUsageResult,
+} from "../src/reporting/history.ts";
 
 const endpoints = [
   "https://sebastian-app-tracking.b-cdn.net/v1/public/usage",
