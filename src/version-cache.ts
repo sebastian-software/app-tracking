@@ -92,10 +92,25 @@ export function createVersionCache(
         // Another instance may already have stored a newer snapshot. The Cache
         // API offers no atomic replace, so this narrows rather than closes
         // the window for an out-of-order write.
-        // A failed lookup skips this write (and allows a retry) rather than
-        // risk replacing a newer entry; an unreadable entry is replaced.
-        const current = await parse(await cache.match(request), entry, now).catch(() => undefined);
-        if (current && current.checkedAt >= checked.checkedAt) return;
+        // A failed lookup or body read skips this write (and allows a retry)
+        // rather than risk replacing a newer entry. Ordering uses the raw
+        // snapshot time, independent of read eligibility, so clock skew
+        // between instances cannot let an older snapshot win. Only an entry
+        // that was read and is malformed gets replaced.
+        const stored = await cache.match(request);
+        const body = stored?.status === 200 ? await stored.text() : undefined;
+        let storedAt: unknown;
+        try {
+          storedAt = body === undefined ? undefined : record(JSON.parse(body))?.checkedAt;
+        } catch {
+          storedAt = undefined;
+        }
+        if (
+          typeof storedAt === "number" &&
+          Number.isSafeInteger(storedAt) &&
+          storedAt >= checked.checkedAt
+        )
+          return;
         await cache.put(
           request,
           Response.json(checked, { headers: { "Cache-Control": "max-age=" + remaining } }),

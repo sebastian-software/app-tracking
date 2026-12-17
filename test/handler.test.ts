@@ -1022,3 +1022,49 @@ test("a throwing store never causes an unhandled rejection", async () => {
     process.off("unhandledRejection", onUnhandled);
   }
 });
+
+test("cache writes keep a newer entry despite body read failures or clock skew", async () => {
+  const [entry] = catalog;
+  assert.ok(entry);
+  const checked = (checkedAt: number) => ({
+    checkedAt,
+    release: { latest_version: "1.2.3", published_at: published, release_url: "x" },
+  });
+  let stored: () => Response | undefined = () => undefined;
+  const puts: number[] = [];
+  const writes: Promise<unknown>[] = [];
+  const cache = createVersionCache(
+    async () => ({
+      async match() {
+        return stored();
+      },
+      async put(_key, value) {
+        puts.push((await value.json()).checkedAt);
+      },
+    }),
+    (work) => writes.push(work),
+  );
+  const origin = "https://example.com";
+  // The body of a newer entry fails to stream: the write is skipped.
+  stored = () =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new Error("synthetic body failure"));
+        },
+      }),
+    );
+  cache.write(origin, entry, checked(NOW - 7_200_000), NOW);
+  await Promise.all(writes);
+  assert.deepEqual(puts, []);
+  // A newer entry slightly ahead of this instance's clock still wins.
+  stored = () => Response.json(checked(NOW + 100));
+  cache.write(origin, entry, checked(NOW - 7_200_000), NOW);
+  await Promise.all(writes);
+  assert.deepEqual(puts, []);
+  // A malformed entry is replaced.
+  stored = () => new Response("not json");
+  cache.write(origin, entry, checked(NOW - 3_600_000), NOW);
+  await Promise.all(writes);
+  assert.deepEqual(puts, [NOW - 3_600_000]);
+});
