@@ -147,7 +147,7 @@ export class UpdateClient {
       await directory(this.#directory, true);
       cancelled(signal);
       try {
-        lease = await lock(this.#path);
+        lease = await lock(this.#path, signal);
       } catch (e) {
         cancelled(signal);
         if (e instanceof TrackingError && e.code === "Busy") return;

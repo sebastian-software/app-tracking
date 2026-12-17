@@ -144,22 +144,32 @@ export type Lease = (() => Promise<void>) & { check(): void };
 // How long a future-dated lock must stay unchanged before it counts as abandoned.
 const FUTURE_LOCK_EVIDENCE_MS = 2 * LOCK_RENEW_MS;
 
+type LockIdentity = string | undefined;
+async function lockIdentity(path: string): Promise<LockIdentity> {
+  try {
+    const meta = await lstat(path, { bigint: true });
+    return `${meta.dev}:${meta.ino}:${meta.mtimeNs}`;
+  } catch {
+    return undefined;
+  }
+}
+
 async function futureLockOutcome(
   lockDir: string,
-  mtimeMs: number,
+  identity: LockIdentity,
+  signal?: AbortSignal,
 ): Promise<"renewed" | "released" | "abandoned"> {
   const deadline = performance.now() + FUTURE_LOCK_EVIDENCE_MS;
   while (performance.now() < deadline) {
+    if (signal?.aborted) return "renewed";
     await sleep(100);
-    try {
-      if ((await lstat(lockDir)).mtimeMs !== mtimeMs) return "renewed";
-    } catch {
-      return "released";
-    }
+    const current = await lockIdentity(lockDir);
+    if (current === undefined) return "released";
+    if (current !== identity) return "renewed";
   }
   return "abandoned";
 }
-export async function lock(path: string): Promise<Lease> {
+export async function lock(path: string, signal?: AbortSignal): Promise<Lease> {
   const lockDir = `${path}.lock`;
   let acquired = false;
   for (let attempt = 0; attempt < 2 && !acquired; attempt++) {
@@ -181,6 +191,11 @@ export async function lock(path: string): Promise<Lease> {
         if (statCode === "ENOENT" && attempt === 0) continue;
         fail("Busy");
       }
+      const identity = await lockIdentity(lockDir);
+      if (identity === undefined) {
+        if (attempt === 0) continue;
+        fail("Busy");
+      }
       const age = Date.now() - meta.mtimeMs;
       if (age < LOCK_STALE_MS) {
         if (age > -LOCK_STALE_MS) fail("Busy");
@@ -188,16 +203,24 @@ export async function lock(path: string): Promise<Lease> {
         // live holder renews it with the corrected clock within LOCK_RENEW_MS,
         // so reclaim it only once it has stopped changing, instead of
         // blocking until the clock catches up.
-        const outcome = await futureLockOutcome(lockDir, meta.mtimeMs);
+        const outcome = await futureLockOutcome(lockDir, identity, signal);
         if (outcome === "released" && attempt === 0) continue;
         if (outcome !== "abandoned") fail("Busy");
       }
+      // Claim only the directory judged stale: another contender may already
+      // have reclaimed it and created a fresh lock at the same path.
+      if ((await lockIdentity(lockDir)) !== identity) fail("Busy");
       // Atomically claim the expired directory before removing it so two
       // contenders cannot delete each other's newly created lock.
       const staleDir = `${lockDir}.${random()}.stale`;
       try {
         await rename(lockDir, staleDir);
       } catch {
+        fail("Busy");
+      }
+      if ((await lockIdentity(staleDir)) !== identity) {
+        // Lost a race to a contender's fresh lock: hand it back untouched.
+        await rename(staleDir, lockDir).catch(() => {});
         fail("Busy");
       }
       await rmdirWithRetry(staleDir).catch(() => {});

@@ -186,8 +186,10 @@ short local reads and writes, never across 5-second HTTP sync or reset requests:
   more than 30 seconds in the future predates a backward clock correction: a
   contender reclaims it only after it stays unchanged for 10 seconds (two
   renewal intervals), so a live holder keeps its lease and an abandoned lock
-  does not block state access until the clock catches up. Rust's OS locks are
-  released when the holding process exits.
+  does not block state access until the clock catches up. An update check's
+  abort signal ends that wait. A contender verifies the identity of the
+  directory it claims, so two contenders cannot both reclaim one stale lock.
+  Rust's OS locks are released when the holding process exits.
 - **Worker launch environments (Node):** `flushInBackground()` sets
   `ELECTRON_RUN_AS_NODE=1` under Electron, refuses Node SEA (`node:sea`) with
   `Background`, and checks that `worker.cjs` exists before claiming a job so

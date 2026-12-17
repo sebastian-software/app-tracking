@@ -282,6 +282,12 @@ export class Client {
     vetoedObservers.set(this, () => this.#observeVetoed());
   }
 
+  /** Settings changes invalidate an observed invocation status right away, so a
+   * concurrent update check reads saved state through the queue instead. */
+  #forgetObservation(): void {
+    observedFlushDue.delete(this);
+    observedStatus.delete(this);
+  }
   #veto(): boolean {
     return reportingVeto(this.#options.policy!);
   }
@@ -387,18 +393,14 @@ export class Client {
    * flush is due only for a due pending deletion. */
   #observeVetoed(): Promise<void> {
     return this.#queue(() =>
-      this.#state(
-        false,
-        (stored) => {
-          const flushDue =
-            !this.#options.policy!.offline &&
-            !!stored?.deleting &&
-            flushOrClampDue(now(), stored.nextAttempt);
-          observedStatus.set(this, this.#statusOf(this.#inspect(stored)));
-          observedFlushDue.set(this, flushDue);
-        },
-        true,
-      ),
+      this.#state(false, (stored) => {
+        const flushDue =
+          !this.#options.policy!.offline &&
+          !!stored?.deleting &&
+          flushOrClampDue(now(), stored.nextAttempt);
+        observedStatus.set(this, this.#statusOf(this.#inspect(stored)));
+        observedFlushDue.set(this, flushDue);
+      }),
     );
   }
   /** Inspect saved consent, policy eligibility, and local queue counts without network I/O. */
@@ -449,6 +451,7 @@ export class Client {
   }
   /** Save an explicit informed human opt-in decision locally without network I/O. */
   setOptIn(enabled: boolean): Promise<void> {
+    this.#forgetObservation();
     return this.#queue(async () => {
       bool(enabled);
       await this.#network(
@@ -472,6 +475,7 @@ export class Client {
   }
   /** Enable or disable reporting in saved local state; disabling discards unsent data and withdraws additional permissions. */
   setDisabled(disabled: boolean): Promise<void> {
+    this.#forgetObservation();
     return this.#queue(async () => {
       bool(disabled);
       await this.#network(
@@ -501,6 +505,7 @@ export class Client {
   }
   /** Disable collection, discard unsent data, and queue authenticated deletion. */
   delete(): Promise<void> {
+    this.#forgetObservation();
     return this.#queue(async () => {
       await this.#network(
         true,

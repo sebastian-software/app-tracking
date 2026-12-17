@@ -8,6 +8,7 @@ const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { after, beforeEach, test } = require("node:test");
+const { setTimeout: delay } = require("node:timers/promises");
 
 function bound(child) {
   const timer = setTimeout(() => child.kill(), 5000);
@@ -5194,6 +5195,130 @@ test("a future-dated lock is reclaimed only after it stops being renewed", async
       clearTimeout(renew);
     }
     await fs.access(held);
+  } finally {
+    await fs.rm(held, { recursive: true, force: true });
+  }
+});
+
+test("a due update check after a settings change never reuses the earlier observation", async () => {
+  const requests = [];
+  const s = await server((req, res) => {
+    requests.push({ userAgent: req.headers["user-agent"], dnt: req.headers.dnt });
+    res.statusCode = 404;
+    res.end();
+  });
+  try {
+    const root = await fs.mkdtemp(join(fixture, "cli-stale-observation-"));
+    const stateRoot = join(root, "reporting");
+    await new CliClient(cliOptions(s.origin, stateRoot)).enableReporting({ consent: "informed" });
+    const cli = new CliClient(
+      cliOptions(s.origin, stateRoot, {
+        updates: { cacheRoot: join(root, "cache"), distribution: "github", mode: "enabled" },
+      }),
+    );
+    assert.deepEqual(await cli.recordInvocation("build"), { ok: true, value: "counted" });
+    const disabling = cli.disableReporting();
+    const check = cli.checkForUpdates();
+    await disabling;
+    await check;
+    assert.deepEqual(requests, [{ userAgent: "app-tracking-update-client", dnt: "1" }]);
+  } finally {
+    await s.close();
+  }
+});
+
+test("two contenders cannot both reclaim one abandoned future-dated lock", async () => {
+  const origin = "http://127.0.0.1:1";
+  const root = await fs.mkdtemp(join(fixture, "future-lock-race-"));
+  const options = (projectContext) => ({
+    origin,
+    stateRoot: root,
+    tool: "ardo",
+    version: "1.0.0",
+    interaction: "never",
+    projectContext,
+  });
+  await new Client(options()).setOptIn(true);
+  const held = join(
+    root,
+    createHash("sha256").update(origin).digest("hex"),
+    "ardo",
+    "node-events-v1",
+    "state.json.lock",
+  );
+  await fs.mkdir(held);
+  const future = new Date(Date.now() + 60 * 60 * 1000);
+  await fs.utimes(held, future, future);
+  const fsp = require("node:fs/promises");
+  const rename = fsp.rename;
+  // Let both contenders finish observing before either claims the lock.
+  let claims = 0;
+  fsp.rename = async function (from, to, ...rest) {
+    if (String(to).endsWith(".stale")) await delay(++claims === 1 ? 300 : 900);
+    return rename.call(this, from, to, ...rest);
+  };
+  let inside = 0;
+  let overlapped = false;
+  const holder = async () => {
+    if (++inside > 1) overlapped = true;
+    await delay(1_500);
+    inside--;
+    return { origin: null };
+  };
+  try {
+    const results = await Promise.allSettled(
+      [new Client(options(holder)), new Client(options(holder))].map((c) =>
+        c.record("cli.invocation", { command: "build" }),
+      ),
+    );
+    assert.equal(overlapped, false);
+    assert.ok(results.some((r) => r.status === "fulfilled" && r.value === "counted"));
+    for (const r of results) if (r.status === "rejected") assert.equal(r.reason.code, "Busy");
+  } finally {
+    fsp.rename = rename;
+    await fs.rm(held, { recursive: true, force: true });
+  }
+});
+
+test("cancelling an update check stops waiting on a future-dated cache lock", async () => {
+  const root = await fs.mkdtemp(join(fixture, "future-cache-lock-"));
+  const origin = "http://127.0.0.1:1";
+  await fs.mkdir(join(root, "node-updates-v1"), { recursive: true, mode: 0o700 });
+  const held = `${updatePath(root)}.lock`;
+  await fs.mkdir(held);
+  const future = new Date(Date.now() + 60 * 60 * 1000);
+  await fs.utimes(held, future, future);
+  try {
+    const started = performance.now();
+    await assert.rejects(
+      new UpdateClient(updateOptions(origin, root)).check("enabled", {
+        signal: AbortSignal.timeout(150),
+      }),
+      { code: "Cancelled" },
+    );
+    assert.ok(performance.now() - started < 3_000);
+  } finally {
+    await fs.rm(held, { recursive: true, force: true });
+  }
+});
+
+test("a vetoed CliClient invocation does not wait for the state lock", async () => {
+  const origin = "http://127.0.0.1:1";
+  const root = await fs.mkdtemp(join(fixture, "cli-veto-nowait-"));
+  await new CliClient(cliOptions(origin, root)).enableReporting({ consent: "informed" });
+  const held = join(
+    root,
+    createHash("sha256").update(origin).digest("hex"),
+    "ardo",
+    "node-events-v1",
+    "state.json.lock",
+  );
+  await fs.mkdir(held);
+  try {
+    const cli = new CliClient(cliOptions(origin, root, { policy: { doNotTrack: true } }));
+    const result = await cli.recordInvocation("build");
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, "Busy");
   } finally {
     await fs.rm(held, { recursive: true, force: true });
   }
