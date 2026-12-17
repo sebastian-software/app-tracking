@@ -446,7 +446,8 @@ fn check_without_blocking(c: UpdateClient) -> Result<Option<Update>, Error> {
 #[cfg(unix)]
 fn mode_of(path: &Path) -> u32 {
     use std::os::unix::fs::PermissionsExt;
-    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+    // Ignore setgid inherited from a BSD-group-style `TMPDIR` on Linux.
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
 }
 
 #[cfg(unix)]

@@ -116,10 +116,12 @@ impl Store {
 
 /// Drop trailing separators and `.` components, which would make `lstat`
 /// follow a symlinked cache directory, and refuse a path that ends in `..`.
+/// A bare `.` stays usable: the current directory is never a symlink itself.
 fn normalize(dir: &Path) -> Result<PathBuf, Error> {
+    use std::path::Component;
     let normalized: PathBuf = dir.components().collect();
     match normalized.components().next_back() {
-        Some(std::path::Component::Normal(_)) => Ok(normalized),
+        Some(Component::Normal(_) | Component::CurDir) => Ok(normalized),
         _ => Err(Error::Cache),
     }
 }
@@ -209,6 +211,15 @@ fn restrict_legacy_lock(path: &Path) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_paths_are_normalized_without_losing_the_current_directory() {
+        assert_eq!(normalize(Path::new(".")).unwrap(), Path::new("."));
+        assert_eq!(normalize(Path::new("./")).unwrap(), Path::new("."));
+        assert_eq!(normalize(Path::new("a/b/.")).unwrap(), Path::new("a/b"));
+        assert_eq!(normalize(Path::new("a/b/")).unwrap(), Path::new("a/b"));
+        assert!(normalize(Path::new("a/..")).is_err());
+    }
 
     #[test]
     fn completed_cache_lock_ownership_ends_even_if_a_descriptor_was_duplicated() {
