@@ -3,8 +3,9 @@
 Functional service statistics use the independent repository switch
 `APP_TRACKING_SERVICE_METRICS_ENABLED`. The [service-statistics contract](service-statistics.md)
 owns its source, opt-out, disclosure, migration, grants, rollback, and coverage.
-Existing deployments remain off until that switch is set; no end-user opt-in
-is required for the selected server-only design.
+Deployments stay off until that switch is set; no end-user opt-in is required
+for the selected server-only design. The
+[current activation state](evidence/2026-10-28-additional-permissions.md#current-activation-state) records the production value of every switch.
 
 Changes to main deploy directly to one Bunny Edge Script and its linked Pull
 Zone. The `Deploy app-tracking` workflow runs `pnpm check`, configures the
@@ -34,6 +35,15 @@ secure store into this environment. Include `RETENTION_HEARTBEAT_URL` if used.
 After the workflow change lands, verify the main deployment, retention,
 operations, and both download checks. Remove the repository copies and repeat
 the checks. Until those copies are gone, other workflows can still read them.
+
+Scheduled retention and operations checks currently use the migration
+credential. `scripts/storage/run-retention.ts` and `check-operations.ts` prefer
+an optional least-privilege maintenance login in `MAINTENANCE_DATABASE_URL`
+when it is set. Create that login with `grant-maintenance.ts` and
+`MAINTENANCE_ROLE` as described in the [storage proof runbook](storage-proof.md).
+The `retention` and `operations` workflows do not pass it yet, so using it
+requires a workflow change. History recovery still needs the migration
+credential; see [monthly history](monthly-history.md#activation-and-recovery).
 
 Create a dedicated [scoped Bunny API key](https://bunny.net/blog/we-made-being-secure-easier-with-scoped-api-keys/)
 as `BUNNY_API_KEY` in `production`. Limit it to the scripts, storage zones, pull zones, cache
@@ -84,7 +94,10 @@ needed. Maintainers own deployment and recovery.
 
 ## Cache verification
 
-Only fresh public version responses are shared-cache candidates. Explicitly
+Only fresh public version responses are shared-cache candidates.
+`/v1/public/usage` responses use `no-store`; each isolate reuses a successful
+snapshot for up to 300 seconds instead (see
+[monthly history](monthly-history.md#read-interfaces)). Explicitly
 stale version results remain usable for less than 24 hours from their original
 collection time and must bypass the CDN; deployment verification accepts this
 contract state without pretending that the upstream refreshed. Provisioning
@@ -158,7 +171,11 @@ migrations, verifies the existing unprivileged runtime role and effective query
 logging, and sends only the runtime URL to the Edge Script's encrypted
 `APP_TRACKING_DATABASE_URL` secret. The migration URL stays in Actions.
 `APP_TRACKING_TELEMETRY_ENABLED` is a separate runtime secret, evaluated on
-telemetry routes. Version and health requests never construct storage.
+telemetry routes. Health requests never construct storage, and version responses
+never wait for the database. With `APP_TRACKING_SERVICE_METRICS_ENABLED=1`, an
+eligible version request constructs storage lazily and records its
+[service statistics](service-statistics.md) in the background, with a
+one-second write timeout that the response does not wait for.
 
 Provisioning also sets the provider's per-IP request limit to 20 requests/s and
 burst to 40. This zone-wide gateway limit is a basic abuse brake, not global
@@ -214,7 +231,9 @@ owned synthetic identity to prove registration, acceptance, replay, conflicting
 replay rejection, credential isolation, and deletion through the real CDN. The
 probe retains cleanup authority only in ignored, private runner state and
 retries cleanup in an `always()` step. Public output contains pass/fail only.
-Admin and public aggregate routes remain disabled.
+With `APP_TRACKING_REPORTING_ENABLED=1`, verification also expects `/admin` to
+return 200 and `/v1/admin/usage` to return 401 without a session, both uncached,
+and checks the login redirect. With reporting off, both return 404.
 
 The same enabled deployment verifies `/v1/event-batches` with a separate owned
 synthetic identity: acceptance, an identical replay receipt, conflicting replay

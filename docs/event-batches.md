@@ -47,9 +47,7 @@ Each row has `day` (integer UTC epoch day), `metric`, matching `collection`,
 exact SemVer `tool_version`, finite categorical `dimensions`, and integer
 `count` between 1 and 1,000,000. Accept the current UTC date and preceding six
 dates. Complete dimensions excluding `count` must be unique within a batch.
-Batch counts cap at ten million. Quotas cap at ten million per tool/principal/
-UTC day; baseline quotas are shared by tool and mode, and opt-in quotas use the
-tool-scoped installation identity. These limits are bounds, not bot attestation.
+The [limits](#limits) section lists batch and daily caps.
 
 The metric's registered system profile determines whether `system` is absent,
 contains platform context, or includes full context. Shared keys are `os`,
@@ -68,6 +66,58 @@ The [catalog](../contracts/event-catalog.json),
 values. A new metric using existing primitives requires catalog registration
 and deployment, without a tool-specific handler branch. Preserve old allowed
 values while previously shipped clients/queued data still need them.
+
+## Limits
+
+These limits are bounds, not bot attestation. The receiver and
+[SQL boundary](../db/migrations/0023-deletion-tombstones.sql) enforce them:
+
+| Limit                      | Opt-in (per installation)                       | Opt-out baseline (per tool and mode)        |
+| -------------------------- | ----------------------------------------------- | ------------------------------------------- |
+| Batch size                 | 60,000 bytes, 1–64 rows                         | Same                                        |
+| Row count value            | 1–1,000,000                                     | Same                                        |
+| Batch total                | 10,000,000; above it `400 count_limit`          | Same                                        |
+| Daily count quota, per day | 10,000,000; above it `400 count_limit`          | 10,000,000; above it the batch is dropped   |
+| Daily row quota, per day   | 1,024 rows; above it `400 count_limit`          | 100,000 rows; above it the batch is dropped |
+| Upload rate                | 10 attempts per rolling 60 s; `429` beyond that | None in SQL                                 |
+
+Daily quotas apply per UTC occurrence day of the rows. A rejected batch is not
+partially accepted. The upload rate applies to a registered installation and
+also counts rejected authenticated attempts; it never spends usage quota.
+
+A baseline batch over its daily quota is **dropped without an error**. It gets
+the same `200` receipt as an accepted batch, but nothing is stored: no counts
+and no retained receipt. The drop is deliberate: a shared quota should not make
+well-behaved clients discard their batches with `count_limit`. As a result, an
+integrator cannot tell a dropped baseline batch from a stored one. The initial catalog has no production
+baseline metric. The [provider gateway limit](deployment.md#opt-in-telemetry-runtime)
+applies to all routes in addition to these limits.
+
+## Responses
+
+All responses use `Cache-Control: no-store`. Errors use
+`{"schema_version":1,"error":{"code":"..."}}`. `429` and `503` carry
+`Retry-After: 60`. Both clients treat a response without `no-store` as a
+failure. Unless noted, a failed upload keeps the batch and retries with the
+shared backoff (`1, 5, 30, 60, 360, 1440` minutes), combined with a valid
+`Retry-After` using the later deadline. A batch whose day leaves the seven-date
+submission window is discarded locally. See the [parity notes](client-parity.md).
+
+| Route and status                                            | Meaning                                                                                                       | Rust and Node clients                                                         |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `POST` `200`                                                | Receipt with exactly `batch_id` and `payload_sha256`: stored, an identical retry, or a dropped baseline batch | Remove the batch after checking both fields                                   |
+| `POST` `400 count_limit`                                    | Batch total or a daily count/row quota exceeded                                                               | Drop the batch, add its counts to `dropped`, and reset backoff                |
+| `POST` other `400`                                          | Invalid batch, schema, tool, or duplicate dimensions                                                          | Keep and retry with backoff                                                   |
+| `POST` `401 unauthorized`                                   | Missing or wrong credential                                                                                   | Keep and retry with backoff                                                   |
+| `POST` `409`                                                | `registration_conflict`, `batch_conflict`, or `consent_required`                                              | Keep and retry with backoff                                                   |
+| `POST` `410 installation_revoked` or `installation_expired` | Identity deleted (including before registration) or expired                                                   | Keep and retry with backoff                                                   |
+| `POST` `413`, `415`                                         | Body over 60,000 bytes; wrong content type                                                                    | Keep and retry with backoff                                                   |
+| `POST` `429 rate_limited`                                   | Upload rate exceeded                                                                                          | Keep and retry after the later of backoff and `Retry-After`                   |
+| `POST` `503 service_unavailable`                            | Unknown outcome or dependency failure                                                                         | Keep and retry the same batch ID after the later of backoff and `Retry-After` |
+| `DELETE` `204`                                              | Deletion complete                                                                                             | Mark deletion confirmed                                                       |
+| `DELETE` `202` `{"status":"pending"}`                       | More batches remain                                                                                           | Reset backoff; next page after at least 60 s or a larger valid `Retry-After`  |
+| `DELETE` `404 installation_not_found`                       | No registered identity; a tombstone now blocks its first upload                                               | Mark deletion confirmed                                                       |
+| `DELETE` `401`, `503`, other                                | Wrong credential, tombstone not recorded, or unknown outcome                                                  | Keep the credential and deletion pending; retry with backoff                  |
 
 ## Receipts and storage
 
@@ -99,14 +149,25 @@ token hash, and deactivation time), and deletes up to 100 batches per call.
 HTTP 202 means another page is needed; HTTP 204 confirms completion. Scheduled
 maintenance also purges the remaining batches of revoked identities, so a
 pending deletion finishes even if the client never calls again. The operations
-check fails when a revoked identity still has batches an hour after deletion. An authenticated unknown-identity response is
-`installation_not_found`. A generic routing 404 is not deletion confirmation.
+check fails when a revoked identity still has batches an hour after deletion.
+
+Deletion and upload share a per-installation lock. Deleting an identity the
+server never registered records a pre-registration tombstone (tool, ID,
+credential hash, and deletion time) for 14 days and returns
+`404 installation_not_found`. A later first upload with that ID and credential
+returns `410 installation_revoked` instead of registering. Repeating the
+deletion within 14 days does not renew the tombstone. If the tombstone cannot
+be recorded, deletion returns `503 service_unavailable` with `Retry-After: 60`
+and never confirms; the client keeps its credential and retries. A generic
+routing 404 is not deletion confirmation.
 Old identity credentials remain local until confirmation; deletion does not
 enable another identity automatically.
 
 Counter detail is retained for at most 90 UTC days plus scheduled cleanup lag;
 receipts and inactive identity state expire after 90 days. Day quotas are
-kept for eight UTC days, one more than the seven-day submission window. The existing
+kept for eight UTC days, one more than the seven-day submission window.
+Pre-registration tombstones expire after 14 days; scheduled cleanup removes them
+and their per-tool daily counters. The existing
 maintenance workflow drains bounded event cleanup pages before completing its
 legacy pass. An older deployment without migration 0008 still performs legacy
 retention. No indefinite aggregate history or public export is added here.

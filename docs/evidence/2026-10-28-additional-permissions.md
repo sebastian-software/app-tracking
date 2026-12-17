@@ -3,6 +3,28 @@
 Verified October 28, 2026 UTC. This records implementation and release evidence,
 not legal certification or a claim of anonymous data.
 
+## Current activation state
+
+This section is the single source for which production gates are on. Other
+documents link here instead of restating it. Checked December 17, 2026 UTC
+against the repository variables that `deploy.yml` reads; the date is when each
+variable last changed.
+
+| Repository variable                    | Production | Since (UTC)      |
+| -------------------------------------- | ---------- | ---------------- |
+| `APP_TRACKING_TELEMETRY_ENABLED`       | `1`        | October 26, 2026 |
+| `APP_TRACKING_REPORTING_ENABLED`       | `1`        | October 27, 2026 |
+| `APP_TRACKING_HISTORY_ENABLED`         | `1`        | October 28, 2026 |
+| `APP_TRACKING_PUBLIC_USAGE_ENABLED`    | `1`        | October 28, 2026 |
+| `APP_TRACKING_PROFILES_ENABLED`        | `1`        | October 28, 2026 |
+| `APP_TRACKING_SERVICE_METRICS_ENABLED` | `1`        | December 8, 2026 |
+
+Opt-in telemetry, private reporting, monthly history, public usage totals,
+profile linking, and functional service statistics are therefore all enabled.
+History, public usage, and profile linking also require the reporting gate at
+runtime. Every gate defaults to off in configuration; deploying a schema does
+not activate it. Update this table when a variable changes.
+
 ## Released components
 
 - Service changes: [PR #65](https://github.com/sebastian-software/app-tracking/pull/65)

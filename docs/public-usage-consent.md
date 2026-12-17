@@ -44,9 +44,15 @@ History withdrawal also revokes publication; re-enabling history does not restor
 that choice. Ordinary deletion/expiry invalidates both summaries. Recovery clears
 both, disables the gates, and requires future coverage reconciliation.
 
-Anyone can copy previously published figures. The service and oss-metrics use
-`no-store` and replace current snapshots without a stale fallback, but cannot
-recall external copies. The consent notice explicitly states this limitation.
+Anyone can copy previously published figures. The service and oss-metrics
+send `no-store` responses and replace current snapshots without a stale
+fallback, but cannot recall external copies. To avoid a database query per
+request, each service isolate reuses a successful snapshot for up to 300
+seconds. After a withdrawal clears a public month, an isolate can therefore
+keep serving the earlier figures for up to five minutes. Shared and browser
+caches do not extend this, and errors are never reused. The consent notice
+states that copies held by others cannot be recalled; it does not mention this
+short delay.
 Users can decline publication without losing the tool, updates, ordinary reporting,
 or private monthly summaries. This is an implementation/disclosure assessment,
 not a legal opinion, certification, or claim of anonymous data.

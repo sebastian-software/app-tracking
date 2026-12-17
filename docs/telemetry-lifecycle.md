@@ -39,6 +39,14 @@ time, and the purge-pending flag. It contains no consent/context, usage counters
 or project identity. It expires after ninety days. Its old UUID cannot satisfy
 first-registration time validation after garbage collection.
 
+The generic event route (`DELETE /v1/event-installations/{id}`) also handles an
+identity the server never registered. It records a pre-registration tombstone
+of tool, ID, credential hash, and deletion time for 14 days and returns
+`404 installation_not_found`. A delayed first upload with that credential then
+returns `410 installation_revoked`. If the tombstone cannot be recorded, the
+route returns `503 service_unavailable` and the client keeps deletion pending.
+See [event deletion](event-batches.md#deletion-and-retention).
+
 ## Reporting and invalidation boundary
 
 `app_tracking.reporting_usage_v1` is the authoritative visibility view for future
@@ -61,7 +69,9 @@ The `Telemetry retention` workflow runs hourly at minute 17 UTC and can be
 invoked manually after merge. It authenticates to the database with the existing
 encrypted `APP_TRACKING_MIGRATION_DATABASE_URL` Actions secret and calls only
 the fixed maintenance command. It needs no Bunny secret, HTTP maintenance
-endpoint, additional database credential, or permanent service.
+endpoint, additional database credential, or permanent service. The command
+prefers an optional least-privilege `MAINTENANCE_DATABASE_URL` when one is set;
+see the [credential inventory](credential-inventory.md).
 
 ```sh
 # Supply the database credential through the execution environment.
