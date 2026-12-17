@@ -45,8 +45,10 @@ PR updates. All authored Markdown remains subject to formatting checks.
 4. The publish jobs hold `id-token: write` and the approval-gated `release`
    environment. They install no project dependencies and compile nothing.
    `publish-npm` downloads the tested archive, checks its SHA-512 integrity against
-   the build output, requires the plain `npm pack` layout, and checks its
-   packed name, version, and `publishConfig` against the tag, then publishes exactly
+   the build output, then `scripts/ci/check-npm-archive.ts` requires the
+   plain `npm pack` layout (conservative path names only, so npm's path
+   normalization can't map a second entry onto the checked manifest) and
+   checks the packed name, version, and `publishConfig` against the tag, then publishes exactly
    that file with npm Trusted Publishing and provenance. `cargo publish` can
    only package from source, so `publish-crate` repackages the tag with
    `--no-verify` (no compilation, no build scripts), requires the result to be
