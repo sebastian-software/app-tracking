@@ -7,6 +7,7 @@ import {
   runRetention,
   type Query,
 } from "../../scripts/storage/maintenance.ts";
+import { TimeSliceExhausted } from "../../scripts/storage/paging.ts";
 
 // Scripted fake for batched psql maintenance scripts; no database involved.
 type Subsystem = "history" | "events" | "service_statistics" | "legacy" | "profiles";
@@ -248,4 +249,71 @@ test("an invalid budget is rejected before any subsystem runs", async () => {
     Object.values(calls).reduce((sum, count) => sum + count, 0),
     0,
   );
+});
+
+// Simulates every page running into its 2.5 s statement timeout.
+function slowClock(query: Query) {
+  const clock = { now: 0 };
+  const timed: Query = async (target, sql, options) => {
+    const output = await query(target, sql, options);
+    clock.now += 1_000 + output.split("\n").filter(Boolean).length * 2_500;
+    if (options?.timeoutMs !== undefined) assert.ok(options.timeoutMs <= 60_000);
+    return output;
+  };
+  return { clock, timed };
+}
+
+test("a slow subsystem yields its time slice so every other subsystem still runs", async () => {
+  const { query, calls } = fakeDatabase({ events: { mode: "endless" } });
+  const { clock, timed } = slowClock(query);
+  const budgetMs = 300_000;
+  await assert.rejects(
+    runRetention(url, timed, [], { budgetMs, now: () => clock.now }),
+    (error) => {
+      assert.ok(error instanceof RetentionError);
+      assert.deepEqual(error.subsystems, ["events"]);
+      assert.ok(error.errors[0] instanceof TimeSliceExhausted);
+      return true;
+    },
+  );
+  assert.ok(calls.events > 1);
+  assert.ok(calls.events < 1000);
+  assert.equal(calls.service_statistics, 1);
+  assert.equal(calls.legacy, 1);
+  assert.equal(calls.profiles, 1);
+  // The run ends inside its budget even though events never finished.
+  assert.ok(clock.now <= budgetMs, `run took ${clock.now} ms`);
+});
+
+test("time left by fast subsystems lets a yielded subsystem finish its backlog", async () => {
+  const { query, calls } = fakeDatabase({ events: { pages: 40 } });
+  const { clock, timed } = slowClock(query);
+  await runRetention(url, timed, [], { budgetMs: 300_000, now: () => clock.now });
+  // The first fair share (60 s) covers fewer than 40 slow pages; the second pass finishes them.
+  assert.equal(calls.events, 41);
+  assert.equal(calls.profiles, 1);
+});
+
+test("a subsystem without any time left reports exhaustion instead of overrunning", async () => {
+  const { query, calls } = fakeDatabase();
+  let now = 0;
+  const late: Query = async (target, sql, options) => {
+    now += 400_000;
+    return query(target, sql, options);
+  };
+  await assert.rejects(
+    runRetention(url, late, [], { budgetMs: 300_000, now: () => now }),
+    (error) => {
+      assert.ok(error instanceof RetentionError);
+      assert.deepEqual(error.subsystems, [
+        "history",
+        "events",
+        "service_statistics",
+        "legacy",
+        "profiles",
+      ]);
+      return true;
+    },
+  );
+  for (const count of Object.values(calls)) assert.equal(count, 0);
 });
