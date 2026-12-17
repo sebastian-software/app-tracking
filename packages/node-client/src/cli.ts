@@ -460,18 +460,18 @@ export class CliClient {
       // An isolated CI client's root holds CI state; personal state then lives
       // at the SDK default location, as with the hosted telemetry command.
       const personalRoot = isolated ? defaultReportingStateRoot(options.tool) : options.stateRoot;
-      // Without an observation, wait briefly for a concurrent state writer.
-      const inspectPersonal = () =>
-        personalRoot
-          ? inspectPersonalStatus({ ...options, stateRoot: personalRoot }, PROBE_LOCK_WAIT_MS)
-          : undefined;
-      // Outside CI the reporting client reads personal state itself; in CI it
-      // reads CI state, and the personal veto still needs its own lookup.
+      // Outside CI the reporting client reads personal state itself. Without an
+      // observation, read it through that client's queue, so a later
+      // `recordInvocation` waits for this read instead of failing with `Busy`,
+      // and wait briefly for writers in other processes. In CI the reporting
+      // client reads CI state, and the personal veto needs its own lookup.
       const personalStatus = policy.ci
-        ? await inspectPersonal()
-        : (observed ?? (await inspectPersonal()));
+        ? personalRoot
+          ? await inspectPersonalStatus({ ...options, stateRoot: personalRoot }, PROBE_LOCK_WAIT_MS)
+          : undefined
+        : (observed ?? (await inspectClientStatusReadOnly(this.reporting, true)));
       const activeStatus = isolated
-        ? (observed ?? (await inspectClientStatusReadOnly(this.reporting)))
+        ? (observed ?? (await inspectClientStatusReadOnly(this.reporting, true)))
         : undefined;
       return serviceStatisticsPolicy({ ...vetoes, personalStatus, activeStatus })
         .serviceStatisticsAllowed;

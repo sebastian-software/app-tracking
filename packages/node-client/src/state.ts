@@ -140,6 +140,25 @@ async function rmdirWithRetry(path: string): Promise<void> {
 }
 
 export type Lease = (() => Promise<void>) & { check(): void };
+
+// How long a future-dated lock must stay unchanged before it counts as abandoned.
+const FUTURE_LOCK_EVIDENCE_MS = 2 * LOCK_RENEW_MS;
+
+async function futureLockOutcome(
+  lockDir: string,
+  mtimeMs: number,
+): Promise<"renewed" | "released" | "abandoned"> {
+  const deadline = performance.now() + FUTURE_LOCK_EVIDENCE_MS;
+  while (performance.now() < deadline) {
+    await sleep(100);
+    try {
+      if ((await lstat(lockDir)).mtimeMs !== mtimeMs) return "renewed";
+    } catch {
+      return "released";
+    }
+  }
+  return "abandoned";
+}
 export async function lock(path: string): Promise<Lease> {
   const lockDir = `${path}.lock`;
   let acquired = false;
@@ -162,11 +181,17 @@ export async function lock(path: string): Promise<Lease> {
         if (statCode === "ENOENT" && attempt === 0) continue;
         fail("Busy");
       }
-      // Live holders renew the mtime every LOCK_RENEW_MS with the current clock.
-      // An mtime far in the future was left behind before a backward clock
-      // correction, so it is as stale as an old one instead of blocking until
-      // the clock catches up.
-      if (Math.abs(Date.now() - meta.mtimeMs) < LOCK_STALE_MS) fail("Busy");
+      const age = Date.now() - meta.mtimeMs;
+      if (age < LOCK_STALE_MS) {
+        if (age > -LOCK_STALE_MS) fail("Busy");
+        // An mtime far in the future predates a backward clock correction. A
+        // live holder renews it with the corrected clock within LOCK_RENEW_MS,
+        // so reclaim it only once it has stopped changing, instead of
+        // blocking until the clock catches up.
+        const outcome = await futureLockOutcome(lockDir, meta.mtimeMs);
+        if (outcome === "released" && attempt === 0) continue;
+        if (outcome !== "abandoned") fail("Busy");
+      }
       // Atomically claim the expired directory before removing it so two
       // contenders cannot delete each other's newly created lock.
       const staleDir = `${lockDir}.${random()}.stale`;

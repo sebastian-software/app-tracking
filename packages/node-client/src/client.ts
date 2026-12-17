@@ -156,16 +156,16 @@ const LEGACY_REMINDER_STEP = 3;
 const personalStateOptions = new WeakSet<ClientOptions>();
 
 interface ReadOnlyInspector {
-  status(): Promise<Status>;
+  status(waitForLock?: boolean): Promise<Status>;
   preview(): Promise<{ open: unknown[]; batches: unknown[] }>;
 }
 const readOnlyInspectors = new WeakMap<Client, ReadOnlyInspector>();
 
 /** @internal Inspect client status without writing, pruning, or discarding state on disk. */
-export function inspectClientStatusReadOnly(client: Client): Promise<Status> {
+export function inspectClientStatusReadOnly(client: Client, waitForLock = false): Promise<Status> {
   const inspector = readOnlyInspectors.get(client);
   if (!inspector) fail("State");
-  return inspector.status();
+  return inspector.status(waitForLock);
 }
 
 /** @internal Inspect queued payloads without writing, pruning, or discarding state on disk. */
@@ -276,7 +276,7 @@ export class Client {
       ...(policy.ci ? ["ci"] : []),
     );
     readOnlyInspectors.set(this, {
-      status: () => this.#statusWithSave(false),
+      status: (waitForLock = false) => this.#statusWithSave(false, waitForLock),
       preview: () => this.#previewWithSave(false),
     });
     vetoedObservers.set(this, () => this.#observeVetoed());
@@ -372,12 +372,19 @@ export class Client {
       dropped: state.dropped,
     };
   }
-  #statusWithSave(persist: boolean): Promise<Status> {
+  #statusWithSave(persist: boolean, waitForLock = false): Promise<Status> {
     return this.#queue(() =>
-      this.#state(false, (stored) => this.#statusOf(this.#inspect(stored)), false, false, !persist),
+      this.#state(
+        false,
+        (stored) => this.#statusOf(this.#inspect(stored)),
+        waitForLock,
+        false,
+        !persist,
+      ),
     );
   }
-  /** Like Rust's vetoed observation: read-only, and a flush is due only for a due deletion. */
+  /** Like Rust's vetoed observation: unsent usage is discarded and saved, and a
+   * flush is due only for a due pending deletion. */
   #observeVetoed(): Promise<void> {
     return this.#queue(() =>
       this.#state(
@@ -390,8 +397,6 @@ export class Client {
           observedStatus.set(this, this.#statusOf(this.#inspect(stored)));
           observedFlushDue.set(this, flushDue);
         },
-        true,
-        false,
         true,
       ),
     );

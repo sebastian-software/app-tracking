@@ -44,6 +44,29 @@ const integer = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n
 // gate runs only for a due request, so a throttled check reads no reporting state.
 const serviceStatisticsGates = new WeakMap<UpdateClient, () => Promise<boolean>>();
 
+// A gate that cannot decide promptly fails closed, so update checks never wait
+// on reporting state, and host callbacks that await the check cannot deadlock.
+const GATE_BUDGET_MS = 500;
+
+async function boundedGate(gate: () => Promise<boolean>, signal?: AbortSignal): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      gate().catch(() => false),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), GATE_BUDGET_MS);
+        onAbort = () => resolve(false);
+        if (signal?.aborted) resolve(false);
+        else signal?.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
+  }
+}
+
 /** @internal Decide service statistics lazily, right before a due update request. */
 export function gateServiceStatistics(client: UpdateClient, gate: () => Promise<boolean>): void {
   serviceStatisticsGates.set(client, gate);
@@ -142,9 +165,9 @@ export class UpdateClient {
         cancelled(signal);
         lease.check();
         const gate = serviceStatisticsGates.get(this);
-        // Fail closed when the saved reporting state cannot be inspected.
+        // Fail closed when the saved reporting state cannot be inspected in time.
         const serviceMetrics =
-          this.#options.serviceMetrics === true && (!gate || (await gate().catch(() => false)));
+          this.#options.serviceMetrics === true && (!gate || (await boundedGate(gate, signal)));
         cancelled(signal);
         const result = await this.#fetch(
           state,

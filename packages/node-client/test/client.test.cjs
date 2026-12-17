@@ -5003,11 +5003,17 @@ test("CliClient settings methods resolve after the local change when synchroniza
 
   // Offline, withdrawal synchronization is skipped entirely.
   const offline = new CliClient(cliOptions(origin, root, { policy: { offline: true } }));
-  offline.reporting.syncHistoryPermission = async () => assert.fail("offline sync");
-  offline.reporting.syncPublicUsagePermission = async () => assert.fail("offline sync");
-  offline.reporting.syncProfileLinking = async () => assert.fail("offline sync");
+  let offlineSyncs = 0;
+  const countSync = async () => {
+    offlineSyncs++;
+    return false;
+  };
+  offline.reporting.syncHistoryPermission = countSync;
+  offline.reporting.syncPublicUsagePermission = countSync;
+  offline.reporting.syncProfileLinking = countSync;
   offline.reporting.historyStatus = async () => ({ decision: "declined", pending: true });
   assert.equal((await offline.disableReporting()).reporting.disabled, true);
+  assert.equal(offlineSyncs, 0);
 
   // A failed worker handoff (for example under Node SEA) reports, not rejects.
   const deleting = new CliClient(cliOptions(origin, await fs.mkdtemp(join(fixture, "cli-sea-"))));
@@ -5023,12 +5029,12 @@ test("CliClient settings methods resolve after the local change when synchroniza
   assert.equal((await deleting.status()).reporting.deletionPending, true);
 });
 
-test("CliClient under a veto observes read-only and flushes only a due deletion", async () => {
+test("CliClient under a veto discards unsent usage like Rust and flushes only a due deletion", async () => {
   const origin = "http://127.0.0.1:1";
   const vetoed = (stateRoot) =>
     new CliClient(cliOptions(origin, stateRoot, { policy: { doNotTrack: true } }));
 
-  // Queued usage and nothing due: no handoff, and the queue stays untouched.
+  // Queued usage and nothing due: no handoff, and the veto discards unsent usage.
   const root = await fs.mkdtemp(join(fixture, "cli-veto-usage-"));
   const setup = new CliClient(cliOptions(origin, root));
   await setup.enableReporting({ consent: "informed" });
@@ -5043,7 +5049,7 @@ test("CliClient under a veto observes read-only and flushes only a due deletion"
   assert.deepEqual((await cli.complete()).reporting, { ok: true, value: false });
   assert.equal(flushes, 0);
   const preview = await new CliClient(cliOptions(origin, root)).reporting.preview();
-  assert.equal(preview.open[0].count, 1);
+  assert.deepEqual(preview.open, []);
 
   // A due pending deletion is still handed off under the veto.
   const deletingRoot = await fs.mkdtemp(join(fixture, "cli-veto-deletion-"));
@@ -5080,6 +5086,114 @@ test("a lock directory left with a future mtime by a clock rollback is stale", a
     const future = new Date(Date.now() + 60 * 60 * 1000);
     await fs.utimes(held, future, future);
     assert.equal((await c.status()).optIn, true);
+  } finally {
+    await fs.rm(held, { recursive: true, force: true });
+  }
+});
+
+test("a CliClient update check cannot deadlock with a project callback that awaits it", async () => {
+  const userAgents = [];
+  const s = await server((req, res) => {
+    userAgents.push(req.headers["user-agent"]);
+    res.statusCode = 404;
+    res.end();
+  });
+  try {
+    const root = await fs.mkdtemp(join(fixture, "cli-check-deadlock-"));
+    const stateRoot = join(root, "reporting");
+    await new CliClient(cliOptions(s.origin, stateRoot)).enableReporting({ consent: "informed" });
+    let check;
+    const cli = new CliClient(
+      cliOptions(s.origin, stateRoot, {
+        updates: { cacheRoot: join(root, "cache"), distribution: "github", mode: "enabled" },
+        // The host's callback waits for the update check that waits for recording.
+        projectContext: async () => {
+          await check;
+          return { origin: null };
+        },
+      }),
+    );
+    check = cli.checkForUpdates();
+    const recorded = cli.recordInvocation("build");
+    let timer;
+    const settled = await Promise.race([
+      Promise.all([check, recorded]).then(() => true),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(false), 10_000);
+      }),
+    ]);
+    clearTimeout(timer);
+    assert.equal(settled, true);
+    assert.deepEqual(await recorded, { ok: true, value: "counted" });
+    // The gate could not decide in time, so the request failed closed.
+    assert.deepEqual(userAgents, ["app-tracking-update-client"]);
+    await cli.complete();
+  } finally {
+    await s.close();
+  }
+});
+
+test("a CliClient invocation started during the update-check probe still counts", async () => {
+  const s = await server((_req, res) => {
+    res.statusCode = 404;
+    res.end();
+  });
+  const fsp = require("node:fs/promises");
+  const mkdir = fsp.mkdir;
+  try {
+    const root = await fs.mkdtemp(join(fixture, "cli-probe-order-"));
+    const stateRoot = join(root, "reporting");
+    await new CliClient(cliOptions(s.origin, stateRoot)).enableReporting({ consent: "informed" });
+    const cli = new CliClient(
+      cliOptions(s.origin, stateRoot, {
+        updates: { cacheRoot: join(root, "cache"), distribution: "github", mode: "enabled" },
+      }),
+    );
+    // Start recording exactly while the probe holds the reporting state lock.
+    let recorded;
+    fsp.mkdir = async function (path, ...rest) {
+      const result = await mkdir.call(this, path, ...rest);
+      if (!recorded && String(path).endsWith("state.json.lock"))
+        recorded = cli.recordInvocation("build");
+      return result;
+    };
+    const check = cli.checkForUpdates();
+    await check;
+    assert.ok(recorded, "the due check probed reporting state");
+    assert.deepEqual(await recorded, { ok: true, value: "counted" });
+  } finally {
+    fsp.mkdir = mkdir;
+    await s.close();
+  }
+});
+
+test("a future-dated lock is reclaimed only after it stops being renewed", async () => {
+  const origin = "http://127.0.0.1:1";
+  const root = await fs.mkdtemp(join(fixture, "future-live-lock-"));
+  const c = new Client({
+    origin,
+    stateRoot: root,
+    tool: "ferriki",
+    version: "1.2.3",
+    interaction: "never",
+  });
+  await c.setOptIn(true);
+  const held = `${stateFile(root, origin)}.lock`;
+  await fs.mkdir(held);
+  try {
+    // A live holder renews with the corrected clock while a contender watches.
+    const future = new Date(Date.now() + 60 * 60 * 1000);
+    await fs.utimes(held, future, future);
+    const renew = setTimeout(() => {
+      const now = new Date();
+      fs.utimes(held, now, now).catch(() => {});
+    }, 1_000);
+    try {
+      await assert.rejects(c.status(), { code: "Busy" });
+    } finally {
+      clearTimeout(renew);
+    }
+    await fs.access(held);
   } finally {
     await fs.rm(held, { recursive: true, force: true });
   }
