@@ -29,18 +29,31 @@ PR updates. All authored Markdown remains subject to formatting checks.
    Its release PR updates root `Cargo.toml`, `Cargo.lock`, `CHANGELOG.md`, both
    Node manifests, and `.release-please-manifest.json` together. Review the
    shared version, notes, and CI before merging.
-3. Merging the PR creates the tag and GitHub release. Both registry jobs consume
-   the same release signal and check out that exact tag. The Rust job verifies
-   the crate at the workspace MSRV and publishes with crates.io OIDC. The Node
-   job builds ESM, CommonJS, declarations, and the worker, tests the packed client,
-   then publishes a single JavaScript archive with npm Trusted Publishing and
-   provenance. No platform packages or native binaries are published.
-4. Each job verifies its published archive against the registry checksum.
+3. Merging the PR creates the tag and GitHub release. Each registry has a build
+   job and a publish job. All four consume the same release signal and check
+   out that exact tag. The build jobs run without `id-token` and outside the
+   `release` environment, so the third-party build tooling they execute never
+   holds publishing credentials. `build-crate` packages and verifies the crate
+   at the workspace MSRV. `build-npm` builds ESM, CommonJS, declarations, and
+   the worker, tests the packed client, and packs a single JavaScript archive.
+   Each uploads its archive as a workflow artifact and records its checksum.
+   No platform packages or native binaries are published.
+4. The publish jobs hold `id-token: write` and the approval-gated `release`
+   environment. They install no project dependencies and compile nothing.
+   `publish-npm` downloads the tested archive, checks its SHA-512 integrity and
+   packed manifest against the build output and tag, then publishes exactly
+   that file with npm Trusted Publishing and provenance. `cargo publish` can
+   only package from source, so `publish-crate` repackages the tag with
+   `--no-verify` (no compilation, no build scripts), requires the result to be
+   byte-identical to the verified build artifact, and publishes it with
+   `--no-verify` through crates.io OIDC. Crate packaging is deterministic;
+   recovery already relies on that when it compares checksums.
+5. Each publish job verifies its published archive against the registry checksum.
    npm can accept an upload before its processing makes the version readable.
    The npm verification step allows a five-minute processing window, checking
    every ten seconds while the version returns `404`. Registry errors and
    mismatched archives still fail immediately; this wait never republishes.
-5. After both publication jobs finish (even if one failed), `verify-parity`
+6. After the build and publish jobs finish (even if one failed), `verify-parity`
    (`scripts/ci/verify-registry-parity.ts`) queries crates.io and npm for the
    released tag version with bounded retries for indexing propagation delay.
    Any divergence between the two registries fails loudly and prints the
@@ -58,8 +71,9 @@ published package versions are never overwritten.
   repository. The dedicated token lets release PRs trigger normal PR CI and needs
   repository contents, issues, and pull-request write permissions.
 - Create the GitHub `release` environment with a deployment branch rule for
-  `main` only, no tags, and a required release reviewer. Approve both publish
-  jobs after checking the release tag. Recovery requires approval too.
+  `main` only, no tags, and a required release reviewer. Only the two publish
+  jobs use it. Approve them after checking the release tag and the passing
+  build jobs. Recovery requires approval too.
   Switch both trusted publishers when these workflow changes reach `main`,
   before merging the next release PR. Remove any unrestricted publisher
   for this workflow and verify both publications on the next release.
@@ -78,9 +92,11 @@ published package versions are never overwritten.
   shortly before the first automated release: a new publisher must successfully
   publish within two days. See the [npm Trusted Publishing documentation](https://docs.npmjs.com/trusted-publishers/).
 
-Both publication jobs use `id-token: write`; neither needs a long-lived registry
-token. The Node job pins a Trusted Publishing-compatible npm CLI. A passing PR
-check does not verify registry-side publisher configuration.
+Only the two publish jobs use `id-token: write`; neither needs a long-lived
+registry token. The build jobs have read-only repository access and no OIDC
+permission. Both Node jobs pin the same npm CLI, which packs the archive and
+supports Trusted Publishing. A passing PR check does not verify registry-side
+publisher configuration.
 
 ## Recover a failed publication
 
@@ -89,7 +105,8 @@ for example `app-tracking-v0.6.0`. Recovery validates that the GitHub release is
 published and stable. Publication checks require the tag and package versions to
 match. Automation is checked out separately from the tagged source so a workflow
 fix can recover an older release. Tags that predate the public Node package skip
-npm publication and can still recover their crate.
+npm publication and can still recover their crate. Recovery rebuilds both
+archives in fresh build jobs; it never reuses artifacts from an earlier run.
 
 If a registry already contains the same usable version and exact archive
 checksum, its job skips publication and succeeds. A checksum mismatch,
