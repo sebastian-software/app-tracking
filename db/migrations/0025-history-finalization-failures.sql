@@ -15,6 +15,9 @@ CREATE TABLE app_tracking.history_finalization_failures_v1(
   metric text NOT NULL,
   mode text NOT NULL,
   attempts integer NOT NULL CHECK(attempts BETWEEN 1 AND 1000),
+  -- The saved period's finalized_at as the failed attempt saw it; NULL when no
+  -- period row existed. A failure applies only while the period is unchanged.
+  state_at timestamptz,
   failed_at timestamptz NOT NULL,
   retry_after timestamptz NOT NULL,
   PRIMARY KEY(scope,month,tool_id,stream,metric,mode)
@@ -24,20 +27,20 @@ REVOKE ALL ON app_tracking.history_finalization_failures_v1 FROM PUBLIC;
 -- Backoff doubles from one hour up to 16 hours. After six failures the period
 -- waits until its source data has expired; finalization then records it as
 -- incomplete without computing a candidate, which ends the retries. A failure
--- recorded before the period's current state (for example before a newer
--- deletion invalidation) starts a new count instead of continuing the old one.
+-- of a different period state (for example after a newer deletion
+-- invalidation) starts a new count instead of continuing the old one.
 CREATE FUNCTION app_tracking.history_finalization_failed_v1(
   p_scope text,p_month date,p_tool text,p_stream text,p_metric text,p_mode text,p_state_at timestamptz
 ) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog SET timezone='UTC' AS $$
 DECLARE now_at timestamptz:=clock_timestamp();
 BEGIN
   INSERT INTO app_tracking.history_finalization_failures_v1 AS f
-    VALUES(p_scope,p_month,p_tool,p_stream,p_metric,p_mode,1,now_at,now_at+interval '1 hour')
+    VALUES(p_scope,p_month,p_tool,p_stream,p_metric,p_mode,1,p_state_at,now_at,now_at+interval '1 hour')
   ON CONFLICT(scope,month,tool_id,stream,metric,mode) DO UPDATE
-    SET attempts=CASE WHEN f.failed_at<=coalesce(p_state_at,'-infinity'::timestamptz) THEN 1
+    SET attempts=CASE WHEN f.state_at IS DISTINCT FROM p_state_at THEN 1
         ELSE least(f.attempts+1,1000) END,
-      failed_at=now_at,
-      retry_after=CASE WHEN f.failed_at<=coalesce(p_state_at,'-infinity'::timestamptz)
+      state_at=p_state_at,failed_at=now_at,
+      retry_after=CASE WHEN f.state_at IS DISTINCT FROM p_state_at
         THEN now_at+interval '1 hour'
         WHEN f.attempts+1>=6 THEN greatest(now_at+interval '24 hours',(f.month+90)::timestamptz)
         ELSE now_at+interval '1 hour'*power(2,f.attempts) END;
@@ -75,7 +78,7 @@ BEGIN
     AND NOT EXISTS(SELECT FROM app_tracking.history_finalization_failures_v1 f
       WHERE f.scope='private' AND f.month=m.month::date AND f.tool_id=s.tool AND f.stream=s.stream
         AND f.metric=s.metric AND f.mode=c.mode AND f.retry_after>statement_timestamp()
-        AND f.failed_at>coalesce(h.finalized_at,'-infinity'::timestamptz))
+        AND f.state_at IS NOT DISTINCT FROM h.finalized_at)
   ORDER BY m.month,s.tool,s.stream,s.metric,c.mode LIMIT 1;
   IF NOT FOUND THEN RETURN false; END IF;
   BEGIN
@@ -106,7 +109,7 @@ BEGIN
    AND NOT EXISTS(SELECT FROM app_tracking.history_finalization_failures_v1 f
      WHERE f.scope='public' AND f.month=h.month AND f.tool_id=h.tool_id AND f.stream=h.stream
        AND f.metric=h.metric AND f.mode=h.mode AND f.retry_after>statement_timestamp()
-       AND f.failed_at>coalesce(p.finalized_at,'-infinity'::timestamptz))
+       AND f.state_at IS NOT DISTINCT FROM p.finalized_at)
   ORDER BY h.month,h.tool_id,h.stream,h.metric,h.mode LIMIT 1;
   IF FOUND THEN
    BEGIN

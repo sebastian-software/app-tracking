@@ -418,9 +418,13 @@ export async function historyFailureIntegration(admin: string, runtime: string, 
   );
   // The first period in maintenance order, invalidated by a deletion so it needs recomputation.
   const first = `month=${q(month)} AND tool_id='ardo' AND stream='events' AND metric='cli.invocation' AND mode='ci'`;
-  const page = () =>
+  // Production pages run with a 2.5 s statement timeout; a blocked finalizer
+  // fails on either its lock timeout or its statement timeout.
+  const page = (timeout: "lock" | "statement" = "lock") =>
     sql(
-      "BEGIN; SET LOCAL statement_timeout='2500ms'; SET LOCAL lock_timeout='200ms'; SELECT app_tracking.maintain_history_v1(); COMMIT;",
+      timeout === "lock"
+        ? "BEGIN; SET LOCAL statement_timeout='2500ms'; SET LOCAL lock_timeout='200ms'; SELECT app_tracking.maintain_history_v1(); COMMIT;"
+        : "BEGIN; SET LOCAL statement_timeout='500ms'; SET LOCAL lock_timeout=0; SELECT app_tracking.maintain_history_v1(); COMMIT;",
     );
   try {
     await configureHistory(admin, true, false, "synthetic-history-review");
@@ -433,8 +437,8 @@ export async function historyFailureIntegration(admin: string, runtime: string, 
       admin,
       `SELECT 1 FROM app_tracking.history_periods_v1 WHERE ${first} FOR UPDATE;`,
       async () => {
-        // The blocked period is recorded instead of failing the page.
-        assert.equal(await page(), "t");
+        // The period blocked past the statement timeout is recorded instead of failing the page.
+        assert.equal(await page("statement"), "t");
         assert.equal(
           await sql(
             `SELECT attempts=1 AND retry_after>clock_timestamp()+interval '50 minutes' FROM app_tracking.history_finalization_failures_v1 WHERE scope='private' AND ${first}`,
@@ -456,9 +460,10 @@ export async function historyFailureIntegration(admin: string, runtime: string, 
         );
         assert.equal(await page(), "t");
         assert.equal(await sql(failure), "6/true");
-        // A failure recorded before the period's current state starts a new count.
+        // A failure of an earlier period state (here: before a newer deletion
+        // invalidation) starts a new count, now through the lock timeout.
         await sql(
-          `UPDATE app_tracking.history_finalization_failures_v1 SET failed_at=clock_timestamp()-interval '1 day' WHERE scope='private' AND ${first}`,
+          `UPDATE app_tracking.history_finalization_failures_v1 SET state_at=clock_timestamp()-interval '1 day' WHERE scope='private' AND ${first}`,
         );
         assert.equal(await page(), "t");
         assert.equal(await sql(failure), "1/false");
@@ -508,7 +513,7 @@ export async function historyFailureIntegration(admin: string, runtime: string, 
       INSERT INTO app_tracking.public_periods_v1(month,tool_id,stream,metric,mode,state,reason,data,expires_at)
       VALUES(${q(expiredMonth)},'dalo','events','cli.invocation','ci','incomplete','deletion',NULL,${q(expiredMonth)}::date+interval '25 months');
       INSERT INTO app_tracking.history_finalization_failures_v1
-      SELECT scope,${q(expiredMonth)},'dalo','events','cli.invocation','ci',6,clock_timestamp(),clock_timestamp()+interval '1 day'
+      SELECT scope,${q(expiredMonth)},'dalo','events','cli.invocation','ci',6,NULL,clock_timestamp(),clock_timestamp()+interval '1 day'
       FROM (VALUES ('private'),('public')) s(scope);`);
     await runHistoryMaintenance(admin);
     assert.equal(
