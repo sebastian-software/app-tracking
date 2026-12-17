@@ -19,7 +19,7 @@ is introduced by these permissions.
 | Public usage totals      | Additional disclosure and publication assessment                                     | Remains disabled; history or linking consent does not authorize publication               |
 
 Both SDKs export `HISTORY_NOTICE`, `PUBLIC_USAGE_NOTICE`, and `PROFILE_NOTICE`
-for notice-only settings commands. Its interactive dialogs use those identical strings. They identify the
+for notice-only settings commands. Their interactive dialogs use those identical strings. They identify the
 controller and purpose, data and retention, optional nature, withdrawal, pending
 offline changes, and the official privacy anchor. A host must also show its exact
 commands before accepting a choice. Environment flags, ordinary grants, shared

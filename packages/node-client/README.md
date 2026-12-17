@@ -163,6 +163,12 @@ and it links no shared profile without `sharedProfileRoot`. Resolve them with
 and pass them in, as the quick start does. Rust's `HostedCliConfig` builds the
 reporting and update clients itself.
 
+With isolated CI state, `CliClient` looks for the saved personal `disabled`
+choice under `defaultReportingStateRoot`, while `runTelemetryCommand` uses
+`stateRoot`. A host with a custom personal root that enables update checks on
+CI should also set `APP_TRACKING_STATE_DIR` to that root, or pass
+`updates.serviceMetrics: false` there. The quick start disables updates on CI.
+
 ## Build and verify
 
 From the repository root, using its pinned pnpm and Node.js versions:
