@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHandler } from "../src/handler.ts";
+import { createVersionCache } from "../src/version-cache.ts";
 import { metricsDocument, NOW, path, request, versionFixture } from "./helpers.ts";
 
 test("oss-metrics returns the complete version contract without reporting fields or forwarded credentials", async () => {
@@ -699,4 +700,184 @@ test("future generatedAt within five minutes is accepted and clamped to now whil
   const response = await rejected(request());
   assert.equal(response.status, 503);
   assert.equal(calls, 1, "timestamps beyond the five-minute clock-skew window are not retried");
+});
+
+function memoryCache() {
+  const entries = new Map<string, { body: string; maxAge: number }>();
+  const writes: Promise<unknown>[] = [];
+  const cache = createVersionCache(
+    async () => ({
+      async match(key) {
+        const entry = entries.get(key.url);
+        return entry ? new Response(entry.body, { status: 200 }) : undefined;
+      },
+      async put(key, value) {
+        const maxAge = Number(/max-age=(\d+)/.exec(value.headers.get("cache-control") ?? "")?.[1]);
+        entries.set(key.url, { body: await value.text(), maxAge });
+      },
+    }),
+    (work) => writes.push(work),
+  );
+  return { cache, entries, writes };
+}
+
+test("a cold instance serves the stored last eligible result as stale during an outage", async () => {
+  let now = NOW;
+  const { cache, entries, writes } = memoryCache();
+  const warm = createHandler(
+    { now: () => now, fetch: async () => Response.json(metricsDocument()) },
+    undefined,
+    undefined,
+    () => cache,
+  );
+  const fresh = await warm(request());
+  assert.equal(fresh.status, 200);
+  assert.equal(
+    fresh.headers.get("cache-control"),
+    "public, max-age=0, s-maxage=3600, must-revalidate",
+    "the fallback store does not change the CDN policy",
+  );
+  assert.equal(fresh.headers.get("x-app-version-cache"), null);
+  await Promise.all(writes);
+  assert.equal(writes.length, 1);
+  const [stored] = entries.values();
+  assert.equal(stored?.maxAge, 86_400, "the entry lives until the 24-hour stale bound");
+  assert.equal((await warm(request())).status, 200);
+  assert.equal(writes.length, 1, "the same snapshot is stored once per instance");
+
+  now += 2 * 3_600_000;
+  const upstream = deferredUpstream();
+  const background: Promise<unknown>[] = [];
+  const cold = createHandler(
+    { now: () => now, fetch: upstream.fetch, waitUntil: (work) => background.push(work) },
+    undefined,
+    undefined,
+    () => cache,
+  );
+  const pending = cold(request());
+  assert.equal(await settles(pending), true, "a stored result must not wait for upstream");
+  const stale = await pending;
+  assert.equal(stale.status, 200);
+  assert.equal(stale.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await stale.json(), { ...versionFixture(), stale: true });
+  assert.equal(upstream.calls, 1);
+  assert.equal(background.length, 1, "the refresh outlives the response");
+  const generatedAt = new Date(now).toISOString();
+  upstream.complete(Response.json(metricsDocument("1.2.3", generatedAt)));
+  await Promise.all(background);
+  const refreshed = await cold(request());
+  assert.equal((await refreshed.json()).checked_at, generatedAt);
+  await Promise.all(writes);
+  assert.equal(writes.length, 2, "a newer snapshot replaces the stored result");
+
+  now += 25 * 3_600_000;
+  const expired = createHandler(
+    { now: () => now, fetch: async () => new Response(null, { status: 503 }) },
+    undefined,
+    undefined,
+    () => cache,
+  );
+  assert.equal((await expired(request())).status, 503, "no result past 24 hours is served");
+});
+
+test("a cold instance keeps the previous eligible release while the newest one is too young", async () => {
+  let now = NOW;
+  const { cache, writes } = memoryCache();
+  const warm = createHandler(
+    { now: () => now, fetch: async () => Response.json(metricsDocument()) },
+    undefined,
+    undefined,
+    () => cache,
+  );
+  assert.equal((await warm(request())).status, 200);
+  await Promise.all(writes);
+  now += 1_800_000;
+  const document = metricsDocument("1.2.4", new Date(now).toISOString());
+  document.github.dalo.release.publishedAt = new Date(now - 900_000).toISOString();
+  const cold = createHandler(
+    { now: () => now, fetch: async () => Response.json(document) },
+    undefined,
+    undefined,
+    () => cache,
+  );
+  const previous = await cold(request());
+  assert.equal(previous.status, 200);
+  assert.deepEqual(await previous.json(), versionFixture());
+  const uncached = createHandler({ now: () => now, fetch: async () => Response.json(document) });
+  assert.equal(
+    (await uncached(request())).status,
+    503,
+    "without a store the release is unavailable",
+  );
+});
+
+test("the newer of the in-memory and stored results answers", async () => {
+  let now = NOW;
+  const { cache, writes } = memoryCache();
+  let document = metricsDocument();
+  const background: Promise<unknown>[] = [];
+  const older = createHandler(
+    {
+      now: () => now,
+      fetch: async () => Response.json(document),
+      waitUntil: (work) => background.push(work),
+    },
+    undefined,
+    undefined,
+    () => cache,
+  );
+  assert.equal((await older(request())).status, 200);
+  await Promise.all(writes);
+  now += 2 * 3_600_000;
+  const generatedAt = new Date(now - 3_600_000 - 60_000).toISOString();
+  document = metricsDocument("1.2.3", generatedAt);
+  const other = createHandler(
+    { now: () => now, fetch: async () => Response.json(document) },
+    undefined,
+    undefined,
+    () => cache,
+  );
+  const otherBody = await (await other(request())).json();
+  assert.equal(otherBody.checked_at, generatedAt);
+  await Promise.all(writes);
+  // The first instance still holds its older stale snapshot in memory, and its
+  // background refresh fails; another instance stored a newer stale result.
+  document = { ...document, schema: 2 } as unknown as typeof document;
+  const response = await older(request());
+  const body = await response.json();
+  assert.equal(body.stale, true);
+  assert.equal(body.checked_at, generatedAt);
+  assert.equal(response.headers.get("x-app-version-cache"), null);
+  await Promise.all(background);
+});
+
+test("with edge reuse, a stale stored result is a cache hit and a fresh one skips the resolver", async () => {
+  let now = NOW;
+  const { cache, writes } = memoryCache();
+  let upstream = 0;
+  const handle = (fail = false) =>
+    createHandler(
+      {
+        now: () => now,
+        fetch: async () => {
+          upstream++;
+          return fail ? new Response(null, { status: 503 }) : Response.json(metricsDocument());
+        },
+      },
+      undefined,
+      () => cache,
+    );
+  const first = await handle()(request());
+  assert.equal(first.headers.get("x-app-version-cache"), "MISS");
+  assert.equal(first.headers.get("cache-control"), "no-cache");
+  await Promise.all(writes);
+  const hit = await handle()(request());
+  assert.equal(hit.headers.get("x-app-version-cache"), "HIT");
+  assert.equal(upstream, 1);
+  now += 2 * 3_600_000;
+  const stale = await handle(true)(request());
+  assert.equal(stale.status, 200);
+  assert.equal(stale.headers.get("x-app-version-cache"), "HIT");
+  assert.equal(stale.headers.get("cache-control"), "no-store");
+  assert.equal((await stale.json()).stale, true);
 });

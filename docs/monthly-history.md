@@ -99,9 +99,12 @@ When explicitly enabled with [separate publication consent](public-usage-consent
 it independently screens the permitted public population and exposes only fixed month/tool/stream/metric/mode
 series and observation totals rounded down to multiples of ten. It exposes no
 unique counts, command/version/system breakdowns, installation or project IDs,
-credentials, or raw rows. Unavailable totals are null. Responses use `no-store`;
-consumers must replace an entire current snapshot and preserve gaps, rather
-than append old values or turn a missing response into zero.
+credentials, or raw rows. Unavailable totals are null. Successful responses
+may be cached for five minutes. If the database fails, an instance serves the
+last good response it read within the past 24 hours, with a one-minute cache
+lifetime, instead of `503`; a `404` discards that retained response. Errors use
+`no-store`. Consumers must replace an entire current snapshot and preserve
+gaps, rather than append old values or turn a missing response into zero.
 
 ## Activation and recovery
 

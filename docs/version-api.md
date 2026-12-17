@@ -42,9 +42,11 @@ A release must be at least one hour old before it becomes eligible. This allows
 normal downstream publication to catch up without maintaining independent
 registry feeds. It is not a guarantee of npm, Homebrew, Cargo, Nix, or Debian
 availability, nor an asset/signature verification. If the latest release is too
-young, a retained eligible result may be served as described below. A cold
-instance returns `503` until an eligible release is available; it does not scan
-older releases or fabricate a previous version.
+young, the last eligible result keeps answering, from instance memory or from
+the edge cache described below, until its own 24-hour bound. A cold instance
+without such a stored result returns `503` until an eligible release is
+available; the service does not scan older releases or fabricate a previous
+version.
 
 The snapshot must have a `generatedAt` younger than 24 hours and at most five
 minutes ahead of the service clock, and the release cannot have been published
@@ -149,13 +151,21 @@ returned. Errors and stale responses must not receive an extra CDN freshness
 window. The minimum release age, snapshot/CDN caching, and the client's own hourly
 check interval add delay; there is no one-hour end-to-end guarantee.
 
-The initial last-success cache and concurrent-refresh coalescing are bounded
-to catalog entries in one service instance. They are not durable or shared
-between Bunny isolates. Cold starts and eviction remove stale fallback; an
-outage then returns `503`. With service statistics enabled, the before-cache
-handler stores fresh release metadata in Bunny's Cache API with a TTL bounded
-by the original snapshot time. It returns `Cache-Control: no-cache` so each
-request re-enters the handler. Release resolution does not require PlanetScale, a second
+The in-memory last-success result and concurrent-refresh coalescing are
+bounded to catalog entries in one service instance. To bridge cold starts and
+eviction, the handler also stores the last eligible result per host and route
+in Bunny's Cache API, with a TTL that ends 24 hours after the original snapshot
+time. An instance prefers the newer of its in-memory and stored results. A cold
+instance with a stored result answers at once (with `stale: true` once that
+result is an hour old) and refreshes in the background, as above; only a cold
+instance without one waits for the lookup or, during an outage, returns `503`.
+Each instance stores a given snapshot once. The Cache API is regional and best
+effort: eviction, a zone purge, or a new region can still leave nothing stored.
+Without service statistics, the stored result is used only when memory has no
+fresh result, and the response cache policy is unchanged. With service
+statistics enabled, the before-cache handler also reuses a fresh stored result
+directly and returns `Cache-Control: no-cache` so each request re-enters the
+handler. Release resolution does not require PlanetScale, a second
 release feed, or client reporting state. Separately enabled background service
 statistics may persist shared request counters in PlanetScale; they cannot
 block release resolution or change its response. A cold
@@ -210,7 +220,10 @@ registration and handler behavior, not Bunny's infrastructure.
 Node is pinned in [.node-version](../.node-version). pnpm and dependencies are
 pinned in [package.json](../package.json) and [pnpm-lock.yaml](../pnpm-lock.yaml).
 The build uses the installed SDK's `esm-bunny` entry, packages its MIT notice,
-and rejects external imports. No dependency installation scripts are required.
+and rejects external imports. It minifies the bundle, keeps dependency license
+comments at its end, and defers telemetry, reporting, and storage code until
+their first use, so a cold instance evaluates only the update path before it
+answers a version request. No dependency installation scripts are required.
 The SDK's internal entry path is a deliberate version-specific build dependency;
 an SDK upgrade must pass the bundle check and live deployment probe again.
 

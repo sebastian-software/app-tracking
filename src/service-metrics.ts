@@ -48,24 +48,50 @@ export function observeVersion(
   }
 }
 
+export const MAX_PENDING_SERVICE_METRICS = 8;
+const NOTICE_INTERVAL_MS = 60_000;
+
 export function createServiceMetrics(
-  storage: () => ServiceMetricsStorage | undefined,
+  storage: () => ServiceMetricsStorage | undefined | Promise<ServiceMetricsStorage | undefined>,
   waitUntil: (work: Promise<unknown>) => void,
   writeFailed: () => void = () => {},
+  // Receives the number of observations dropped since the last notice, at most
+  // once a minute, so bursts or a slow database show up as undercounting.
+  observationsDropped: (count: number) => void = () => {},
+  now: () => number = Date.now,
 ): VersionObserver {
   let pending = 0;
   let nextFailureNotice = 0;
+  let dropped = 0;
+  let nextDropNotice = 0;
+  const reportDropped = () => {
+    const current = now();
+    if (dropped === 0 || current < nextDropNotice) return;
+    nextDropNotice = current + NOTICE_INTERVAL_MS;
+    const count = dropped;
+    dropped = 0;
+    try {
+      observationsDropped(count);
+    } catch {
+      // A diagnostic must not change update availability.
+    }
+  };
   return (observation) => {
     // Bound optional work during an outage. There is no request-level queue or
     // retry: an unknown commit outcome must not be counted twice.
-    if (pending >= 8) return;
+    if (pending >= MAX_PENDING_SERVICE_METRICS) {
+      dropped++;
+      reportDropped();
+      return;
+    }
     pending++;
     const work = Promise.resolve()
-      .then(() => storage()?.countVersionRequest(observation, AbortSignal.timeout(1000)))
+      .then(() => storage())
+      .then((target) => target?.countVersionRequest(observation, AbortSignal.timeout(1000)))
       .catch(() => {
-        const now = Date.now();
-        if (now < nextFailureNotice) return;
-        nextFailureNotice = now + 60_000;
+        const current = now();
+        if (current < nextFailureNotice) return;
+        nextFailureNotice = current + NOTICE_INTERVAL_MS;
         try {
           writeFailed();
         } catch {
@@ -74,6 +100,9 @@ export function createServiceMetrics(
       })
       .finally(() => {
         pending--;
+        // Report drops that accumulated during a quiet notice window once the
+        // window has passed, without waiting for the next overflow.
+        reportDropped();
       });
     waitUntil(work);
   };

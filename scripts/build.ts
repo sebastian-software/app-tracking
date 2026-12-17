@@ -28,6 +28,10 @@ for (const [name, entry] of [
     platform: "browser",
     conditions: ["browser"],
     target: "es2022",
+    // Each cold isolate parses the whole script before it answers. Minify it,
+    // but keep the dependencies' license comments at the end of the file.
+    minify: true,
+    legalComments: "eof",
     define: { __APP_REVISION__: JSON.stringify(revision) },
     alias: { "@bunny.net/edgescript-sdk": sdk },
     banner: {
