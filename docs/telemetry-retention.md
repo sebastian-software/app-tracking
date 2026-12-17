@@ -119,8 +119,9 @@ separately authorized private aggregate endpoint. Exact small cells are private
 controller reporting, not anonymous/public exports. Separately permitted [monthly history](monthly-history.md) has a selected
 24-month horizon and default-disabled persistence/public switches; production
 gates were enabled on October 28, 2026 (see the
-[current activation state](evidence/2026-10-28-additional-permissions.md#current-activation-state)); #13 and #14 verified the first finalized
-history month and public projection. Existing usage grants do not include this additional scope. The 90-day
+[current activation state](evidence/2026-10-28-additional-permissions.md#current-activation-state)). #13 and #14 delivered the
+[month checks](monthly-history.md#verify-a-public-month); the first finalized
+month's verification receipt is not recorded here yet. Existing usage grants do not include this additional scope. The 90-day
 detail policy is unchanged.
 
 ## Primary evidence checked 2026-10-23
