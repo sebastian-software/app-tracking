@@ -658,7 +658,11 @@ impl Client {
     ) -> Result<(Status, Option<UsageBlock>), Error> {
         let store = self.inspect_with_save(save)?;
         let state = store.as_ref().map(|s| &s.state);
-        Ok((self.status_of(state), self.usage_block_of(state)))
+        let block = self.usage_block_of(state);
+        let mut status = self.status_of(state);
+        // One eligibility decision, so a clock tick can't split the two.
+        status.collect_opt_in = block.is_none();
+        Ok((status, block))
     }
 
     /// The block an explicit enable can't lift by agreeing. Unlike the status

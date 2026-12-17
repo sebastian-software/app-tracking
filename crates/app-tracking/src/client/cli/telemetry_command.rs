@@ -810,8 +810,15 @@ pub(super) fn execute_telemetry_with_dry_run(
         return Err(Error::Configuration.into());
     }
     // Every action except `enable-ci` can fall back to personal state, which
-    // needs a resolvable private root.
+    // needs a resolvable private root. In CI, `enable` and `profile` first
+    // explain why they don't apply there.
+    let ci_only_explains = is_ci_environment()
+        && matches!(
+            action,
+            TelemetryAction::Enable { .. } | TelemetryAction::Profile(_)
+        );
     if action != TelemetryAction::EnableCi
+        && !ci_only_explains
         && config.resolved_state_root().is_none()
         && !(is_ci_environment() && config.ci_client().is_ok())
     {

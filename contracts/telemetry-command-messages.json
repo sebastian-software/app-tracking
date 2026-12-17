@@ -31,7 +31,7 @@
     "profile_busy": "  Cross-tool profile linking: unavailable (shared profile lock is busy; if no other tool is running, remove the stale profile.lock directory in the shared profile root)",
     "profile_ci": "  Cross-tool profile linking: not available in CI",
     "service_statistics_on": "  Update-check statistics: on",
-    "service_statistics_on_with_pair": "  Update-check statistics: on, including a repository-device hash",
+    "service_statistics_on_with_pair": "  Update-check statistics: on, may include a repository-device hash",
     "service_statistics_off": "  Update-check statistics: off",
     "service_statistics_details": "    Update checks send the tool version, OS, CI flag, and Node.js major where available, for aggregate counts.\n    Turn off with APP_TRACKING_SERVICE_STATISTICS=0, DO_NOT_TRACK=1, or `{command} disable`.",
     "ci": "  Environment: CI detected",
@@ -139,7 +139,7 @@
       "steps": [
         {
           "argv": ["status"],
-          "output": "Telemetry status for dalo:\n  Usage reporting: off (not enabled)\n  Local queue: 0 open dimension(s), 0 queued batch(es), 0 dropped\n  Monthly history: undecided (pending sync: false)\n  Public usage totals: undecided (pending sync: false)\n  Cross-tool profile linking: undecided (pending sync: false, reset pending: false)\n  Update-check statistics: on, including a repository-device hash\n    Update checks send the tool version, OS, CI flag, and Node.js major where available, for aggregate counts.\n    Turn off with APP_TRACKING_SERVICE_STATISTICS=0, DO_NOT_TRACK=1, or `dalo telemetry disable`.\n  Manage with `dalo telemetry enable`, `dalo telemetry disable`, `dalo telemetry preview`, or `dalo telemetry delete`."
+          "output": "Telemetry status for dalo:\n  Usage reporting: off (not enabled)\n  Local queue: 0 open dimension(s), 0 queued batch(es), 0 dropped\n  Monthly history: undecided (pending sync: false)\n  Public usage totals: undecided (pending sync: false)\n  Cross-tool profile linking: undecided (pending sync: false, reset pending: false)\n  Update-check statistics: on, may include a repository-device hash\n    Update checks send the tool version, OS, CI flag, and Node.js major where available, for aggregate counts.\n    Turn off with APP_TRACKING_SERVICE_STATISTICS=0, DO_NOT_TRACK=1, or `dalo telemetry disable`.\n  Manage with `dalo telemetry enable`, `dalo telemetry disable`, `dalo telemetry preview`, or `dalo telemetry delete`."
         },
         {
           "argv": ["enable"],

@@ -3742,6 +3742,38 @@ test("Node enable-ci explains vetoes instead of a configuration error", async ()
   assert.ok(expected.includes("`dalo telemetry enable-ci`"));
 });
 
+test("Node CI explanations win over a missing state root", async () => {
+  const { runTelemetryCommand } = require(installed);
+  const config = {
+    tool: "dalo",
+    version: "1.4.2",
+    commandName: "dalo telemetry",
+    purpose: "Help.",
+    origin: "http://127.0.0.1:1",
+    offline: true,
+    interactive: false,
+  };
+  const noRoot = Object.fromEntries(
+    ["HOME", "XDG_STATE_HOME", "LOCALAPPDATA", "APPDATA", "USERPROFILE"].map((key) => [
+      key,
+      undefined,
+    ]),
+  );
+  await withTelemetryEnv({ ...noRoot, CI: "1" }, async () => {
+    for (const key of Object.keys(noRoot)) delete process.env[key];
+    await assert.rejects(runTelemetryCommand(config, ["enable", "--accept"]), (error) => {
+      assert.ok(error.message.includes("`dalo telemetry enable-ci`"), error.message);
+      return true;
+    });
+    await assert.rejects(runTelemetryCommand(config, ["profile", "enable", "--accept"]), {
+      message: telemetryMessagesContract.messages.profile_ci,
+    });
+    await assert.rejects(runTelemetryCommand(config, ["status"]), {
+      message: telemetryMessagesContract.errors.state_root,
+    });
+  });
+});
+
 test("Node runTelemetryCommand never opens a consent dialog for JSON output", async () => {
   const root = await fs.mkdtemp(join(fixture, "telemetry-json-tty-"));
   const config = {

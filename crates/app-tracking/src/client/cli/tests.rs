@@ -2067,6 +2067,59 @@ fn enable_ci_explains_vetoes() {
 }
 
 #[test]
+fn ci_explanations_win_over_a_missing_state_root() {
+    const GUARD_ENV: &str = "APP_TRACKING_TEST_CI_NO_ROOT";
+    if std::env::var_os(GUARD_ENV).is_some() {
+        let config = HostedCliConfig::new("dalo", "1.4.2", "dalo telemetry", "Help.")
+            .with_origin("http://127.0.0.1:1")
+            .with_offline(true)
+            .with_interactive(false);
+        assert_eq!(config.resolved_state_root(), None);
+        let enable = execute_telemetry(
+            &config,
+            TelemetryAction::Enable { accept: true },
+            OutputMode::Human,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(enable.contains("`dalo telemetry enable-ci`"), "{enable}");
+        let profile = execute_telemetry(
+            &config,
+            TelemetryAction::Profile(ProfileAction::Enable { accept: true }),
+            OutputMode::Human,
+        )
+        .unwrap_err();
+        assert_eq!(profile.to_string(), super::messages::message("profile_ci"));
+        let status =
+            execute_telemetry(&config, TelemetryAction::Status, OutputMode::Human).unwrap_err();
+        assert_eq!(status.to_string(), super::messages::error("state_root"));
+        return;
+    }
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args([
+        "--exact",
+        "client::cli::tests::ci_explanations_win_over_a_missing_state_root",
+    ]);
+    for key in CLEAN_ENVIRONMENT.iter().chain(&[
+        "HOME",
+        "XDG_STATE_HOME",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "USERPROFILE",
+    ]) {
+        cmd.env_remove(key);
+    }
+    cmd.env(GUARD_ENV, "1").env("CI", "1");
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn json_output_never_opens_a_consent_dialog() {
     let config =
         HostedCliConfig::new("dalo", "1.4.2", "dalo telemetry", "Help.").with_interactive(true);

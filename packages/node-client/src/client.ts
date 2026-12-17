@@ -286,7 +286,12 @@ export class Client {
             false,
             (stored) => {
               const state = this.#inspect(stored);
-              return { status: this.#statusOf(state), blockedBy: this.#usageBlock(state) };
+              const blockedBy = this.#usageBlock(state);
+              // One eligibility decision, so a clock tick can't split the two.
+              return {
+                status: { ...this.#statusOf(state), collectOptIn: blockedBy === null },
+                blockedBy,
+              };
             },
             false,
             false,
