@@ -258,8 +258,8 @@ released v1 behavior.
   `Cache` error instead of blocking or being trusted. Rust additionally creates
   its cache directory with mode 0700, applies the ancestor check above, rejects
   a symlinked or other-user cache directory, opens its OS lock with the same
-  private-file checks, and narrows a lock file that an earlier release created
-  with the default umask to 0600 unless the lock has other hard links. Rust tolerates an existing cache directory
+  private-file checks, and replaces a lock file that an earlier release created
+  with the default umask with a new private one. Rust tolerates an existing cache directory
   that is group-writable by its owner, because the cache directory is the
   host's cache root and user-private-group systems create it with umask 002.
   Node's `node-updates-v1` directory is always created by the client with mode

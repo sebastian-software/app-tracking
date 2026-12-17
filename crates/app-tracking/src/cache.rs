@@ -58,7 +58,7 @@ impl Store {
         prepare_directory(dir)?;
         let lock_path = dir.join(format!("{name}.lock"));
         #[cfg(unix)]
-        restrict_legacy_lock(&lock_path)?;
+        replace_legacy_lock(&lock_path)?;
         let lock = crate::client::private_file(&lock_path, true).map_err(|_| Error::Cache)?;
         match lock.try_lock() {
             Ok(()) => Ok(Some(Self {
@@ -166,46 +166,33 @@ fn prepare_directory(dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Earlier releases created the lock with the default umask. Remove
-/// group/other permissions from such a lock when the current user owns it, so
-/// the private-file checks accept it instead of disabling update checks.
+/// Earlier releases created the lock with the default umask. Replace such a
+/// lock with a fresh private file instead of narrowing it: someone who could
+/// write the old inode may still hold a descriptor to it, and its content must
+/// never become trusted. Removing the entry never touches another file, even
+/// when the lock has other hard links.
 #[cfg(unix)]
-fn restrict_legacy_lock(path: &Path) -> Result<(), Error> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+fn replace_legacy_lock(path: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(_) => return Err(Error::Cache),
     };
-    let euid = rustix::process::geteuid().as_raw();
-    let regular_owned = |meta: &fs::Metadata| {
-        meta.is_file() && !meta.file_type().is_symlink() && meta.uid() == euid
-    };
-    if !regular_owned(&meta) {
+    if !meta.is_file()
+        || meta.file_type().is_symlink()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+    {
         return Err(Error::Cache);
     }
     if meta.permissions().mode() & 0o077 == 0 {
         return Ok(());
     }
-    // A hard link would extend the permission change to another file.
-    if meta.nlink() != 1 {
-        return Err(Error::Cache);
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(Error::Cache),
     }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
-        .open(path)
-        .map_err(|_| Error::Cache)?;
-    let opened = file.metadata().map_err(|_| Error::Cache)?;
-    if !regular_owned(&opened)
-        || opened.nlink() != 1
-        || opened.dev() != meta.dev()
-        || opened.ino() != meta.ino()
-    {
-        return Err(Error::Cache);
-    }
-    file.set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(|_| Error::Cache)
 }
 
 #[cfg(test)]

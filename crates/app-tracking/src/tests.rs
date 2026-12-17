@@ -614,24 +614,25 @@ fn dotted_cache_paths_check_every_ancestor() {
 
 #[cfg(unix)]
 #[test]
-fn hard_linked_legacy_locks_are_not_restricted() {
+fn hard_linked_legacy_locks_leave_the_other_file_alone() {
     let dir = tempfile::tempdir().unwrap();
     let cache = dir.path().join("cache");
     fs::create_dir(&cache).unwrap();
     let other = dir.path().join("other");
-    fs::write(&other, "").unwrap();
+    fs::write(&other, "unchanged").unwrap();
     set_mode(&other, 0o644);
-    fs::hard_link(&other, cache.join("dalo.npm.stable.lock")).unwrap();
-    assert!(matches!(
-        Store::claim(&cache, "dalo.npm.stable"),
-        Err(Error::Cache)
-    ));
+    let lock = cache.join("dalo.npm.stable.lock");
+    fs::hard_link(&other, &lock).unwrap();
+    assert!(Store::claim(&cache, "dalo.npm.stable").unwrap().is_some());
     assert_eq!(mode_of(&other), 0o644);
+    assert_eq!(fs::read_to_string(&other).unwrap(), "unchanged");
+    assert_eq!(mode_of(&lock), 0o600);
+    assert_eq!(fs::read(&lock).unwrap(), b"");
 }
 
 #[cfg(unix)]
 #[test]
-fn new_cache_directories_are_private_and_legacy_locks_are_restricted() {
+fn new_cache_directories_are_private_and_legacy_locks_are_replaced() {
     let dir = tempfile::tempdir().unwrap();
     let cache = dir.path().join("cache").join("ci");
     drop(Store::claim(&cache, "dalo.npm.stable").unwrap().unwrap());
@@ -639,16 +640,24 @@ fn new_cache_directories_are_private_and_legacy_locks_are_restricted() {
     assert_eq!(mode_of(&cache), 0o700);
     assert_eq!(mode_of(&cache.join("dalo.npm.stable.lock")), 0o600);
 
-    // Earlier releases created the lock with the default umask.
+    // Earlier releases created the lock with the default umask. It is
+    // replaced with a new, empty private file rather than narrowed.
+    use std::os::unix::fs::MetadataExt;
     let legacy = dir.path().join("legacy");
     fs::create_dir(&legacy).unwrap();
-    set_mode(&legacy, 0o755);
+    set_mode(&legacy, 0o775);
     let lock = legacy.join("dalo.npm.stable.lock");
-    fs::write(&lock, "").unwrap();
-    set_mode(&lock, 0o644);
+    fs::write(&lock, "{\"written\":\"by someone else\"}").unwrap();
+    set_mode(&lock, 0o664);
+    let old = fs::File::open(&lock).unwrap();
     assert!(Store::claim(&legacy, "dalo.npm.stable").unwrap().is_some());
     assert_eq!(mode_of(&lock), 0o600);
-    assert_eq!(mode_of(&legacy), 0o755);
+    assert_eq!(fs::read(&lock).unwrap(), b"");
+    assert_ne!(
+        fs::metadata(&lock).unwrap().ino(),
+        old.metadata().unwrap().ino()
+    );
+    assert_eq!(mode_of(&legacy), 0o775);
 }
 
 #[test]
