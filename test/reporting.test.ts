@@ -246,6 +246,18 @@ test("view contains no credential or usage and is independently gated", async ()
     "max-age=31536000; includeSubDomains",
   );
   assert.equal(shell.headers.get("cache-control"), "private, no-store");
+  for (const path of ["/admin?auth=failed", "/admin?auth=denied"])
+    assert.equal((await handler(new Request("https://example.test" + path))).status, 200, path);
+  for (const path of ["/admin/", "/admin?utm_source=newsletter", "/admin/?auth=failed"]) {
+    const redirect = await handler(new Request("https://example.test" + path));
+    assert.equal(redirect.status, 303, path);
+    assert.equal(redirect.headers.get("location"), "/admin", path);
+    assert.equal(redirect.headers.get("cache-control"), "private, no-store", path);
+  }
+  assert.equal(
+    (await handler(new Request("https://example.test/admin/", { method: "POST" }))).status,
+    404,
+  );
   const disabled = createService(() => undefined);
   assert.equal((await disabled(new Request("https://example.test/v1/admin/usage"))).status, 404);
   const service = createService(

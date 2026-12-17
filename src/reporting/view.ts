@@ -10,7 +10,7 @@ export const adminHTML = `<!doctype html>
 <p><a id="signin" class="signin" href="/admin/login">Continue with WorkOS</a></p>
 <p class="muted">Only approved maintainers can access this view.</p></section>
 <section id="workspace" hidden aria-label="Usage statistics">
-<form id="filters" class="filters"><label>Report<select id="source" aria-label="Report"><option value="legacy">Legacy CLI invocations</option><option value="events">Generic events</option><option value="history">Monthly history</option><option value="profiles">Cross-tool profiles</option><option value="service">Version requests</option></select></label>
+<form id="filters" class="filters" novalidate><label>Report<select id="source" aria-label="Report"><option value="legacy">Legacy CLI invocations</option><option value="events">Generic events</option><option value="history">Monthly history</option><option value="profiles">Cross-tool profiles</option><option value="service">Version requests</option></select></label>
 <label id="history-stream-filter" hidden>History stream<select id="history-stream" aria-label="History stream"><option value="legacy">Legacy CLI invocations</option><option value="events">Generic events</option></select></label>
 <label id="metric-filter" hidden>Metric<select id="metric" aria-label="Metric"><option value="cli.invocation">CLI invocations</option><option value="resource.download">Verified resource downloads</option><option value="language.use">Language-use observations</option></select></label>
 <label id="tool-filter">Tool<select id="tool" aria-label="Tool"><option value="all">All tools</option><option value="palamedes">Palamedes</option><option value="dalo">Dalo</option><option id="ardo-option" value="ardo" hidden disabled>Ardo</option><option id="ferriki-option" value="ferriki" hidden disabled>Ferriki</option></select></label>
@@ -86,6 +86,14 @@ export const adminJS = String.raw`
   const day = (date) => date.toISOString().slice(0,10);
   const addDay = (value, amount) => { const date = new Date(value + 'T00:00:00Z'); date.setUTCDate(date.getUTCDate() + amount); return day(date); };
   function range(days) { const today = day(new Date()); $('from').value = addDay(today, 1-days); $('through').value = today; }
+  class Notice extends Error {}
+  const unavailable='Statistics are unavailable. No zero values have been substituted.';
+  const validInput=(value,month)=>{
+    // Mirror the server's utcDay(): year 0000 parses in JavaScript but is rejected there.
+    if(!(month?/^\d{4}-(0[1-9]|1[0-2])$/:/^\d{4}-\d{2}-\d{2}$/).test(value) || value.startsWith('0000')) return false;
+    const date=new Date(value+(month?'-01':'')+'T00:00:00Z');
+    return !Number.isNaN(date.getTime()) && day(date).startsWith(value);
+  };
   function status(message, error = false) { $('status').textContent = message; $('status').classList.toggle('error', error); $('retry').hidden = !error; }
   function clear() {
     latest = undefined; historyResult = undefined; $('period').textContent = 'Usage overview';
@@ -94,6 +102,7 @@ export const adminJS = String.raw`
     $('profiles-total').textContent='';$('history-suppressed').textContent=''; $('snapshot').textContent = ''; $('command-count').textContent = ''; $('version-count').textContent = '';
     $('service-total').textContent = ''; $('service-empty').hidden = true; $('service-table').hidden = true; $('service-versions-panel').hidden = true; $('service-platforms-panel').hidden = true; $('service-context-panel').hidden = true; $('service-repository-devices-panel').hidden = true;
     $('coverage').hidden = true; $('empty').hidden = true; $('truncated').hidden = true; $('event-truncated').hidden = true;
+    status('');
   }
   async function signout() {
     pending?.abort(); clear(); $('workspace').hidden=true; $('login').hidden=false; $('signout').disabled=true; status('Signing out…');
@@ -124,7 +133,7 @@ export const adminJS = String.raw`
       label.textContent=item.value; count.textContent=format(item.count); count.className='number'; tr.append(label,count); $('systems').append(tr);
     }
   }
-  let historyResult;
+  let historyResult, dateInputs='date';
   const shiftMonth=(value,amount)=>{const date=new Date(value+'-01T00:00:00Z');date.setUTCMonth(date.getUTCMonth()+amount);return day(date).slice(0,7);};
   function monthRange(months=12) {const current=day(new Date()).slice(0,7);$('from').value=shiftMonth(current,-months);$('through').value=shiftMonth(current,-1);}
   function historyDetails() {
@@ -226,7 +235,17 @@ export const adminJS = String.raw`
     const events=$('source').value==='events'||(history&&$('history-stream').value==='events');
     $('history-stream-filter').hidden=!history;$('day-presets').hidden=history;$('month-presets').hidden=!history;
     const type=history?'month':'date';
-    if($('from').type!==type){$('from').type=type;$('through').type=type;if(history)monthRange();else range(30);}
+    // Browsers without a month picker render type=month as a text field, so track the mode here
+    // and give that fallback a visible format and a pattern for its validity state.
+    if(dateInputs!==type){
+      dateInputs=type;
+      for(const id of ['from','through']){
+        const input=$(id); input.type=type;
+        if(history){input.placeholder='YYYY-MM';input.pattern='[0-9]{4}-(0[1-9]|1[0-2])';}
+        else{input.removeAttribute('placeholder');input.removeAttribute('pattern');}
+      }
+      if(history)monthRange();else range(30);
+    }
     $('detail-report').hidden=history||profiles||service;$('history-panel').hidden=!history;$('profiles-panel').hidden=!profiles;
     $('service-panel').hidden=!service; $('usage-measurement').hidden=service;
     $('tool-filter').hidden=profiles;$('mode-filter').hidden=profiles||service;
@@ -299,22 +318,34 @@ export const adminJS = String.raw`
     const history=$('source').value==='history';
     const events=$('source').value==='events'||(history&&$('history-stream').value==='events');
     clear(); $('workspace').removeAttribute('aria-busy');
-    const invalidDate = ['from','through'].find(id => !$(id).validity.valid);
-    if(invalidDate) { status('Enter a valid '+(invalidDate==='from'?'From':'Through')+' '+(history?'month':'date')+'.',true); $('retry').hidden=true; $(invalidDate).focus(); return; }
+    for(const id of ['from','through']) $(id).removeAttribute('aria-invalid');
+    const invalidDate = ['from','through'].find(id => !$(id).validity.valid || !validInput($(id).value,history));
+    if(invalidDate) {
+      $(invalidDate).setAttribute('aria-invalid','true');
+      status('Enter a valid '+(invalidDate==='from'?'From':'Through')+' '+(history?'month (YYYY-MM)':'date')+'.',true); $('retry').hidden=true; $(invalidDate).focus(); return;
+    }
     if(events && $('tool').value!=='all' && !registeredMetrics[$('tool').value]?.includes($('metric').value)) {
       status('This tool has no registered measurements for the selected metric. Choose another tool or metric.',true); $('retry').hidden=true; return;
     }
-    const params=new URLSearchParams({from:$('from').value,until:history?shiftMonth($('through').value,1)+'-01':addDay($('through').value,1),tool:$('tool').value,mode:$('mode').value});
-    if(events)params.set('metric',$('metric').value);
-    if(profiles)params.delete('tool');
-    if(profiles||service)params.delete('mode');
-    if(history){params.set('from',$('from').value+'-01');params.set('until',shiftMonth($('through').value,1)+'-01');params.set('stream',$('history-stream').value);params.set('metric',events?$('metric').value:'cli.invocation');}
     const controller=new AbortController(); pending=controller;
     status('Loading statistics…');
     $('workspace').setAttribute('aria-busy','true');
     try {
-      const response=await fetch((service?'/v1/admin/service-requests?':profiles?'/v1/admin/profiles?':history?'/v1/admin/history?':events?'/v1/admin/events?':'/v1/admin/usage?')+params,{cache:'no-store',credentials:'same-origin',signal:controller.signal});
-      const result=await response.json();
+      const params=new URLSearchParams({from:$('from').value,until:history?shiftMonth($('through').value,1)+'-01':addDay($('through').value,1),tool:$('tool').value,mode:$('mode').value});
+      if(events)params.set('metric',$('metric').value);
+      if(profiles)params.delete('tool');
+      if(profiles||service)params.delete('mode');
+      if(history){params.set('from',$('from').value+'-01');params.set('stream',$('history-stream').value);params.set('metric',events?$('metric').value:'cli.invocation');}
+      let response;
+      try {
+        response=await fetch((service?'/v1/admin/service-requests?':profiles?'/v1/admin/profiles?':history?'/v1/admin/history?':events?'/v1/admin/events?':'/v1/admin/usage?')+params,{cache:'no-store',credentials:'same-origin',signal:controller.signal});
+      } catch {
+        // Browsers word network failures differently; none of them belong in the status line.
+        throw new Notice('Statistics are unavailable. Try again.');
+      }
+      // Gateways and CDNs can answer with HTML error pages, so only parse declared JSON.
+      const json=(response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase()==='application/json';
+      const result=json?await response.json().catch(()=>undefined):undefined;
       if(controller.signal.aborted) return;
       if(response.status===401 || response.status===403) {
         $('workspace').hidden=true; $('login').hidden=false; $('signout').hidden=response.status===401;
@@ -322,9 +353,18 @@ export const adminJS = String.raw`
         status(response.status===403 || reason==='denied'?'Your account does not have maintainer access. Contact your administrator.':reason==='failed'?'Sign-in could not be completed. Try again.':'Sign in to view usage statistics.');
         return;
       }
-      if(!response.ok) throw new Error(response.status===422?(service?'This period is outside the 24-month version request window. Choose a more recent period.':'This period is outside the 90-day detail window. Choose a more recent period.'):response.status===400?(history?'Choose a valid range of at most 24 whole months.':'Choose a valid date range of at most 90 days.'):'Statistics are unavailable. No zero values have been substituted.');
+      if(response.status===422) {
+        const retained=typeof result?.retained_from==='string'&&validInput(result.retained_from,false)?result.retained_from:undefined;
+        throw new Notice((service?'This period is outside the 24-month version request window.':history?'This period is outside the monthly history window.':'This period is outside the 90-day detail window.')
+          +(retained?' Data is available from '+retained+' (UTC). Choose a period that starts on or after that day.':' Choose a more recent period.'));
+      }
+      if(response.status===400) throw new Notice(history?'Choose a valid range of at most 24 whole months.':'Choose a valid date range of at most 90 days.');
+      if(!response.ok || !result || typeof result!=='object') throw new Notice(unavailable);
       if(service)renderService(result);else if(profiles)renderProfiles(result);else if(history)renderHistory(result);else render(result);
-    } catch(error) { if(!controller.signal.aborted) status(error.message==='Failed to fetch'?'Statistics are unavailable. Try again.':error.message,true); }
+    } catch(error) {
+      if(controller.signal.aborted) return;
+      clear(); status(error instanceof Notice?error.message:unavailable,true);
+    }
     finally { if(pending===controller) $('workspace').removeAttribute('aria-busy'); }
   }
   $('source').addEventListener('change',()=>{sourceControls();load();});
