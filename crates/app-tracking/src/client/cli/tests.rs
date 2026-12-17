@@ -1169,6 +1169,14 @@ fn stale_profile_lock_degrades_telemetry_status_with_recovery_hint() {
             execute_telemetry(&config, TelemetryAction::Status, OutputMode::Json).unwrap();
         let json: serde_json::Value = serde_json::from_str(&json_text).unwrap();
         assert_eq!(json["profile"]["decision"], "undecided");
+        // `profile enable` reports the lock instead of suggesting `--accept`.
+        let enable = execute_telemetry(
+            &config,
+            TelemetryAction::Profile(ProfileAction::Enable { accept: false }),
+            OutputMode::Human,
+        )
+        .unwrap_err();
+        assert_eq!(enable.to_string(), super::messages::error("busy"));
         std::fs::remove_dir(&lock).unwrap();
         return;
     }
@@ -2093,6 +2101,9 @@ fn ci_explanations_win_over_a_missing_state_root() {
         let status =
             execute_telemetry(&config, TelemetryAction::Status, OutputMode::Human).unwrap_err();
         assert_eq!(status.to_string(), super::messages::error("state_root"));
+        let sync =
+            execute_telemetry(&config, TelemetryAction::Sync, OutputMode::Human).unwrap_err();
+        assert_eq!(sync.to_string(), super::messages::error("offline"));
         return;
     }
     let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());

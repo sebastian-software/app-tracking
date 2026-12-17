@@ -811,12 +811,13 @@ pub(super) fn execute_telemetry_with_dry_run(
     }
     // Every action except `enable-ci` can fall back to personal state, which
     // needs a resolvable private root. In CI, `enable` and `profile` first
-    // explain why they don't apply there.
-    let ci_only_explains = is_ci_environment()
+    // explain why they don't apply there, and offline `sync` says it's offline.
+    let ci_only_explains = (is_ci_environment()
         && matches!(
             action,
             TelemetryAction::Enable { .. } | TelemetryAction::Profile(_)
-        );
+        ))
+        || (config.offline && action == TelemetryAction::Sync);
     if action != TelemetryAction::EnableCi
         && !ci_only_explains
         && config.resolved_state_root().is_none()
@@ -1301,7 +1302,7 @@ fn execute_profile(
                     messages::message("profile_root_unavailable").into(),
                 ));
             }
-            if client.profile_reset_pending_v2().unwrap_or(false) {
+            if client.profile_reset_pending_v2()? {
                 return Err(usage_error(
                     messages::message("profile_reset_pending"),
                     &[("command", &config.command_name)],

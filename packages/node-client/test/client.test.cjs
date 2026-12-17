@@ -3742,7 +3742,7 @@ test("Node enable-ci explains vetoes instead of a configuration error", async ()
   assert.ok(expected.includes("`dalo telemetry enable-ci`"));
 });
 
-test("Node CI explanations win over a missing state root", async () => {
+test("Node CI and offline explanations win over a missing state root", async () => {
   const { runTelemetryCommand } = require(installed);
   const config = {
     tool: "dalo",
@@ -3771,6 +3771,43 @@ test("Node CI explanations win over a missing state root", async () => {
     await assert.rejects(runTelemetryCommand(config, ["status"]), {
       message: telemetryMessagesContract.errors.state_root,
     });
+    await assert.rejects(runTelemetryCommand(config, ["sync"]), {
+      message: telemetryMessagesContract.errors.offline,
+    });
+  });
+});
+
+test("Node profile enable reports a stale profile lock instead of suggesting --accept", async () => {
+  const { runTelemetryCommand } = require(installed);
+  const root = await fs.mkdtemp(join(fixture, "telemetry-profile-lock-"));
+  const config = {
+    tool: "dalo",
+    version: "1.4.2",
+    commandName: "dalo telemetry",
+    purpose: "Help.",
+    origin: "http://127.0.0.1:1",
+    stateRoot: join(root, "state"),
+    sharedProfileRoot: join(root, "shared"),
+    offline: true,
+    interactive: false,
+  };
+  await withTelemetryEnv({}, async () => {
+    await runTelemetryCommand(config, ["enable", "--accept"]);
+    await runTelemetryCommand(config, ["profile", "enable", "--accept"]);
+    const lock = join(
+      config.sharedProfileRoot,
+      "profiles-v2",
+      createHash("sha256").update(config.origin).digest("hex"),
+      "profile.lock",
+    );
+    await fs.mkdir(lock);
+    try {
+      await assert.rejects(runTelemetryCommand(config, ["profile", "enable"]), {
+        message: telemetryMessagesContract.errors.busy,
+      });
+    } finally {
+      await fs.rmdir(lock);
+    }
   });
 });
 
