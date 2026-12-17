@@ -522,14 +522,25 @@ fn permissive_cache_entries_and_directories_are_rejected() {
     assert!(matches!(check_without_blocking(c), Err(Error::Cache)));
     assert!(!shared.join("dalo.npm.stable.lock").exists());
 
-    // The cache directory itself must not be a symlink.
+    // The cache directory itself must not be a symlink, however it is spelled.
     let dir = tempfile::tempdir().unwrap();
     let real = dir.path().join("real");
     fs::create_dir(&real).unwrap();
     let link = dir.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    let c = client("http://127.0.0.1:1", &link, "1.0.0");
-    assert!(matches!(check_without_blocking(c), Err(Error::Cache)));
+    let mut spellings = vec![link.clone(), link.join(".")];
+    let mut trailing = link.clone().into_os_string();
+    trailing.push("/");
+    spellings.push(trailing.into());
+    for spelling in spellings {
+        let c = client("http://127.0.0.1:1", &spelling, "1.0.0");
+        assert!(
+            matches!(check_without_blocking(c), Err(Error::Cache)),
+            "{}",
+            spelling.display()
+        );
+    }
+    assert!(!real.join("dalo.npm.stable.lock").exists());
 }
 
 #[cfg(unix)]
@@ -555,6 +566,44 @@ fn symlinked_ancestors_are_checked_where_they_resolve() {
             .unwrap()
             .is_some()
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn links_reached_through_a_link_target_are_checked() {
+    // `alias` resolves through `open/hop`, which anyone could replace because
+    // `open` is world-writable, even though it ends in a private directory.
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("private");
+    fs::create_dir(&private).unwrap();
+    let open = dir.path().join("open");
+    fs::create_dir(&open).unwrap();
+    std::os::unix::fs::symlink(&private, open.join("hop")).unwrap();
+    set_mode(&open, 0o777);
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(open.join("hop"), &alias).unwrap();
+    assert!(matches!(
+        Store::claim(&alias.join("cache"), "dalo.npm.stable"),
+        Err(Error::Cache)
+    ));
+    assert!(!private.join("cache").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn hard_linked_legacy_locks_are_not_restricted() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    let other = dir.path().join("other");
+    fs::write(&other, "").unwrap();
+    set_mode(&other, 0o644);
+    fs::hard_link(&other, cache.join("dalo.npm.stable.lock")).unwrap();
+    assert!(matches!(
+        Store::claim(&cache, "dalo.npm.stable"),
+        Err(Error::Cache)
+    ));
+    assert_eq!(mode_of(&other), 0o644);
 }
 
 #[cfg(unix)]

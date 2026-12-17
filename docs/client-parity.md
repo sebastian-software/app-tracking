@@ -243,10 +243,12 @@ released v1 behavior.
 - **Durability and Unix path hardening:** Both clients fsync update cache writes
   and parent directories on Unix, and durable `state.json` writes fsync their
   parent directory on Unix. Rust verifies current-user ownership (`geteuid`) on
-  private state directories/files and rejects shared writable ancestor
-  directories on Unix unless they are sticky and owned by root or the current
-  user; symlinked ancestors must belong to root or the current user, and the
-  directories they resolve to pass the same check. Rust also maps update-worker
+  private state directories/files and checks every ancestor directory on Unix:
+  a world-writable ancestor must be sticky and owned by root or the current
+  user, and a group-writable ancestor must be owned by root or the current
+  user. Every symlink met while resolving the path, including links inside
+  another link's target, must belong to root or the current user, and the
+  directories it resolves through pass the same check. Rust also maps update-worker
   spawn failures to `Error::Background`, and preserves error categories in
   `handle_internal_workers` and `handle_legacy_worker`.
 - **Update cache entries:** Both clients read the update cache only from a
@@ -257,7 +259,7 @@ released v1 behavior.
   its cache directory with mode 0700, applies the ancestor check above, rejects
   a symlinked or other-user cache directory, opens its OS lock with the same
   private-file checks, and narrows a lock file that an earlier release created
-  with the default umask to 0600. Rust tolerates an existing cache directory
+  with the default umask to 0600 unless the lock has other hard links. Rust tolerates an existing cache directory
   that is group-writable by its owner, because the cache directory is the
   host's cache root and user-private-group systems create it with umask 002.
   Node's `node-updates-v1` directory is always created by the client with mode

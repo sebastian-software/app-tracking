@@ -445,47 +445,89 @@ fn ancestor_is_safe(mode: u32, uid: u32, euid: u32) -> bool {
     !(group_writable && !trusted)
 }
 
+/// Check every directory that resolving the parent of `path` passes through,
+/// following symlinks the way the kernel does.
+///
+/// Each directory must pass `ancestor_is_safe`. Each symlink on the way,
+/// including links reached through another link's target, must belong to root
+/// or the current user, so nobody else can repoint it. System links such as
+/// macOS `/var` -> `private/var` and `/tmp` -> `private/tmp` qualify. The walk
+/// stops at the first component that does not exist yet.
 #[cfg(unix)]
 pub(crate) fn check_parent_safety(path: &Path) -> Result<(), Error> {
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::path::Component;
+    const MAX_LINKS: usize = 40;
+
+    let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(());
+    };
     let euid = rustix::process::geteuid().as_raw();
-    let mut deepest_existing = None;
-    let mut saw_symlink = false;
-    for ancestor in path.ancestors().skip(1) {
-        if ancestor.as_os_str().is_empty() {
-            break;
+    let check_directory = |meta: &fs::Metadata| {
+        if ancestor_is_safe(meta.permissions().mode(), meta.uid(), euid) {
+            Ok(())
+        } else {
+            Err(Error::State)
         }
-        let Ok(meta) = fs::symlink_metadata(ancestor) else {
+    };
+    let root = Path::new("/");
+    // `None` marks a step back to the root for an absolute target.
+    let mut pending: VecDeque<Option<OsString>> = VecDeque::new();
+    let push_front = |pending: &mut VecDeque<Option<OsString>>, path: &Path| {
+        let mut parts = Vec::new();
+        for component in path.components() {
+            match component {
+                Component::RootDir | Component::Prefix(_) => parts.push(None),
+                Component::CurDir => {}
+                Component::ParentDir => parts.push(Some(OsString::from(".."))),
+                Component::Normal(name) => parts.push(Some(name.to_owned())),
+            }
+        }
+        for part in parts.into_iter().rev() {
+            pending.push_front(part);
+        }
+    };
+    let mut resolved = if parent.is_absolute() {
+        root.to_path_buf()
+    } else {
+        // `getcwd` already returns a resolved path.
+        std::env::current_dir().map_err(|_| Error::State)?
+    };
+    for ancestor in resolved.ancestors() {
+        check_directory(&fs::symlink_metadata(ancestor).map_err(|_| Error::State)?)?;
+    }
+    push_front(&mut pending, parent);
+    let mut links = 0;
+    while let Some(part) = pending.pop_front() {
+        let Some(name) = part else {
+            resolved = root.to_path_buf();
             continue;
         };
-        deepest_existing.get_or_insert(ancestor);
-        if meta.file_type().is_symlink() {
-            // System links such as macOS `/var` -> `private/var` are expected.
-            // Accept a link only when no other user can repoint it; its target
-            // is checked below.
-            if !trusted_owner(meta.uid(), euid) {
-                return Err(Error::State);
-            }
-            saw_symlink = true;
+        if name == ".." {
+            resolved.pop();
             continue;
         }
-        if !ancestor_is_safe(meta.permissions().mode(), meta.uid(), euid) {
-            return Err(Error::State);
-        }
-    }
-    if saw_symlink {
-        // Apply the same rules to the directories the links resolve to.
-        let resolved = deepest_existing
-            .and_then(|ancestor| fs::canonicalize(ancestor).ok())
-            .ok_or(Error::State)?;
-        for ancestor in resolved.ancestors() {
-            let meta = fs::symlink_metadata(ancestor).map_err(|_| Error::State)?;
-            if meta.file_type().is_symlink()
-                || !ancestor_is_safe(meta.permissions().mode(), meta.uid(), euid)
-            {
+        let candidate = resolved.join(&name);
+        let Ok(meta) = fs::symlink_metadata(&candidate) else {
+            // Not created yet; the caller creates the rest privately.
+            break;
+        };
+        if meta.file_type().is_symlink() {
+            links += 1;
+            if links > MAX_LINKS || !trusted_owner(meta.uid(), euid) {
                 return Err(Error::State);
             }
+            let target = fs::read_link(&candidate).map_err(|_| Error::State)?;
+            push_front(&mut pending, &target);
+            continue;
         }
+        if !meta.is_dir() {
+            return Err(Error::State);
+        }
+        check_directory(&meta)?;
+        resolved = candidate;
     }
     Ok(())
 }

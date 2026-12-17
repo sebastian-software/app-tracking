@@ -54,6 +54,7 @@ impl Drop for Store {
 
 impl Store {
     pub fn claim(dir: &Path, name: &str) -> Result<Option<Self>, Error> {
+        let dir = &normalize(dir)?;
         prepare_directory(dir)?;
         let lock_path = dir.join(format!("{name}.lock"));
         #[cfg(unix)]
@@ -110,6 +111,16 @@ impl Store {
             .and_then(|dir| dir.sync_all())
             .map_err(|_| Error::Cache)?;
         Ok(())
+    }
+}
+
+/// Drop trailing separators and `.` components, which would make `lstat`
+/// follow a symlinked cache directory, and refuse a path that ends in `..`.
+fn normalize(dir: &Path) -> Result<PathBuf, Error> {
+    let normalized: PathBuf = dir.components().collect();
+    match normalized.components().next_back() {
+        Some(std::path::Component::Normal(_)) => Ok(normalized),
+        _ => Err(Error::Cache),
     }
 }
 
@@ -174,13 +185,21 @@ fn restrict_legacy_lock(path: &Path) -> Result<(), Error> {
     if meta.permissions().mode() & 0o077 == 0 {
         return Ok(());
     }
+    // A hard link would extend the permission change to another file.
+    if meta.nlink() != 1 {
+        return Err(Error::Cache);
+    }
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
         .open(path)
         .map_err(|_| Error::Cache)?;
     let opened = file.metadata().map_err(|_| Error::Cache)?;
-    if !regular_owned(&opened) || opened.dev() != meta.dev() || opened.ino() != meta.ino() {
+    if !regular_owned(&opened)
+        || opened.nlink() != 1
+        || opened.dev() != meta.dev()
+        || opened.ino() != meta.ino()
+    {
         return Err(Error::Cache);
     }
     file.set_permissions(fs::Permissions::from_mode(0o600))
