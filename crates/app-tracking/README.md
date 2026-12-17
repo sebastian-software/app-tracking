@@ -89,30 +89,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", run_telemetry(&config, &telemetry, cli.json, dry_run)?);
         }
         Command::Build => {
+            // Reporting and update checks are advisory: an error never stops the command.
             // 4. Count one invocation; this never prompts or waits for the network.
-            let mut reporting = CliClient::new(config.reporting_client()?);
-            let _ = reporting.record_invocation(
-                "cli.invocation",
-                [("command".into(), "build".into())].into(),
-            );
+            let mut reporting = config.reporting_client().ok().map(CliClient::new);
+            if let Some(reporting) = reporting.as_mut() {
+                let _ = reporting.record_invocation(
+                    "cli.invocation",
+                    [("command".into(), "build".into())].into(),
+                );
+            }
             // ... run the actual command here ...
             // 5. Check for updates where a notice fits the command's output.
+            //    Update clients don't read `with_offline`; pass the mode.
             let mode = if cli.offline { Mode::Offline } else { Mode::Enabled };
             if is_ci_environment() {
                 if cli.no_analytics {
                     // The detached worker starts before flag parsing and can't
                     // see this flag, so check in the foreground instead.
-                    let _ = config.ci_update_client()?.check(mode);
+                    if let Ok(updates) = config.ci_update_client() {
+                        let _ = updates.check(mode);
+                    }
                 } else {
                     let _ = config.spawn_ci_update_check(mode);
                 }
             } else if !cli.json
-                && let Ok(Some(update)) = config.update_client()?.check(mode)
+                && let Ok(updates) = config.update_client()
+                && let Ok(Some(update)) = updates.check(mode)
             {
                 eprintln!("Update {} available: {}", update.latest_version, update.release_url);
             }
             // 6. Hand off due delivery to a short-lived worker; never waits for it.
-            let _ = reporting.complete();
+            if let Some(mut reporting) = reporting {
+                let _ = reporting.complete();
+            }
         }
     }
     Ok(())
@@ -171,18 +180,18 @@ println!("{output}");
 
 ### Map host settings onto `HostedCliConfig`
 
-| Host setting                                 | Builder method                                                                          |
-| -------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `--offline` or an offline config value       | `with_offline(true)`: no network I/O; local inspection and permitted counting continue  |
-| An analytics opt-out flag or config value    | `with_host_telemetry_disabled(true)`: vetoes usage reporting and service statistics     |
-| A separate service-statistics opt-out        | `with_host_service_metrics_disabled(true)`: generic update requests only                |
-| A host environment variable for either       | `with_telemetry_env_var("EXAMPLE_TOOL_TELEMETRY")`, `with_service_metrics_env_var(...)` |
-| JSON, editor, or agent output                | `with_interactive(false)`: no terminal dialogs                                          |
-| An existing state directory to keep          | `with_state_root(path)`: keeps saved choices and credentials                            |
-| A custom update cache or shared profile root | `with_cache_root(path)`, `with_shared_profile_root(path)`                               |
-| A host-named CI state directory variable     | `with_ci_state_dir_env_var("EXAMPLE_TOOL_CI_STATE_DIR")`                                |
-| How the tool was installed                   | `with_distribution("github")` (default; see the version API)                            |
-| A test or staging service                    | `with_origin("https://...")`                                                            |
+| Host setting                                 | Builder method                                                                                                                                                               |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--offline` or an offline config value       | `with_offline(true)`: no reporting network I/O, and `spawn_ci_update_check` does nothing; still pass `Mode::Offline` to checks on `update_client()` and `ci_update_client()` |
+| An analytics opt-out flag or config value    | `with_host_telemetry_disabled(true)`: vetoes usage reporting and service statistics                                                                                          |
+| A separate service-statistics opt-out        | `with_host_service_metrics_disabled(true)`: generic update requests only                                                                                                     |
+| A host environment variable for either       | `with_telemetry_env_var("EXAMPLE_TOOL_TELEMETRY")`, `with_service_metrics_env_var(...)`                                                                                      |
+| JSON, editor, or agent output                | `with_interactive(false)`: no terminal dialogs                                                                                                                               |
+| An existing state directory to keep          | `with_state_root(path)`: keeps saved choices and credentials                                                                                                                 |
+| A custom update cache or shared profile root | `with_cache_root(path)`, `with_shared_profile_root(path)`                                                                                                                    |
+| A host-named CI state directory variable     | `with_ci_state_dir_env_var("EXAMPLE_TOOL_CI_STATE_DIR")`                                                                                                                     |
+| How the tool was installed                   | `with_distribution("github")` (default; see the version API)                                                                                                                 |
+| A test or staging service                    | `with_origin("https://...")`                                                                                                                                                 |
 
 Unset roots use `cli::default_state_root`, `cli::default_shared_profile_root`,
 and `cli::default_cache_root`. `reporting_client()` returns the isolated CI

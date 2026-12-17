@@ -90,30 +90,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", run_telemetry(&config, &telemetry, cli.json, dry_run)?);
         }
         Command::Build => {
+            // Reporting and update checks are advisory: an error never stops the command.
             // 4. Count one invocation; this never prompts or waits for the network.
-            let mut reporting = CliClient::new(config.reporting_client()?);
-            let _ = reporting.record_invocation(
-                "cli.invocation",
-                [("command".into(), "build".into())].into(),
-            );
+            let mut reporting = config.reporting_client().ok().map(CliClient::new);
+            if let Some(reporting) = reporting.as_mut() {
+                let _ = reporting.record_invocation(
+                    "cli.invocation",
+                    [("command".into(), "build".into())].into(),
+                );
+            }
             // ... run the actual command here ...
             // 5. Check for updates where a notice fits the command's output.
+            //    Update clients don't read `with_offline`; pass the mode.
             let mode = if cli.offline { Mode::Offline } else { Mode::Enabled };
             if is_ci_environment() {
                 if cli.no_analytics {
                     // The detached worker starts before flag parsing and can't
                     // see this flag, so check in the foreground instead.
-                    let _ = config.ci_update_client()?.check(mode);
+                    if let Ok(updates) = config.ci_update_client() {
+                        let _ = updates.check(mode);
+                    }
                 } else {
                     let _ = config.spawn_ci_update_check(mode);
                 }
             } else if !cli.json
-                && let Ok(Some(update)) = config.update_client()?.check(mode)
+                && let Ok(updates) = config.update_client()
+                && let Ok(Some(update)) = updates.check(mode)
             {
                 eprintln!("Update {} available: {}", update.latest_version, update.release_url);
             }
             // 6. Hand off due delivery to a short-lived worker; never waits for it.
-            let _ = reporting.complete();
+            if let Some(mut reporting) = reporting {
+                let _ = reporting.complete();
+            }
         }
     }
     Ok(())
@@ -159,42 +168,51 @@ if (command === "telemetry") {
   const result = await runTelemetryCommand(config, rest, { json });
   console.log(result.output);
 } else if (command === "build") {
+  // Reporting and update checks are advisory: an error never stops the command.
+  const services = await commandServices();
+  try {
+    // 3. One command, one observation; the package owns its background worker.
+    await services?.recordInvocation("build");
+    // ... run the actual command here ...
+    // 4. Check for updates where a notice fits the command's output.
+    const update = await services?.checkForUpdates();
+    if (update?.ok && update.value) {
+      console.error(`Update ${update.value.latestVersion} available: ${update.value.releaseUrl}`);
+    }
+  } finally {
+    // 5. Join local work and hand off due delivery; never waits for it.
+    await services?.complete();
+  }
+}
+
+async function commandServices(): Promise<CliClient | undefined> {
   const stateRoot = defaultReportingStateRoot(config.tool);
   const cacheRoot = defaultCacheRoot(config.tool);
-  if (!stateRoot || !cacheRoot) throw new Error("No private state location is available.");
+  if (!stateRoot || !cacheRoot) return undefined;
   // On CI, count only in a validated per-job directory (see `telemetry enable-ci`).
   const ciRoot = process.env.APP_TRACKING_CI_STATE_DIR;
   const ciStateRoot =
     isCiEnvironment() && ciRoot
       ? await validateCiStateRoot(ciRoot, stateRoot).catch(() => undefined)
       : undefined;
-  // 3. One command, one observation; the package owns its background worker.
-  const services = new CliClient({
-    origin: HOSTED_REPORTING_ORIGIN,
-    tool: config.tool,
-    version: config.version,
-    stateRoot: ciStateRoot ?? stateRoot,
-    sharedProfileRoot: defaultSharedProfileRoot(),
-    interaction: json ? "never" : "terminal",
-    policy: { offline, hostDisabled: noAnalytics, isolatedCiState: ciStateRoot !== undefined },
-    invocation: { metric: "cli.invocation", categories: { build: { command: "build" } } },
-    updates: {
-      cacheRoot,
-      distribution: "github",
-      mode: json || isCiEnvironment() ? "disabled" : "enabled",
-    },
-  });
   try {
-    await services.recordInvocation("build");
-    // ... run the actual command here ...
-    // 4. Check for updates where a notice fits the command's output.
-    const update = await services.checkForUpdates();
-    if (update.ok && update.value) {
-      console.error(`Update ${update.value.latestVersion} available: ${update.value.releaseUrl}`);
-    }
-  } finally {
-    // 5. Join local work and hand off due delivery; never waits for it.
-    await services.complete();
+    return new CliClient({
+      origin: HOSTED_REPORTING_ORIGIN,
+      tool: config.tool,
+      version: config.version,
+      stateRoot: ciStateRoot ?? stateRoot,
+      sharedProfileRoot: defaultSharedProfileRoot(),
+      interaction: json ? "never" : "terminal",
+      policy: { offline, hostDisabled: noAnalytics, isolatedCiState: ciStateRoot !== undefined },
+      invocation: { metric: "cli.invocation", categories: { build: { command: "build" } } },
+      updates: {
+        cacheRoot,
+        distribution: "github",
+        mode: json || isCiEnvironment() ? "disabled" : "enabled",
+      },
+    });
+  } catch {
+    return undefined;
   }
 }
 ```
@@ -212,22 +230,22 @@ on CI only after an operator has run `telemetry enable-ci`.
 Without the `clap` feature, Rust hosts map their parser's result to a
 `cli::TelemetryAction` and call `cli::execute_telemetry_with_dry_run`.
 
-| Host setting                              | Rust `HostedCliConfig`                                   | Node `HostedCliConfig`                    | Node `CliClient` options                   |
-| ----------------------------------------- | -------------------------------------------------------- | ----------------------------------------- | ------------------------------------------ |
-| `--offline` or an offline config value    | `with_offline(true)`                                     | `offline: true`                           | `policy: { offline: true }`                |
-| An analytics opt-out flag or config value | `with_host_telemetry_disabled(true)`                     | `hostTelemetryDisabled: true`             | `policy: { hostDisabled: true }`           |
-| A separate service-statistics opt-out     | `with_host_service_metrics_disabled(true)`               | `hostServiceMetricsDisabled: true`        | `updates: { serviceMetrics: false, ... }`  |
-| A host environment variable for either    | `with_telemetry_env_var`, `with_service_metrics_env_var` | `telemetryEnvVar`, `serviceMetricsEnvVar` | Read it and set the options above          |
-| JSON, editor, or agent output             | `with_interactive(false)`                                | `interactive: false`                      | `interaction: "never"`                     |
-| An existing state directory to keep       | `with_state_root(path)`                                  | `stateRoot`                               | `stateRoot`                                |
-| A custom shared profile root              | `with_shared_profile_root(path)`                         | `sharedProfileRoot`                       | `sharedProfileRoot`                        |
-| A custom update cache root                | `with_cache_root(path)`                                  | Not used                                  | `updates: { cacheRoot, ... }`              |
-| A host-named CI state directory variable  | `with_ci_state_dir_env_var(name)`                        | `ciStateDirEnvVar`                        | `hostedCiReportingClient` for CI reporting |
-| How the tool was installed                | `with_distribution("github")` (default)                  | Not used                                  | `updates: { distribution: "github", ... }` |
-| A test or staging service                 | `with_origin(origin)`                                    | `origin`                                  | `origin`                                   |
-| Reporting client for one command          | `reporting_client()`, wrapped in `cli::CliClient`        | Not used                                  | `new CliClient(options)`                   |
-| Update check                              | `update_client()`, `spawn_ci_update_check(mode)` on CI   | Not used                                  | `checkForUpdates()`                        |
-| Internal workers                          | `handle_internal_workers(args)` before parsing           | Not needed                                | Not needed                                 |
+| Host setting                              | Rust `HostedCliConfig`                                                     | Node `HostedCliConfig`                    | Node `CliClient` options                   |
+| ----------------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------ |
+| `--offline` or an offline config value    | `with_offline(true)`, plus `Mode::Offline` for checks on `update_client()` | `offline: true`                           | `policy: { offline: true }`                |
+| An analytics opt-out flag or config value | `with_host_telemetry_disabled(true)`                                       | `hostTelemetryDisabled: true`             | `policy: { hostDisabled: true }`           |
+| A separate service-statistics opt-out     | `with_host_service_metrics_disabled(true)`                                 | `hostServiceMetricsDisabled: true`        | `updates: { serviceMetrics: false, ... }`  |
+| A host environment variable for either    | `with_telemetry_env_var`, `with_service_metrics_env_var`                   | `telemetryEnvVar`, `serviceMetricsEnvVar` | Read it and set the options above          |
+| JSON, editor, or agent output             | `with_interactive(false)`                                                  | `interactive: false`                      | `interaction: "never"`                     |
+| An existing state directory to keep       | `with_state_root(path)`                                                    | `stateRoot`                               | `stateRoot`                                |
+| A custom shared profile root              | `with_shared_profile_root(path)`                                           | `sharedProfileRoot`                       | `sharedProfileRoot`                        |
+| A custom update cache root                | `with_cache_root(path)`                                                    | Not used                                  | `updates: { cacheRoot, ... }`              |
+| A host-named CI state directory variable  | `with_ci_state_dir_env_var(name)`                                          | `ciStateDirEnvVar`                        | `hostedCiReportingClient` for CI reporting |
+| How the tool was installed                | `with_distribution("github")` (default)                                    | Not used                                  | `updates: { distribution: "github", ... }` |
+| A test or staging service                 | `with_origin(origin)`                                                      | `origin`                                  | `origin`                                   |
+| Reporting client for one command          | `reporting_client()`, wrapped in `cli::CliClient`                          | Not used                                  | `new CliClient(options)`                   |
+| Update check                              | `update_client()`, `spawn_ci_update_check(mode)` on CI                     | Not used                                  | `checkForUpdates()`                        |
+| Internal workers                          | `handle_internal_workers(args)` before parsing                             | Not needed                                | Not needed                                 |
 
 Unset roots use the SDK defaults (`cli::default_state_root` /
 `defaultReportingStateRoot`, `cli::default_shared_profile_root` /

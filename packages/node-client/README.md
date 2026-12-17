@@ -69,42 +69,51 @@ if (command === "telemetry") {
   const result = await runTelemetryCommand(config, rest, { json });
   console.log(result.output);
 } else if (command === "build") {
+  // Reporting and update checks are advisory: an error never stops the command.
+  const services = await commandServices();
+  try {
+    // 3. One command, one observation; the package owns its background worker.
+    await services?.recordInvocation("build");
+    // ... run the actual command here ...
+    // 4. Check for updates where a notice fits the command's output.
+    const update = await services?.checkForUpdates();
+    if (update?.ok && update.value) {
+      console.error(`Update ${update.value.latestVersion} available: ${update.value.releaseUrl}`);
+    }
+  } finally {
+    // 5. Join local work and hand off due delivery; never waits for it.
+    await services?.complete();
+  }
+}
+
+async function commandServices(): Promise<CliClient | undefined> {
   const stateRoot = defaultReportingStateRoot(config.tool);
   const cacheRoot = defaultCacheRoot(config.tool);
-  if (!stateRoot || !cacheRoot) throw new Error("No private state location is available.");
+  if (!stateRoot || !cacheRoot) return undefined;
   // On CI, count only in a validated per-job directory (see `telemetry enable-ci`).
   const ciRoot = process.env.APP_TRACKING_CI_STATE_DIR;
   const ciStateRoot =
     isCiEnvironment() && ciRoot
       ? await validateCiStateRoot(ciRoot, stateRoot).catch(() => undefined)
       : undefined;
-  // 3. One command, one observation; the package owns its background worker.
-  const services = new CliClient({
-    origin: HOSTED_REPORTING_ORIGIN,
-    tool: config.tool,
-    version: config.version,
-    stateRoot: ciStateRoot ?? stateRoot,
-    sharedProfileRoot: defaultSharedProfileRoot(),
-    interaction: json ? "never" : "terminal",
-    policy: { offline, hostDisabled: noAnalytics, isolatedCiState: ciStateRoot !== undefined },
-    invocation: { metric: "cli.invocation", categories: { build: { command: "build" } } },
-    updates: {
-      cacheRoot,
-      distribution: "github",
-      mode: json || isCiEnvironment() ? "disabled" : "enabled",
-    },
-  });
   try {
-    await services.recordInvocation("build");
-    // ... run the actual command here ...
-    // 4. Check for updates where a notice fits the command's output.
-    const update = await services.checkForUpdates();
-    if (update.ok && update.value) {
-      console.error(`Update ${update.value.latestVersion} available: ${update.value.releaseUrl}`);
-    }
-  } finally {
-    // 5. Join local work and hand off due delivery; never waits for it.
-    await services.complete();
+    return new CliClient({
+      origin: HOSTED_REPORTING_ORIGIN,
+      tool: config.tool,
+      version: config.version,
+      stateRoot: ciStateRoot ?? stateRoot,
+      sharedProfileRoot: defaultSharedProfileRoot(),
+      interaction: json ? "never" : "terminal",
+      policy: { offline, hostDisabled: noAnalytics, isolatedCiState: ciStateRoot !== undefined },
+      invocation: { metric: "cli.invocation", categories: { build: { command: "build" } } },
+      updates: {
+        cacheRoot,
+        distribution: "github",
+        mode: json || isCiEnvironment() ? "disabled" : "enabled",
+      },
+    });
+  } catch {
+    return undefined;
   }
 }
 ```
