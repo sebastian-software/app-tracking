@@ -109,13 +109,18 @@ When explicitly enabled with [separate publication consent](public-usage-consent
 it independently screens the permitted public population and exposes only fixed month/tool/stream/metric/mode
 series and observation totals rounded down to multiples of ten. It exposes no
 unique counts, command/version/system breakdowns, installation or project IDs,
-credentials, or raw rows. Unavailable totals are null. Responses use `no-store`;
-consumers must replace an entire current snapshot and preserve gaps, rather
-than append old values or turn a missing response into zero.
+credentials, or raw rows. Unavailable totals are null. Responses use `no-store`.
+Each service isolate reuses a successful snapshot for up to 300 seconds, so a
+cleared month can still appear for about five minutes after the query; `snapshot_at` keeps the
+original query time. Errors and 404 responses are never reused. Consumers must
+replace an entire current snapshot and preserve gaps, rather than append old
+values or turn a missing response into zero.
 
 ## Activation and recovery
 
-Keep `APP_TRACKING_HISTORY_ENABLED=0` and
+Both switches are enabled in production; the
+[current activation state](evidence/2026-10-28-additional-permissions.md#current-activation-state)
+records when. For a new deployment, keep `APP_TRACKING_HISTORY_ENABLED=0` and
 `APP_TRACKING_PUBLIC_USAGE_ENABLED=0` until the released notices, additional
 consumer consent flow, and concrete disclosure assessment cover this scope.
 `APP_TRACKING_HISTORY_REVIEW_REFERENCE` records that assessment when enabled;
@@ -131,8 +136,9 @@ runtime can write only its authenticated permission; the reporting login can
 execute fixed read functions and cannot read raw tables or finalize history.
 
 After provider recovery, before reopening reporting, run
-`SELECT app_tracking.invalidate_history_recovery_v1()` using the maintenance
-login. This disables both switches in storage and clears restored summary
+`SELECT app_tracking.invalidate_history_recovery_v1()` using the migration
+(schema-owner) credential. The optional least-privilege maintenance login cannot
+execute it. This disables both switches in storage and clears restored summary
 values. Reapply known deletions through the normal flow, reconcile the recovery
 gap, then explicitly configure future coverage. Never restore expired source
 rows just to backfill history.
@@ -145,9 +151,10 @@ revision; missing/unknown affirmative revisions require a fresh explicit choice.
 
 After the eighth day of the following UTC month, run
 `node scripts/check-public-month.ts YYYY-MM-01` to compare the selected month
-on the public source and both adapter hosts. The check requires fresh `no-store`
-responses with only the allowed fields and fails when cells differ or none are
-available. An empty or withheld month is not zero usage. A passing check shows
+on the public source and both adapter hosts. The check requires uncached
+`no-store` responses with only the allowed fields and a `snapshot_at` no older
+than the 300-second isolate reuse plus one minute. It fails when cells differ
+or none are available. An empty or withheld month is not zero usage. A passing check shows
 matching public cells, not complete coverage or proof of the finalization job;
 inspect the actual coverage and screening state before recording a receipt.
 The first eligible month after the October 2026 activation is November 2026.

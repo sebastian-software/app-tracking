@@ -16,6 +16,13 @@ test("requires an eligible explicit month", () => {
   checkMonth("2026-11-01", now);
 });
 
+test("accepts a snapshot reused within the isolate cache window", () => {
+  validateSnapshot({ ...fixture(), snapshot_at: new Date(now - 360_000).toISOString() }, now);
+  assert.throws(() =>
+    validateSnapshot({ ...fixture(), snapshot_at: new Date(now - 361_000).toISOString() }, now),
+  );
+});
+
 test("rejects stale, malformed, and extra fields", () => {
   assert.throws(() => validateSnapshot({ ...fixture(), snapshot_at: "2026-12-07T00:00:00Z" }, now));
   assert.throws(() => validateSnapshot({ ...fixture(), secret: "forbidden" }, now));

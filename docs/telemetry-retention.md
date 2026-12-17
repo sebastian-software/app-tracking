@@ -1,33 +1,38 @@
 # Telemetry retention and enablement: v1
 
-This is the required policy for the future telemetry service. It does not assert
-that a database, privacy notice, or deletion job is already deployed. Exact
-constants live in [policy JSON](../contracts/telemetry-v1-policy.json), with
+This is the retention policy of the deployed telemetry service. The
+[current activation state](evidence/2026-10-28-additional-permissions.md#current-activation-state) records which features are enabled in
+production. Exact constants live in [policy JSON](../contracts/telemetry-v1-policy.json), with
 [wire semantics](telemetry-api.md) and [client disclosure](telemetry-consent.md).
 
 ## Data lifetime
 
 The independent [functional service counters](service-statistics.md) retain
-only aggregate day/route/response counts for 24 calendar months. They contain
-no reporting identity, receive no client usage batch, and do not enter the
-separately permitted monthly-history or publication features. Their read-time
-expiry and bounded cleanup are implemented in migration 0013.
+aggregate day/route/response counts and per-tool breakdowns by running version,
+operating system, CI flag, and Node.js major for 24 calendar months. They also
+keep a pseudonymous per-tool repository–device hash for 30 UTC days. They
+contain no reporting identity, receive no client usage batch, and do not enter
+the separately permitted monthly-history or publication features. Their
+read-time expiry and bounded cleanup are implemented in migrations 0013 and 0019.
 
-| Data                                | Visibility, expiry, and physical cleanup                                                                                                                                                                                                                                                                                                                                                                           |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Attributable usage                  | A row for day D expires at UTC start(D) + 90 days. Queries exclude it immediately; scheduled physical cleanup runs within 24 h                                                                                                                                                                                                                                                                                     |
-| Batch receipt                       | Original hash/IDs/receipt time survive 90 days after first receipt; never extend on retry. Remove within 24 h after expiry                                                                                                                                                                                                                                                                                         |
-| Active installation                 | Retained while active; expires exactly 90 days after registration or last new batch, whichever is later. It becomes unusable without waiting for cleanup                                                                                                                                                                                                                                                           |
-| Revocation/expiry tombstone         | Tool, ID, token hash, status/completion state, and original revoked/expired time only, for 90 days after that transition; no counters/project hashes. Remove within 24 h after expiry                                                                                                                                                                                                                              |
-| Consent declaration                 | Current revision/time/context while active; remove with active installation details. Retain no separate perpetual consent history                                                                                                                                                                                                                                                                                  |
-| Unsent local usage                  | Seven UTC dates plus clock grace, at most four MiB/64 batches/4,096 open dimensions; discard on withdrawal or veto                                                                                                                                                                                                                                                                                                 |
-| Pending local deletion              | Minimal credential/status for at most 90 days after withdrawal, unless acknowledged or explicitly forgotten earlier                                                                                                                                                                                                                                                                                                |
-| Usage-derived views                 | Private maintainer queries compute from nonexpired attributable rows, without shared caching. Ordinary reporting creates no durable rollups; separately permitted 24-month monthly summaries and rounded public usage totals are governed by [monthly history](monthly-history.md) and [public usage](public-usage-consent.md) (see the [current activation state](evidence/2026-10-28-additional-permissions.md)) |
-| Database backups/WAL                | Provider-managed, at most seven days for normal operation, including manual/protected copies. Not queried for reporting or exported to the repository                                                                                                                                                                                                                                                              |
-| App/CDN request logs                | Disabled; no payload, ID, hash, URL, credential, SQL parameter, or per-request application log                                                                                                                                                                                                                                                                                                                     |
-| Provider security/transport records | Not a measurement source. Follow the applicable provider agreement and published policy; no service-wide maximum is asserted for provider-internal records. Disclose verified product settings, unknown periods, and statutory/account-record exceptions separately                                                                                                                                                |
-| Bounded operational counters        | At most seven days, labels limited to tool/day/status category; no installation, project, IP, or payload labels. No anonymity claim                                                                                                                                                                                                                                                                                |
-| Rate-limit state                    | Expires after 60 seconds for the authenticated rolling-minute window; scheduled physical cleanup within 24 h; no permanent IP-derived installation identity                                                                                                                                                                                                                                                        |
+| Data                                | Visibility, expiry, and physical cleanup                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Attributable usage                  | A row for day D expires at UTC start(D) + 90 days. Queries exclude it immediately; scheduled physical cleanup runs within 24 h                                                                                                                                                                                                                                                                                                            |
+| Batch receipt                       | Original hash/IDs/receipt time survive 90 days after first receipt; never extend on retry. Remove within 24 h after expiry                                                                                                                                                                                                                                                                                                                |
+| Active installation                 | Retained while active; expires exactly 90 days after registration or last new batch, whichever is later. It becomes unusable without waiting for cleanup                                                                                                                                                                                                                                                                                  |
+| Revocation/expiry tombstone         | Tool, ID, token hash, status/completion state, and original revoked/expired time only, for 90 days after that transition; no counters/project hashes. Remove within 24 h after expiry                                                                                                                                                                                                                                                     |
+| Pre-registration deletion tombstone | Deleting a generic-event installation that the server never registered keeps tool, installation ID, credential hash, and deletion time for 14 days, so a delayed first upload with that credential returns `410 installation_revoked`. No usage, repository hash, or receipt. Repeating the deletion does not renew it. Scheduled cleanup removes it after expiry, together with a per-tool daily tombstone counter kept for two UTC days |
+| Consent declaration                 | Current revision/time/context while active; remove with active installation details. Retain no separate perpetual consent history                                                                                                                                                                                                                                                                                                         |
+| Unsent local usage                  | Seven UTC dates plus clock grace, at most four MiB/64 batches/4,096 open dimensions; discard on withdrawal or veto                                                                                                                                                                                                                                                                                                                        |
+| Pending local deletion              | Minimal credential/status for at most 90 days after withdrawal, unless acknowledged or explicitly forgotten earlier                                                                                                                                                                                                                                                                                                                       |
+| Usage-derived views                 | Private maintainer queries compute from nonexpired attributable rows, without shared caching. Ordinary reporting creates no durable rollups; separately permitted 24-month monthly summaries and rounded public usage totals are governed by [monthly history](monthly-history.md) and [public usage](public-usage-consent.md) (see the [current activation state](evidence/2026-10-28-additional-permissions.md))                        |
+| Service-statistics counters         | Day/route/response counts and per-tool version, OS, CI flag, and Node.js-major breakdowns for 24 calendar months. Excluded from reads on expiry; bounded scheduled cleanup                                                                                                                                                                                                                                                                |
+| Repository–device pair hash         | Pseudonymous per-tool hash with tool and UTC day, for 30 UTC days (the current day and the 29 before). Excluded from reads on expiry; bounded scheduled cleanup. No installation ID or raw input                                                                                                                                                                                                                                          |
+| Database backups/WAL                | Provider-managed, at most seven days for normal operation, including manual/protected copies. Not queried for reporting or exported to the repository                                                                                                                                                                                                                                                                                     |
+| App/CDN request logs                | Disabled; no payload, ID, hash, URL, credential, SQL parameter, or per-request application log                                                                                                                                                                                                                                                                                                                                            |
+| Provider security/transport records | Not a measurement source. Follow the applicable provider agreement and published policy; no service-wide maximum is asserted for provider-internal records. Disclose verified product settings, unknown periods, and statutory/account-record exceptions separately                                                                                                                                                                       |
+| Bounded operational counters        | At most seven days, labels limited to tool/day/status category; no installation, project, IP, or payload labels. No anonymity claim                                                                                                                                                                                                                                                                                                       |
+| Rate-limit state                    | Expires after 60 seconds for the authenticated rolling-minute window; scheduled physical cleanup within 24 h; no permanent IP-derived installation identity                                                                                                                                                                                                                                                                               |
 
 The 90-day usage horizon supports rolling weekly/monthly measurements without
 an indefinite repository/installation history. Seven dates of submission cover
@@ -59,9 +64,10 @@ several snapshots or replay acknowledged reports under fresh batch IDs.
 Restoring the database also rolls back deletions/revocations after the recovery
 point. V1 does not promise an independently replayable historical-deletion
 journal or claim that 204 edits immutable backups. Handle known deletion
-requests through the normal deletion operation after recovery. The actual
-backup retention, access/isolation, recovery handling, and rights notice must
-be checked in issue #11 before enabling real telemetry. Short provider outages
+requests through the normal deletion operation after recovery. Issue #11
+recorded the check of backup retention, access/isolation, recovery handling,
+and the rights notice before production telemetry was enabled; repeat it when
+the provider setup changes. Short provider outages
 normally use the client's retry/backoff path; they do not require a restore.
 
 This is the explicit recovery boundary of the contract. The normal-operation
@@ -113,9 +119,9 @@ separately authorized private aggregate endpoint. Exact small cells are private
 controller reporting, not anonymous/public exports. Separately permitted [monthly history](monthly-history.md) has a selected
 24-month horizon and default-disabled persistence/public switches; production
 gates were enabled on October 28, 2026 (see the
-[current activation state](evidence/2026-10-28-additional-permissions.md)),
-while first complete-month history and public evidence remain tracked by #13 and
-#14. Existing usage grants do not include this additional scope. The 90-day
+[current activation state](evidence/2026-10-28-additional-permissions.md#current-activation-state)). #13 and #14 delivered the
+[month checks](monthly-history.md#verify-a-public-month); the first finalized
+month's verification receipt is not recorded here yet. Existing usage grants do not include this additional scope. The 90-day
 detail policy is unchanged.
 
 ## Primary evidence checked 2026-10-23
@@ -144,7 +150,8 @@ about an existing account. Issue #11 records actual deployment/legal evidence.
 
 The implemented [lifecycle runbook](telemetry-lifecycle.md) records deletion,
 read-time visibility, authenticated scheduled cleanup, health, and the isolated
-synthetic recovery proof. Public telemetry remains gated by issue #11.
+synthetic recovery proof. Issue #11 recorded the privacy and operations gates
+completed before production telemetry was enabled.
 
 ## Provider-owned operational records
 

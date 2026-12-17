@@ -11,12 +11,12 @@ Frankfurt, transfer safeguards, rights, backup boundary, and 90-day detail limit
 No new processor, account identifier, hardware identifier, or advertising purpose
 is introduced by these permissions.
 
-| Processing               | Applicable basis and implementation                                                  | Release requirement                                                                       |
-| ------------------------ | ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| Ordinary opt-in usage    | Existing Article 6(1)(a) GDPR and section 25(1) TDDDG notice                         | Keep the existing grant separate; an upgrade never grants expanded fields                 |
-| Monthly history          | Separate affirmative consent, 24 months after month end; future-only eligibility     | Released history notice, affirmative revision, separate withdrawal, exact acknowledgement |
-| Cross-tool profile links | Separate affirmative consent for local-use overlap analysis, with random local state | Separate choice per tool, private file, future-only eligibility, unlink and global reset  |
-| Public usage totals      | Additional disclosure and publication assessment                                     | Remains disabled; history or linking consent does not authorize publication               |
+| Processing               | Applicable basis and implementation                                                  | Release requirement                                                                                                |
+| ------------------------ | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| Ordinary opt-in usage    | Existing Article 6(1)(a) GDPR and section 25(1) TDDDG notice                         | Keep the existing grant separate; an upgrade never grants expanded fields                                          |
+| Monthly history          | Separate affirmative consent, 24 months after month end; future-only eligibility     | Released history notice, affirmative revision, separate withdrawal, exact acknowledgement                          |
+| Cross-tool profile links | Separate affirmative consent for local-use overlap analysis, with random local state | Separate choice per tool, private file, future-only eligibility, unlink and global reset                           |
+| Public usage totals      | Additional disclosure and publication assessment                                     | Separate [publication consent](public-usage-consent.md); history or linking consent does not authorize publication |
 
 The SDK exports `HISTORY_NOTICE` and `PROFILE_NOTICE` for notice-only settings
 commands. Its interactive dialogs use those identical strings. They identify the

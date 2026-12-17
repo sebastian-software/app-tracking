@@ -85,6 +85,14 @@ transfer safeguards, and applicable rights before production enablement. Those
 public business details are not private deployment identifiers. The existing
 website privacy page is not automatically a notice for this new service.
 
+The generic event route used by unified clients has one more deletion record.
+Deleting an installation that the server never registered keeps tool,
+installation ID, credential hash, and deletion time for 14 days, so a delayed
+first upload cannot register it afterward. See the
+[retention table](telemetry-retention.md#data-lifetime) and
+[event deletion](event-batches.md#deletion-and-retention). This `telemetry-v1`
+disclosure text is unchanged.
+
 ## Consent states and controls
 
 The host supplies semantic operations equivalent to the following table. Their

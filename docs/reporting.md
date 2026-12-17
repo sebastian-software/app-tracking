@@ -57,8 +57,8 @@ the view shows no percentage when there are no invocations.
 Select **Generic events** in the same private view, or query
 `/v1/admin/events?from=2026-10-01&until=2026-10-28&tool=ferriki&mode=local&metric=language.use`.
 The same WorkOS permission, private cache policy, 1–90-date range, and separate
-aggregate-only database login apply. This endpoint also accepts `ferriki` as a
-tool. It never adds generic events to legacy invocation counts.
+aggregate-only database login apply. Besides `all`, `dalo`, and `palamedes`,
+this endpoint also accepts `ardo` and `ferriki` as tools. It never adds generic events to legacy invocation counts.
 
 Choose exactly one registered metric: `cli.invocation`, `resource.download`, or
 `language.use`. Counts are respectively reported invocations, completed verified
@@ -88,9 +88,10 @@ statement snapshot through the existing active/nonexpired event view. Committed
 withdrawal/deletion affects the next snapshot, including while physical cleanup
 is pending. No report identifiers or raw rows leave this boundary.
 
-Migration 0009 adds this read function. The reporter receives only its explicit
-execute grant in addition to the existing legacy aggregate function. Runtime
-credentials cannot execute either aggregate; reporter credentials cannot read
+Migration 0009 adds this read function. The reporter receives only explicit
+execute grants on the fixed read functions listed under
+[enablement](#enable-on-the-existing-bunny-service). Runtime
+credentials cannot execute these aggregates; reporter credentials cannot read
 event tables or invoke ingestion/deletion. Deployment probes both aggregate
 contracts without logging returned statistics.
 
@@ -178,8 +179,8 @@ series through the same authenticated session. The [service contract](service-st
 owns query fields, 24-month retention, Edge Script coverage, and deployment.
 Select **Version requests** in the dashboard to see the same daily counts by
 route and response status. They describe requests reaching the version service,
-with no installation, project, or local/CI attribution. For Palamedes, the
-report also shows separate counts by running version, operating system, CI
+with no installation, project, or local/CI attribution. For each catalog tool,
+the report also shows separate counts by running version, operating system, CI
 flag, and Node.js major for the selected period. These breakdowns cover checks that report the
 respective field. An empty date range
 can reflect disabled collection or a lack of eligible requests. Client and CDN
@@ -245,8 +246,9 @@ event counts.
 5. Set Actions variable `APP_TRACKING_REPORTING_ENABLED=1` and deploy main.
    Deployment validates authentication settings, applies additive migration
    0007 and 0009, checks the database login's authority/logging, grants only schema
-   usage and the fixed `admin_usage_v1` / `admin_events_v1` aggregate functions,
-   and writes encrypted
+   usage and the fixed read functions `admin_usage_v1`, `admin_events_v1`,
+   `admin_service_requests_v1`, `admin_history_v1`, `admin_profiles_v1`, and
+   `public_usage_v1`, and writes encrypted
    Bunny secrets. It derives `APP_TRACKING_REPORTING_ORIGIN` from the provisioned
    Bunny base URL, not an incoming Host/forwarded header. Configuration failure
    stops deployment. No WorkOS account, role, key or production login is created
@@ -300,10 +302,11 @@ Measure again privately on representative production volume before adding
 indexes, caching, or rollups. The DB statement limit is 2.5 seconds and the
 HTTP deadline is 2.8 seconds; an expensive query fails explicitly.
 
-Detailed reporting retains exactly the existing 90-day horizon. Historical
-monthly summaries are a separate [proposal](rfcs/0004-historical-usage-summaries.md)
-within #13; no historical series is persisted or silently recovered from
-backups by this implementation. Public exports remain #14.
+Detailed reporting retains exactly the existing 90-day horizon. Separately
+permitted monthly summaries and public usage totals follow the
+[monthly-history contract](monthly-history.md); detailed reports are never
+silently recovered from backups. See the
+[current activation state](evidence/2026-10-28-additional-permissions.md#current-activation-state).
 
 ## Monthly history and public projection
 

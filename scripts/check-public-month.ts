@@ -1,4 +1,8 @@
-import { checkedPublicUsage, type PublicUsageResult } from "../src/reporting/history.ts";
+import {
+  checkedPublicUsage,
+  PUBLIC_USAGE_CACHE_SECONDS,
+  type PublicUsageResult,
+} from "../src/reporting/history.ts";
 
 const endpoints = [
   "https://sebastian-app-tracking.b-cdn.net/v1/public/usage",
@@ -22,8 +26,10 @@ export function validateSnapshot(input: unknown, now: number): PublicUsageResult
   if (!Array.isArray(value.series)) throw new Error("Invalid series");
   for (const row of value.series) exactFields(row, rowFields);
   const result = checkedPublicUsage(input);
+  // Each service isolate may reuse a snapshot for PUBLIC_USAGE_CACHE_SECONDS; allow one
+  // more minute for request time and clock differences.
   const age = now - Date.parse(result.snapshot_at);
-  if (!Number.isFinite(age) || age < -60_000 || age > 5 * 60_000)
+  if (!Number.isFinite(age) || age < -60_000 || age > (PUBLIC_USAGE_CACHE_SECONDS + 60) * 1_000)
     throw new Error("Snapshot is stale or in the future");
   return result;
 }

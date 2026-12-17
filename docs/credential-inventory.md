@@ -26,6 +26,16 @@ the consumer in the last column before retiring the previous credential.
 | `BUNNY_API_KEY`                       | Provider provisioning and deployment  | Verify scripts, storage, pull zones, cache purges, Shield and both download services. |
 | `RETENTION_HEARTBEAT_URL`             | Optional external monitor             | Confirm receipt after scheduled retention succeeds.                                   |
 
+The scheduled retention and operations checks use the migration credential.
+`run-retention.ts` and `check-operations.ts` prefer an optional
+least-privilege maintenance login, `MAINTENANCE_DATABASE_URL`, when it is set.
+Its role, named by `MAINTENANCE_ROLE` when running `grant-maintenance.ts`, can
+execute only the bounded maintenance and operations-health functions. No
+workflow passes it yet; wiring it in needs a workflow change and a new
+environment secret, verified with both scheduled runs. It cannot run schema
+changes or history recovery, which stay with the migration credential. See the
+[storage proof runbook](storage-proof.md) for setup.
+
 Keep database roles separate. Prefer parallel logins during migration and
 check role grants before switching. Preserve the three WorkOS identifiers
 when rotating an API key. See [reporting](reporting.md#enable-on-the-existing-bunny-service),
