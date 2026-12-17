@@ -591,6 +591,28 @@ fn links_reached_through_a_link_target_are_checked() {
 
 #[cfg(unix)]
 #[test]
+fn dotted_cache_paths_check_every_ancestor() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = dir.path().join("open");
+    fs::create_dir(&open).unwrap();
+    set_mode(&open, 0o777);
+
+    // `missing/..` returns to `dir`, so `open` is still an ancestor.
+    let dotted = dir
+        .path()
+        .join("missing")
+        .join("..")
+        .join("open")
+        .join("cache");
+    assert!(matches!(
+        Store::claim(&dotted, "dalo.npm.stable"),
+        Err(Error::Cache)
+    ));
+    assert!(!open.join("cache").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn hard_linked_legacy_locks_are_not_restricted() {
     let dir = tempfile::tempdir().unwrap();
     let cache = dir.path().join("cache");

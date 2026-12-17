@@ -2556,6 +2556,28 @@ test(
   },
 );
 
+test(
+  "update cache entries owned by another user are not trusted",
+  { skip: process.platform === "win32" || !process.geteuid },
+  async () => {
+    const origin = "http://127.0.0.1:1";
+    const root = await fs.mkdtemp(join(fixture, "foreign-update-"));
+    await writeUpdateState(root, origin, { next_check: Math.floor(Date.now() / 1000) + 600 });
+    const geteuid = process.geteuid;
+    const owner = geteuid();
+    // The entry is private but belongs to a different user from the client's view.
+    process.geteuid = () => owner + 1;
+    try {
+      await assert.rejects(new UpdateClient(updateOptions(origin, root)).check("enabled"), {
+        code: "Cache",
+      });
+    } finally {
+      process.geteuid = geteuid;
+    }
+    assert.equal(await new UpdateClient(updateOptions(origin, root)).check("enabled"), undefined);
+  },
+);
+
 test("stalled headers/body use the 200 ms total network budget and retain only the claim", async () => {
   for (const body of [false, true]) {
     let calls = 0;

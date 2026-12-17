@@ -451,18 +451,33 @@ fn ancestor_is_safe(mode: u32, uid: u32, euid: u32) -> bool {
 /// Each directory must pass `ancestor_is_safe`. Each symlink on the way,
 /// including links reached through another link's target, must belong to root
 /// or the current user, so nobody else can repoint it. System links such as
-/// macOS `/var` -> `private/var` and `/tmp` -> `private/tmp` qualify. The walk
-/// stops at the first component that does not exist yet.
+/// macOS `/var` -> `private/var` and `/tmp` -> `private/tmp` qualify. Missing
+/// components are skipped, since the caller creates them privately.
 #[cfg(unix)]
 pub(crate) fn check_parent_safety(path: &Path) -> Result<(), Error> {
+    check_parent_safety_from(path, std::env::current_dir)
+}
+
+/// `check_parent_safety` with the current directory supplied for relative paths.
+#[cfg(unix)]
+fn check_parent_safety_from(
+    path: &Path,
+    current_dir: impl FnOnce() -> std::io::Result<PathBuf>,
+) -> Result<(), Error> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::Component;
     const MAX_LINKS: usize = 40;
 
-    let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+    let Some(parent) = path.parent() else {
         return Ok(());
+    };
+    // A bare relative name such as `cache` lives in the current directory.
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
     };
     let euid = rustix::process::geteuid().as_raw();
     let check_directory = |meta: &fs::Metadata| {
@@ -493,7 +508,7 @@ pub(crate) fn check_parent_safety(path: &Path) -> Result<(), Error> {
         root.to_path_buf()
     } else {
         // `getcwd` already returns a resolved path.
-        std::env::current_dir().map_err(|_| Error::State)?
+        current_dir().map_err(|_| Error::State)?
     };
     for ancestor in resolved.ancestors() {
         check_directory(&fs::symlink_metadata(ancestor).map_err(|_| Error::State)?)?;
@@ -510,9 +525,16 @@ pub(crate) fn check_parent_safety(path: &Path) -> Result<(), Error> {
             continue;
         }
         let candidate = resolved.join(&name);
-        let Ok(meta) = fs::symlink_metadata(&candidate) else {
-            // Not created yet; the caller creates the rest privately.
-            break;
+        let meta = match fs::symlink_metadata(&candidate) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Not created yet; the caller creates it privately. Keep
+                // walking so a later `..` back into existing directories is
+                // still checked.
+                resolved = candidate;
+                continue;
+            }
+            Err(_) => return Err(Error::State),
         };
         if meta.file_type().is_symlink() {
             links += 1;
@@ -589,6 +611,24 @@ pub(crate) fn private_file(path: &Path, create: bool) -> Result<File, Error> {
 /// Open an existing private file read-only; `Ok(None)` when it does not exist.
 pub(crate) fn read_private_file(path: &Path) -> Result<Option<File>, Error> {
     open_private(path, false, false)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn bare_relative_names_are_checked_against_the_current_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let open = dir.path().join("open");
+    fs::create_dir(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    let private = dir.path().join("private");
+    fs::create_dir(&private).unwrap();
+    let from = |cwd: &Path| {
+        let cwd = cwd.to_path_buf();
+        check_parent_safety_from(Path::new("cache"), move || Ok(cwd)).is_ok()
+    };
+    assert!(!from(&open));
+    assert!(from(&private));
 }
 
 #[cfg(all(test, unix))]
