@@ -1031,11 +1031,13 @@ test("cache writes keep a newer entry despite body read failures or clock skew",
     release: { latest_version: "1.2.3", published_at: published, release_url: "x" },
   });
   let stored: () => Response | undefined = () => undefined;
+  let lookups = 0;
   const puts: number[] = [];
   const writes: Promise<unknown>[] = [];
   const cache = createVersionCache(
     async () => ({
       async match() {
+        lookups++;
         return stored();
       },
       async put(_key, value) {
@@ -1045,7 +1047,7 @@ test("cache writes keep a newer entry despite body read failures or clock skew",
     (work) => writes.push(work),
   );
   const origin = "https://example.com";
-  // The body of a newer entry fails to stream: the write is skipped.
+  // The body of the stored entry fails to stream: the write is skipped.
   stored = () =>
     new Response(
       new ReadableStream({
@@ -1057,14 +1059,21 @@ test("cache writes keep a newer entry despite body read failures or clock skew",
   cache.write(origin, entry, checked(NOW - 7_200_000), NOW);
   await Promise.all(writes);
   assert.deepEqual(puts, []);
-  // A newer entry slightly ahead of this instance's clock still wins.
-  stored = () => Response.json(checked(NOW + 100));
+  // The same snapshot is retried later rather than suppressed as a duplicate.
+  stored = () => undefined;
   cache.write(origin, entry, checked(NOW - 7_200_000), NOW);
   await Promise.all(writes);
-  assert.deepEqual(puts, []);
-  // A malformed entry is replaced.
-  stored = () => new Response("not json");
+  assert.equal(lookups, 2);
+  assert.deepEqual(puts, [NOW - 7_200_000]);
+  // A newer entry slightly ahead of this instance's clock still wins.
+  stored = () => Response.json(checked(NOW + 100));
   cache.write(origin, entry, checked(NOW - 3_600_000), NOW);
   await Promise.all(writes);
-  assert.deepEqual(puts, [NOW - 3_600_000]);
+  assert.equal(lookups, 3);
+  assert.deepEqual(puts, [NOW - 7_200_000]);
+  // A malformed entry is replaced.
+  stored = () => new Response("not json");
+  cache.write(origin, entry, checked(NOW - 1_800_000), NOW);
+  await Promise.all(writes);
+  assert.deepEqual(puts, [NOW - 7_200_000, NOW - 1_800_000]);
 });

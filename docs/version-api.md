@@ -155,7 +155,7 @@ The in-memory last-success result and concurrent-refresh coalescing are
 bounded to catalog entries in one service instance. To bridge cold starts and
 eviction, the handler also stores the last eligible result per host and route
 in Bunny's Cache API, with a TTL that ends 24 hours after the original snapshot
-time. An instance prefers the newer of its in-memory and stored results. A cold
+time. An instance answers from a fresh in-memory result; otherwise it uses the newer of its in-memory and stored results. A cold
 instance with a stored result answers at once (with `stale: true` once that
 result is an hour old) and refreshes in the background, as above; only a cold
 instance without one waits for the lookup or, during an outage, returns `503`.
