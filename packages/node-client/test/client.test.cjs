@@ -40,14 +40,28 @@ for (const name of [
 const installedFixture = (async () => {
   fixture = await fs.mkdtemp(join(tmpdir(), "app-tracking-node-test-"));
   const source = resolve(__dirname, "..");
-  const packed = JSON.parse(
-    execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", fixture], {
-      cwd: source,
-      encoding: "utf8",
-      shell: process.platform === "win32",
-      env: { ...process.env, npm_config_cache: join(fixture, "npm-cache") },
-    }),
-  );
+  // The release workflow passes the archive it will publish, so the tests
+  // install exactly that file instead of packing a second copy.
+  const releaseArchive = process.env.APP_TRACKING_TEST_PACKAGE_ARCHIVE;
+  const archive = releaseArchive
+    ? resolve(releaseArchive)
+    : join(
+        fixture,
+        Object.values(
+          JSON.parse(
+            execFileSync(
+              "npm",
+              ["pack", "--json", "--ignore-scripts", "--pack-destination", fixture],
+              {
+                cwd: source,
+                encoding: "utf8",
+                shell: process.platform === "win32",
+                env: { ...process.env, npm_config_cache: join(fixture, "npm-cache") },
+              },
+            ),
+          ),
+        )[0].filename,
+      );
   installed = join(fixture, "node_modules/@sebastian-software/app-tracking");
   execFileSync(
     "npm",
@@ -59,7 +73,7 @@ const installedFixture = (async () => {
       "--no-audit",
       "--no-fund",
       "--package-lock=false",
-      join(fixture, Object.values(packed)[0].filename),
+      archive,
     ],
     {
       cwd: fixture,

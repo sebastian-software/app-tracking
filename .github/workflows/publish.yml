@@ -161,9 +161,9 @@ jobs:
       - name: Install the pinned npm CLI used to pack the release
         if: steps.node-package.outputs.eligible == 'true'
         run: npm install --global npm@11.19.1 --ignore-scripts --no-audit --no-fund
-      - name: Build and test the npm artifact
+      - name: Build the npm package
         if: steps.node-package.outputs.eligible == 'true'
-        run: pnpm test:node-client
+        run: pnpm build:node-client
       - name: Pack the npm release
         if: steps.node-package.outputs.eligible == 'true'
         id: pack
@@ -177,6 +177,11 @@ jobs:
           echo "NPM_ARCHIVE=$archive" >> "$GITHUB_ENV"
           echo "integrity=$integrity" >> "$GITHUB_OUTPUT"
           echo "$(basename "$archive") integrity $integrity"
+      - name: Test the packed npm archive
+        if: steps.node-package.outputs.eligible == 'true'
+        env:
+          APP_TRACKING_TEST_PACKAGE_ARCHIVE: ${{ env.NPM_ARCHIVE }}
+        run: node --test packages/node-client/test/*.test.cjs
       - name: Upload the tested npm archive
         if: steps.node-package.outputs.eligible == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -312,7 +317,15 @@ jobs:
           import { readFileSync } from 'node:fs';
           const packed = JSON.parse(readFileSync(process.argv[2], 'utf8'));
           const source = JSON.parse(readFileSync('packages/node-client/package.json', 'utf8'));
-          if (packed.name !== source.name || packed.version !== source.version || packed.private) {
+          // publishConfig can change the registry and other publish settings,
+          // so it must match the tagged source exactly.
+          const publishConfig = (manifest) => JSON.stringify(manifest.publishConfig ?? null);
+          if (
+            packed.name !== source.name ||
+            packed.version !== source.version ||
+            packed.private ||
+            publishConfig(packed) !== publishConfig(source)
+          ) {
             throw new Error('The npm archive manifest does not match the release tag');
           }
           JS
@@ -330,7 +343,7 @@ jobs:
         if: steps.package.outputs.publish_required == 'true'
         env:
           NPM_DIST_TAG: ${{ steps.dist-tag.outputs.tag }}
-        run: npm publish "$NPM_ARCHIVE" --access public --tag "$NPM_DIST_TAG" --provenance
+        run: npm publish "$NPM_ARCHIVE" --registry https://registry.npmjs.org/ --access public --tag "$NPM_DIST_TAG" --provenance
       - name: Verify the registry integrity
         run: node ../automation/scripts/check-node-release.ts "$NPM_ARCHIVE" --require-published
 

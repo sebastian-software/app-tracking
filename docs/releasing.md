@@ -35,13 +35,15 @@ PR updates. All authored Markdown remains subject to formatting checks.
    `release` environment, so the third-party build tooling they execute never
    holds publishing credentials. `build-crate` packages and verifies the crate
    at the workspace MSRV. `build-npm` builds ESM, CommonJS, declarations, and
-   the worker, tests the packed client, and packs a single JavaScript archive.
+   the worker, packs a single JavaScript archive, and runs the client tests
+   against that exact archive.
    Each uploads its archive as a workflow artifact and records its checksum.
    No platform packages or native binaries are published.
 4. The publish jobs hold `id-token: write` and the approval-gated `release`
    environment. They install no project dependencies and compile nothing.
-   `publish-npm` downloads the tested archive, checks its SHA-512 integrity and
-   packed manifest against the build output and tag, then publishes exactly
+   `publish-npm` downloads the tested archive, checks its SHA-512 integrity against
+   the build output and its packed name, version, and `publishConfig` against
+   the tag, then publishes exactly
    that file with npm Trusted Publishing and provenance. `cargo publish` can
    only package from source, so `publish-crate` repackages the tag with
    `--no-verify` (no compilation, no build scripts), requires the result to be
