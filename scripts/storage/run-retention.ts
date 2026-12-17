@@ -1,6 +1,7 @@
 import { RetentionError, runRetention } from "./maintenance.ts";
+import { maintenanceDatabaseUrl } from "./credentials.ts";
 try {
-  const url = process.env.MAINTENANCE_DATABASE_URL ?? process.env.MIGRATION_DATABASE_URL;
+  const url = maintenanceDatabaseUrl();
   if (!url) throw new Error("Maintenance database credential missing");
   // Every subsystem runs even when another fails; a failure never extends the
   // retention deadline of unrelated data.

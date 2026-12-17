@@ -105,10 +105,30 @@ The migration runner inspects the version/SHA-256 journal in one short
 transaction under its advisory lock, verifies all already-applied checksums,
 and then applies and commits each pending migration file in its own
 transaction with migration-sized statement and process timeouts (60 s / 120 s).
+After taking its advisory lock, each transaction sets `lock_timeout='2s'`, so a
+migration never queues behind a long transaction while blocking every later
+reader and writer of the same table. A lock timeout or deadlock rolls back the
+whole file, which the runner retries after 1, 2, 4, and 8 seconds before it
+fails the deployment.
+
 Existing migrations are immutable after release. Add a new numbered migration
-for a later change, and use `ADD CONSTRAINT ... NOT VALID` followed by
-`VALIDATE CONSTRAINT` for new table checks so DDL avoids holding long
-`ACCESS EXCLUSIVE` locks. A checksum mismatch aborts before pending files run;
+for a later change, and follow these rules for tables with live traffic:
+
+- Add a table check with `ADD CONSTRAINT ... NOT VALID` in one migration and
+  run `VALIDATE CONSTRAINT` in a later, separate migration. Both statements in
+  one file share one transaction, so the `ACCESS EXCLUSIVE` lock from the first
+  would be held during validation and the split would gain nothing.
+- Build an index on an existing table with `CREATE INDEX CONCURRENTLY` in a
+  file whose leading comment block contains `-- app-tracking:no-transaction`.
+  The runner applies such a file in autocommit mode under a session advisory
+  lock and the same lock timeout. Its statements cannot roll back as a unit, so
+  the file must be safe to re-run: start with `DROP INDEX CONCURRENTLY IF
+  EXISTS` for the index it builds. The runner refuses to record the file while
+  any invalid index remains in the application schema.
+- Replace functions with `CREATE OR REPLACE FUNCTION` and keep their
+  signatures, so existing grants stay in place.
+
+A checksum mismatch aborts before pending files run;
 a failed migration rolls back only that file while preserving earlier committed
 migrations, so re-running is safe and resumable. The journal and schema belong
 to the stable application owner; the migrator manages them through its owner

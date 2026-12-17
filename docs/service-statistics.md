@@ -58,9 +58,11 @@ client-supplied values within the accepted syntax), additional distinct values
 for that UTC day are not recorded in that breakdown while already-seen buckets
 and the base route count continue to increment. Optional breakdown writes run
 in isolated subtransactions so lock contention or a statement timeout on a
-breakdown never rolls back the base route counter, and already-recorded
+breakdown never prevents the base route count, and already-recorded
 repository–device pairs short-circuit via an existence check before taking the
-per-tool cap lock. Counters are
+per-tool cap lock. The shared base row is written last, so concurrent requests
+wait on its row lock only for the end of each transaction. A request whose base
+count fails keeps none of its breakdowns. Counters are
 retained for 24 calendar months, excluded from reads on expiry, and removed by bounded
 maintenance. These service groups contain no individual history to link or
 delete. They do not enter monthly history, cross-tool profiles, or public-usage

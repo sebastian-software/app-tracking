@@ -6,7 +6,7 @@ import { createTelemetryHandler } from "../../src/telemetry/handler.ts";
 import { canonicalBatch, batch as validateBatch, sha256 } from "../../src/telemetry/contract.ts";
 import { uuid7, maxRows } from "./fixture.ts";
 import { setTimeout as delay } from "node:timers/promises";
-import { withAdvisoryLock, withUsageLock } from "./lock.ts";
+import { withAdvisoryLock, withInstallationLock, withUsageLock } from "./lock.ts";
 import { integrationStorage } from "./adapter.ts";
 
 export async function deletionIntegration(admin: string, runtime: string) {
@@ -319,6 +319,37 @@ export async function deletionIntegration(admin: string, runtime: string) {
       );
     }
     checks += 4;
+    phase = "active_aging_batch";
+    // Aged rows of many active installations clean in one page, and an
+    // installation that is busy elsewhere is skipped, not waited for (#256).
+    const agingItems = [await fresh(), await fresh(), await fresh()];
+    for (const item of agingItems) {
+      const batch = uuid7(Date.now() - 91 * 86400000);
+      await sql(`INSERT INTO app_tracking.telemetry_batches VALUES('dalo',${q(item.id)},${q(batch)},repeat('a',64),clock_timestamp()-interval '91 days');
+        INSERT INTO app_tracking.usage_counts VALUES('dalo',${q(item.id)},${q(batch)},1,current_date-91,'1.0.0','status',1,NULL,NULL);`);
+    }
+    await withInstallationLock(admin, agingItems[2]!.id, async () => {
+      const page = JSON.parse(await sql("SELECT app_tracking.maintain_v1(1000)"));
+      assert.equal(page.busy, false);
+      assert.ok(page.usage_deleted >= 2);
+      assert.ok(page.receipts_deleted >= 2);
+    });
+    for (const item of agingItems.slice(0, 2)) {
+      assert.equal(await count("usage_counts", item), "0");
+      assert.equal(await count("telemetry_batches", item), "0");
+    }
+    assert.equal(await count("usage_counts", agingItems[2]!), "1");
+    assert.equal(await count("telemetry_batches", agingItems[2]!), "1");
+    assert.equal((await runMaintenance(admin, 100, 1000)).complete, true);
+    assert.equal(await count("usage_counts", agingItems[2]!), "0");
+    assert.equal(await count("telemetry_batches", agingItems[2]!), "0");
+    assert.equal(
+      await sql(
+        `SELECT count(*) FROM app_tracking.reporting_installations WHERE state='active' AND installation_id IN (${agingItems.map((item) => q(item.id)).join(",")})`,
+      ),
+      "3",
+    );
+    checks += 7;
     phase = "reader_timezone";
     const timezone = await fresh();
     await expect(await post(timezone), 200);

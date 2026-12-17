@@ -80,6 +80,16 @@ status and data together, and is idempotent. A missed source deadline, coverage
 gap or recovery produces an explicit unavailable period, never a fabricated
 zero. A new activation starts at the next full UTC month.
 
+Each maintenance transaction computes at most one private or one public
+candidate, oldest period first. A finalization that runs into its statement or
+lock timeout does not block later periods: maintenance records the failed
+period and moves on. That period is retried after 1, 2, 4, 8, and 16 hours.
+After six failures it waits until its source data has expired, when
+finalization records it as unavailable without computing a candidate. The
+failure record holds only the period scope, attempt count, and retry time. A
+newer deletion invalidation starts a new count, and the record is dropped once
+the period's source data has expired.
+
 Withdrawal/deletion immediately clears entire potentially affected tool/stream
 months. They can be recomputed only while **all** source dates remain. After
 source expiry the month remains unavailable. This deliberately trades historical

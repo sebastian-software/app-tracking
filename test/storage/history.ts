@@ -8,6 +8,7 @@ import {
   type HistoryQuery,
 } from "../../src/reporting/history.ts";
 import { uuid7 } from "./fixture.ts";
+import { withUncommittedSQL } from "./lock.ts";
 
 export async function historyIntegration(admin: string, runtime: string, reporter: string) {
   if (!["localhost", "127.0.0.1", "[::1]"].includes(new URL(admin).hostname))
@@ -397,6 +398,136 @@ export async function historyIntegration(admin: string, runtime: string, reporte
     );
     await sql(
       `DELETE FROM app_tracking.event_batches_v1 WHERE installation_id IN (${[...ids, outsider].map(q).join(",")}); DELETE FROM app_tracking.event_installations_v1 WHERE installation_id IN (${[...ids, outsider].map(q).join(",")}); DELETE FROM app_tracking.reporting_installations WHERE tool_id='dalo' AND installation_id=${q(legacyId)}; DELETE FROM app_tracking.history_permissions_v1 WHERE tool_id='dalo' AND stream='legacy' AND installation_id=${q(legacyId)}; DELETE FROM app_tracking.public_permissions_v1 WHERE tool_id='dalo' AND stream='legacy' AND installation_id=${q(legacyId)};`,
+    );
+  }
+}
+
+// A period whose finalization keeps failing is recorded and retried later with
+// backoff, while every later period still finalizes (#257).
+export async function historyFailureIntegration(admin: string, runtime: string, reporter: string) {
+  if (!["localhost", "127.0.0.1", "[::1]"].includes(new URL(admin).hostname))
+    throw new Error("History fixtures require disposable local storage");
+  const sql = (text: string) => psql(admin, text);
+  assert.equal(await sql("SELECT count(*) FROM app_tracking.history_periods_v1"), "0");
+  assert.equal(
+    await sql("SELECT count(*) FROM app_tracking.history_finalization_failures_v1"),
+    "0",
+  );
+  const month = await sql(
+    "SELECT (date_trunc('month',CURRENT_DATE)-CASE WHEN extract(day FROM CURRENT_DATE)>=8 THEN interval '1 month' ELSE interval '2 months' END)::date",
+  );
+  // The first period in maintenance order, invalidated by a deletion so it needs recomputation.
+  const first = `month=${q(month)} AND tool_id='ardo' AND stream='events' AND metric='cli.invocation' AND mode='ci'`;
+  // Production pages run with a 2.5 s statement timeout; a blocked finalizer
+  // fails on either its lock timeout or its statement timeout.
+  const page = (timeout: "lock" | "statement" = "lock") =>
+    sql(
+      timeout === "lock"
+        ? "BEGIN; SET LOCAL statement_timeout='2500ms'; SET LOCAL lock_timeout='200ms'; SELECT app_tracking.maintain_history_v1(); COMMIT;"
+        : "BEGIN; SET LOCAL statement_timeout='500ms'; SET LOCAL lock_timeout=0; SELECT app_tracking.maintain_history_v1(); COMMIT;",
+    );
+  try {
+    await configureHistory(admin, true, false, "synthetic-history-review");
+    await sql(
+      `UPDATE app_tracking.history_policy_v1 SET coverage_from=${q(month)} WHERE singleton`,
+    );
+    await sql(`INSERT INTO app_tracking.history_periods_v1(month,tool_id,stream,metric,mode,state,reason,data,expires_at)
+      VALUES(${q(month)},'ardo','events','cli.invocation','ci','incomplete','deletion',NULL,${q(month)}::date+interval '25 months')`);
+    await withUncommittedSQL(
+      admin,
+      `SELECT 1 FROM app_tracking.history_periods_v1 WHERE ${first} FOR UPDATE;`,
+      async () => {
+        // The period blocked past the statement timeout is recorded instead of failing the page.
+        assert.equal(await page("statement"), "t");
+        assert.equal(
+          await sql(
+            `SELECT attempts=1 AND retry_after>clock_timestamp()+interval '50 minutes' FROM app_tracking.history_finalization_failures_v1 WHERE scope='private' AND ${first}`,
+          ),
+          "t",
+        );
+        // The next page moves on to a later period instead of retrying it.
+        assert.equal(await page(), "t");
+        assert.equal(
+          await sql(
+            `SELECT count(*) FROM app_tracking.history_periods_v1 WHERE month=${q(month)} AND tool_id='ardo' AND mode='local'`,
+          ),
+          "1",
+        );
+        const failure = `SELECT attempts||'/'||(retry_after>=(${q(month)}::date+90)::timestamptz) FROM app_tracking.history_finalization_failures_v1 WHERE scope='private' AND ${first}`;
+        // Repeated failures of the same state end in the long deferral.
+        await sql(
+          `UPDATE app_tracking.history_finalization_failures_v1 SET attempts=5,retry_after=clock_timestamp()-interval '1 second' WHERE scope='private' AND ${first}`,
+        );
+        assert.equal(await page(), "t");
+        assert.equal(await sql(failure), "6/true");
+        // A failure of an earlier period state (here: before a newer deletion
+        // invalidation) starts a new count, now through the lock timeout.
+        await sql(
+          `UPDATE app_tracking.history_finalization_failures_v1 SET state_at=clock_timestamp()-interval '1 day' WHERE scope='private' AND ${first}`,
+        );
+        assert.equal(await page(), "t");
+        assert.equal(await sql(failure), "1/false");
+      },
+    );
+    await runHistoryMaintenance(admin);
+    assert.equal(
+      await sql(`SELECT state||'/'||reason FROM app_tracking.history_periods_v1 WHERE ${first}`),
+      "incomplete/deletion",
+    );
+    assert.equal(
+      await sql(
+        `SELECT count(*) FROM app_tracking.history_periods_v1 WHERE month=${q(month)} AND state<>'incomplete'`,
+      ),
+      "13",
+    );
+    // Without public history, no public page or candidate is computed.
+    assert.equal(await sql("SELECT count(*) FROM app_tracking.public_periods_v1"), "0");
+    // Once its backoff has passed, the period is retried and its failure cleared.
+    await sql(
+      "UPDATE app_tracking.history_finalization_failures_v1 SET retry_after=clock_timestamp()-interval '1 second'",
+    );
+    await runHistoryMaintenance(admin);
+    assert.notEqual(
+      await sql(`SELECT state FROM app_tracking.history_periods_v1 WHERE ${first}`),
+      "incomplete",
+    );
+    assert.equal(
+      await sql("SELECT count(*) FROM app_tracking.history_finalization_failures_v1"),
+      "0",
+    );
+    // Private and public candidates finalize in separate pages.
+    await configureHistory(admin, true, true, "synthetic-history-review");
+    await sql(
+      `UPDATE app_tracking.history_policy_v1 SET public_coverage_from=${q(month)} WHERE singleton`,
+    );
+    assert.equal(await page(), "t");
+    assert.equal(await sql("SELECT count(*) FROM app_tracking.public_periods_v1"), "1");
+    await runHistoryMaintenance(admin);
+    assert.equal(await sql("SELECT count(*) FROM app_tracking.public_periods_v1"), "14");
+    // After source expiry, a saved period is never recomputed, so its failures are dropped.
+    const expiredMonth = await sql(
+      "SELECT (date_trunc('month',CURRENT_DATE)-interval '4 months')::date",
+    );
+    await sql(`INSERT INTO app_tracking.history_periods_v1(month,tool_id,stream,metric,mode,state,reason,data,expires_at)
+      VALUES(${q(expiredMonth)},'dalo','events','cli.invocation','ci','incomplete','deletion',NULL,${q(expiredMonth)}::date+interval '25 months');
+      INSERT INTO app_tracking.public_periods_v1(month,tool_id,stream,metric,mode,state,reason,data,expires_at)
+      VALUES(${q(expiredMonth)},'dalo','events','cli.invocation','ci','incomplete','deletion',NULL,${q(expiredMonth)}::date+interval '25 months');
+      INSERT INTO app_tracking.history_finalization_failures_v1
+      SELECT scope,${q(expiredMonth)},'dalo','events','cli.invocation','ci',6,NULL,clock_timestamp(),clock_timestamp()+interval '1 day'
+      FROM (VALUES ('private'),('public')) s(scope);`);
+    await runHistoryMaintenance(admin);
+    assert.equal(
+      await sql("SELECT count(*) FROM app_tracking.history_finalization_failures_v1"),
+      "0",
+    );
+    for (const url of [runtime, reporter])
+      await assert.rejects(
+        psql(url, "SELECT * FROM app_tracking.history_finalization_failures_v1"),
+      );
+    return { failed_period_deferred: true, later_periods_finalized: true, bounded_retry: true };
+  } finally {
+    await sql(
+      "UPDATE app_tracking.history_policy_v1 SET enabled=false,public_enabled=false,coverage_from=NULL,review_reference=NULL,public_coverage_from=NULL WHERE singleton; DELETE FROM app_tracking.history_periods_v1; DELETE FROM app_tracking.public_periods_v1; DELETE FROM app_tracking.history_finalization_failures_v1;",
     );
   }
 }

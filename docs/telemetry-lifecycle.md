@@ -69,7 +69,10 @@ node scripts/storage/run-retention.ts
 ```
 
 Each transaction has a 2.5-second statement deadline, takes a nonblocking worker
-lock, locks one eligible installation, and removes bounded slices. Inactivity
+lock, and removes bounded slices. Expiry and purge lock one eligible
+installation per transaction. Aging the old usage and receipts of active
+installations locks up to 100 of them per transaction and skips any that
+ingestion currently holds. Inactivity
 expiry is recorded at the original last-activity-plus-ninety-days boundary.
 Cleanup removes expired usage, expired receipts and their remaining contributions,
 no-longer-needed daily quotas, idle upload-attempt timestamps, and completed old
@@ -83,7 +86,12 @@ shared-profile maintenance run independently: a failure or exhausted budget in
 one subsystem never skips the others. Invalid limits, contention, SQL failure,
 or an exhausted budget in any subsystem still fail the workflow after all
 subsystems ran; the failure log names only the static subsystems that failed
-and never prints successful completion.
+and never prints successful completion. The scheduled run ends its database
+work within 11 minutes, well inside the 15-minute job timeout, so that log is
+always written. Each subsystem first gets a fair share of the remaining time.
+A subsystem that runs out of its share yields, and resumes with the time the
+others left unused. A psql session is sized so that it ends inside its share
+even when every page reaches its statement deadline.
 
 `maintenance_state` holds only the latest committed attempt/progress/completion
 timestamps, with no identifiers or event history. Public Actions logs contain
