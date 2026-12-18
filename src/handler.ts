@@ -69,10 +69,10 @@ export function createHandler(
     ...options,
     fetch: options.fetch ?? fetch,
     now,
-    // Without a runtime hook, lookups keep their foreground deadlines.
-    waitUntil: options.waitUntil
-      ? (work) => background(persistAfter(work, refreshTarget))
-      : undefined,
+    // Every refresh stores its result. Without a runtime hook, lookups keep
+    // their foreground deadlines.
+    waitUntil: (work) => background(persistAfter(work, refreshTarget)),
+    keepsAlive: options.waitUntil !== undefined,
   });
   const isFresh = (checked: CheckedRelease) => now() - checked.checkedAt < FRESH_SECONDS * 1_000;
 
@@ -106,12 +106,8 @@ export function createHandler(
     if (memory === PENDING) {
       if (!stored) return { checked: await pending, hit: false };
       memory = await settledNow(pending);
-      if (memory === PENDING) {
-        // With a runtime hook, the resolver keeps its lookup alive and stores
-        // its result. Without one, store it once it arrives.
-        if (!options.waitUntil) void persistAfter(pending, persist);
-        return { checked: stored, stored, hit: true };
-      }
+      // The resolver hands its lookup to waitUntil, which stores its result.
+      if (memory === PENDING) return { checked: stored, stored, hit: true };
     }
     const checked = newer(memory, stored);
     return { checked, stored, hit: checked !== undefined && checked === stored };

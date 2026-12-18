@@ -231,3 +231,30 @@ test("without a runtime hook, a stored fallback still stores the refreshed resul
   await delay(5);
   assert.equal([...entries.values()][0]?.checkedAt, now);
 });
+
+test("without a runtime hook, a warm instance stores its stale-while-revalidate refresh", async () => {
+  let now = NOW;
+  const { store, entries } = memoryStore();
+  let resolve: ((response: Response) => void) | undefined;
+  const handle = createHandler(
+    {
+      now: () => now,
+      fetch: async () =>
+        resolve
+          ? new Promise<Response>((done) => {
+              resolve = done;
+            })
+          : Response.json(metricsDocument()),
+    },
+    undefined,
+    undefined,
+    () => store,
+  );
+  assert.equal((await handle(request())).status, 200);
+  now += 2 * 3_600_000;
+  resolve = () => {};
+  assert.equal((await (await handle(request())).json()).stale, true);
+  resolve(Response.json(metricsDocument("1.2.3", new Date(now).toISOString())));
+  await delay(5);
+  assert.equal([...entries.values()][0]?.checkedAt, now);
+});

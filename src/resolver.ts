@@ -24,6 +24,9 @@ export interface CheckedRelease {
 export interface ResolverOptions extends UpstreamOptions {
   // Keeps a refresh alive after the response that started it has been sent.
   waitUntil?: (work: Promise<unknown>) => void;
+  // Whether `waitUntil` keeps work alive after the response. Defaults to
+  // whether `waitUntil` is set; a caller may pass it only to observe results.
+  keepsAlive?: boolean;
 }
 
 interface State {
@@ -47,6 +50,7 @@ export function createResolver(options: ResolverOptions) {
   // hosts nor request fields grow them.
   const states = new Map<string, State>();
   const documents = new Map<string, DocumentState>();
+  const hook = options.keepsAlive ?? options.waitUntil !== undefined;
   const foregroundBudget =
     2 * (options.timeoutMs ?? UPSTREAM_TIMEOUT_MS) +
     (options.retryDelayMs ?? UPSTREAM_RETRY_DELAY_MS);
@@ -202,7 +206,7 @@ export function createResolver(options: ResolverOptions) {
     // With a runtime hook, every lookup may outlive the request that started
     // it. A metrics CDN miss can take about half a minute; aborting it at the
     // foreground deadline would leave a cold instance unable to recover.
-    const keepAlive = stale !== undefined || options.waitUntil !== undefined;
+    const keepAlive = stale !== undefined || hook;
     if (!inFlight(state) && options.now() >= state.retryAt) {
       // A route joining the document lookup shares its deadline.
       state.pendingSince = inFlight(docState) ? docState.pendingSince : options.now();
@@ -218,7 +222,7 @@ export function createResolver(options: ResolverOptions) {
     }
     if (stale || !state.pending) return stale;
     // Without a runtime hook, an own lookup ends at the foreground deadline.
-    if (!options.waitUntil && !joining) return state.pending;
+    if (!hook && !joining) return state.pending;
     // Stop waiting at the ordinary two-attempt budget without canceling the
     // lookup; it still updates this instance and the edge cache.
     let timer: ReturnType<typeof setTimeout> | undefined;
