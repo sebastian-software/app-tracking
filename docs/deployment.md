@@ -31,20 +31,22 @@ Before enabling these jobs, create the GitHub `production` environment with
 a single deployment branch rule for `main` and no tag rules. Leave scheduled
 maintenance and automatic deployments free of manual approval gates.
 
-Copy the three `APP_TRACKING_*_DATABASE_URL` secrets, all five
+Copy the four `APP_TRACKING_*_DATABASE_URL` secrets, all five
 `APP_TRACKING_WORKOS_*` secrets, and both download tokens from their original
 secure store into this environment. Include `RETENTION_HEARTBEAT_URL` if used.
 After the workflow change lands, verify the main deployment, retention,
 operations, and both download checks. Remove the repository copies and repeat
 the checks. Until those copies are gone, other workflows can still read them.
 
-Scheduled retention and operations checks use the least-privilege maintenance
-login from the `APP_TRACKING_MAINTENANCE_DATABASE_URL` secret, and fall back to
-the migration credential until that secret exists. Create that login separately, then let `grant-maintenance.ts`
-with `MAINTENANCE_ROLE` verify its privileges and apply the grants, as described
-in the [storage proof runbook](storage-proof.md).
-History recovery still needs the migration
-credential; see [monthly history](monthly-history.md#activation-and-recovery).
+Scheduled retention and operations require `APP_TRACKING_MAINTENANCE_DATABASE_URL`
+in the `production` environment. Create a separate login, grant it database
+access, and run `grant-maintenance.ts` with `MAINTENANCE_ROLE` as described in
+the [storage proof runbook](storage-proof.md). Store the connection URL for
+`app_tracking` and run both workflows on `main`. Confirm that the retention
+command and the operations database check both ran and passed before retiring
+a previous maintenance login. Neither workflow can use the migration secret.
+[History recovery](monthly-history.md#activation-and-recovery) still requires
+the migration credential.
 
 Create a dedicated [scoped Bunny API key](https://bunny.net/blog/we-made-being-secure-easier-with-scoped-api-keys/)
 as `BUNNY_API_KEY` in `production`. Limit it to the scripts, storage zones, pull zones, cache

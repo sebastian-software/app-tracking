@@ -137,7 +137,7 @@ execute fixed read functions and cannot read raw tables or finalize history.
 
 After provider recovery, before reopening reporting, run
 `SELECT app_tracking.invalidate_history_recovery_v1()` using the migration
-(schema-owner) credential. The optional least-privilege maintenance login cannot
+(schema-owner) credential. The least-privilege maintenance login cannot
 execute it. This disables both switches in storage and clears restored summary
 values. Reapply known deletions through the normal flow, reconcile the recovery
 gap, then explicitly configure future coverage. Never restore expired source

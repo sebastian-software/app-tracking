@@ -73,15 +73,17 @@ out-of-allowlist runtime roles (including any EXECUTE on reporting,
 maintenance, or configuration functions). Temporary proof runs grant the v0
 functions only for the proof role via `grantProof` and revoke them on teardown.
 
-Scheduled retention and operations checks can run under a dedicated
-least-privilege maintenance login instead of the migration credential.
+Scheduled retention and operations require a dedicated login. Create a managed
+role without inherited privileges and grant it CONNECT on `app_tracking` only.
+Use the PostgreSQL role name without the connection username's branch suffix
+for `MAINTENANCE_ROLE`. Keep the suffix in the connection URL.
 `grant-maintenance.ts` verifies that the maintenance role has no superuser or
 DDL flags, no inherited role memberships, no direct table privileges, and no
 EXECUTE outside the bounded maintenance and operations functions
 (`maintain_v1`, `maintain_events_v1`, `maintain_service_requests_v1`,
 `maintain_history_v1`, `maintain_profiles_v1`, and `operations_health_v1`).
-`run-retention.ts` and `check-operations.ts` prefer `MAINTENANCE_DATABASE_URL`
-when set and fall back to `MIGRATION_DATABASE_URL`.
+Supply the maintenance URL as `MAINTENANCE_DATABASE_URL` to `run-retention.ts`
+and `check-operations.ts`, including during manual deployment checks.
 
 ```sh
 MIGRATION_DATABASE_URL=... MIGRATION_OWNER_ROLE=app_tracking_owner pnpm db:migrate
