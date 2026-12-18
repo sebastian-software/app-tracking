@@ -10,7 +10,10 @@ the broader assessment and accepted uncertainty.
 
 For a valid catalog version route, count the returned `200`, `304`, or `503`.
 Store only server UTC day, reviewed tool/distribution/channel, response status,
-and aggregate count. Each request increments a shared group directly. Eligible
+and aggregate counts. Each `200` or `304` for a stale snapshot increments
+`stale_count` within its HTTP total. This subset must not be added to the total.
+Older deployments counted only totals, so zero recorded stale responses before
+rollout does not establish historical freshness. Eligible
 catalog tool requests (`ardo`, `dalo`, `palamedes`, and future catalog tools)
 also increment separate per-tool counters keyed by tool ID, server UTC day, and
 the running stable version. Rust and Node send `<Product>/<version>` (using the
@@ -193,6 +196,10 @@ repository–device pairs to all catalog tools (`tool_version_requests_v1`,
 preserving legacy `count_palamedes_*` functions during rollout/rollback. Runtime
 gets constrained writes via `count_version_request_v1` and
 `count_tool_service_request_v1` (plus legacy `count_palamedes_*` wrappers).
+Migration `0026-stale-version-counts.sql` adds the subset and the runtime
+function `count_stale_version_request_v1`. The function records the total,
+optional breakdowns, and subset in one transaction. Reapply the runtime grants
+before publishing the new handler. Rollback keeps the original counters working.
 Reporting gets only the aggregate read `admin_service_requests_v1`.
 Neither gets table access or the other role's capability. Migration `0013`
 prevents opt-out event definitions from selecting device/project collectors,

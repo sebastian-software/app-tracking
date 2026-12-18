@@ -570,6 +570,10 @@ test("storage adapter filters out-of-bounds client versions before choosing coun
         AbortSignal.timeout(1000),
       );
     }
+    await storage.countVersionRequest(
+      { tool: "dalo", distribution: "npm", channel: "stable", status: 304, stale: true },
+      AbortSignal.timeout(1000),
+    );
     const baseCall = {
       query: "SELECT app_tracking.count_version_request_v1($1,$2,$3,$4) AS result",
       params: ["dalo", "npm", "stable", "200"],
@@ -584,8 +588,36 @@ test("storage adapter filters out-of-bounds client versions before choosing coun
           "SELECT app_tracking.count_tool_service_request_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result",
         params: ["dalo", "npm", "stable", "200", "99.99.999", "macos/15.5", "false", "24", pair],
       },
+      {
+        query:
+          "SELECT app_tracking.count_stale_version_request_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result",
+        params: ["dalo", "npm", "stable", "304", null, null, null, null, null],
+      },
     ]);
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test("stale 200 and 304 responses keep their HTTP status and opt-outs", async () => {
+  const values: VersionObservation[] = [];
+  const handle = createHandler(
+    { now: () => NOW + 3600000, fetch: async () => Response.json(metricsDocument()) },
+    (v) => values.push(v),
+  );
+  const result = await handle(request());
+  assert.equal(result.status, 200);
+  assert.equal(
+    (await handle(request(path, { headers: { "If-None-Match": result.headers.get("etag")! } })))
+      .status,
+    304,
+  );
+  await handle(request(path, { headers: { DNT: "1" } }));
+  assert.deepEqual(
+    values.map((v) => [v.status, v.stale]),
+    [
+      [200, true],
+      [304, true],
+    ],
+  );
 });

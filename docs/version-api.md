@@ -114,7 +114,8 @@ The [resolver](../src/resolver.ts) owns these limits:
 | Maximum age of a retained result during failure | Less than 24 hours since `checked_at`              |
 | Failure suppression                             | One minute per catalog entry, per service instance |
 | Upstream attempts per refresh                   | At most two                                        |
-| Timeout per upstream attempt                    | 1,500 ms, including body streaming                 |
+| Foreground timeout per attempt                  | 1,500 ms, including body streaming                 |
+| Background timeout per attempt                  | 45 seconds, no retry after a timeout               |
 | Delay before the one retry                      | 50 ms                                              |
 | Maximum upstream body                           | 2 MiB of streamed bytes                            |
 
@@ -134,8 +135,9 @@ even when the version remains unchanged. Re-fetching the same snapshot does not.
 Once the fresh window ends, a retained result younger than 24 hours is served
 right away with `stale: true` while one refresh per catalog entry runs in the
 background (stale-while-revalidate). The response never waits for that
-upstream lookup, which can take about 3 seconds with its retry, while clients
-allow the network only 200 ms. The refresh is handed to Bunny's
+upstream lookup. Background requests have time for a cold metrics collection.
+A foreground request joining that work waits at most its usual two-attempt
+budget (3,050 ms). The clients allow the network only 200 ms. The refresh is handed to Bunny's
 `Bunny.v1.waitUntil` so it survives the response; without that hook (for
 example in local development), the pending lookup stays on the in-memory state
 and the next request in the same instance picks up its result, but a runtime

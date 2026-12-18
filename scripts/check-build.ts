@@ -189,6 +189,13 @@ assert.equal(stale.status, 200);
 assert.equal(stale.headers.get("cache-control"), "no-store");
 assert.deepEqual(await stale.json(), { ...versionFixture(), stale: true });
 await Promise.all(background);
+assert.match(diagnostics.at(-1)!, /^version_upstream /);
+assert.deepEqual(JSON.parse(diagnostics.at(-1)!.slice("version_upstream ".length)), {
+  category: "network",
+  encoding: "unknown",
+  cache: "unknown",
+  latencyMs: 0,
+});
 assert.ok(requests > coldRequests, "The cold isolate must refresh in the background");
 console.log(
   "Deployment bundle: SDK registration, version contract, and health passed (local runtime harness).",

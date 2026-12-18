@@ -146,3 +146,160 @@ test("oversized declarations, non-JSON, truncated JSON, and invalid UTF-8 are re
     assert.equal(calls, 1);
   }
 });
+
+test("upstream diagnostics distinguish failures without copying arbitrary fields", async () => {
+  for (const [category, response] of [
+    ["content_type", () => new Response("private")],
+    ["http", () => new Response(null, { status: 503 })],
+    ["parse", () => new Response("private", { headers: { "Content-Type": "application/json" } })],
+    [
+      "network",
+      () => {
+        throw new Error("private");
+      },
+    ],
+    [
+      "timeout",
+      (_: unknown, init?: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          init!.signal!.addEventListener("abort", () => reject(new Error("private")));
+        }),
+    ],
+  ] as const) {
+    const events: unknown[] = [];
+    const handle = createHandler({
+      now: () => NOW,
+      timeoutMs: 10,
+      retryDelayMs: 0,
+      fetch: async (url, init) => response(url, init),
+      onDiagnostic: (event) => events.push(event),
+    });
+    assert.equal((await handle(request())).status, 503);
+    assert.deepEqual(events, [
+      {
+        category,
+        status:
+          category === "http"
+            ? 503
+            : category === "network" || category === "timeout"
+              ? undefined
+              : 200,
+        generatedAt: undefined,
+        encoding: "unknown",
+        cache: "unknown",
+        latencyMs: 0,
+      },
+    ]);
+  }
+});
+
+test("old 200 and 304 responses retain snapshot time and emit bounded cache diagnostics", async () => {
+  let now = NOW + 7200000;
+  let calls = 0;
+  const events: unknown[] = [];
+  const work: Promise<unknown>[] = [];
+  const handle = createHandler({
+    now: () => now,
+    waitUntil: (p) => work.push(p),
+    fetch: async () => {
+      now += 12;
+      if (calls++) return new Response(null, { status: 304, headers: { "cdn-cache": "private" } });
+      return Response.json(metricsDocument(), {
+        headers: { "content-encoding": "br", "cdn-cache": "HIT", etag: '"v1"' },
+      });
+    },
+    onDiagnostic: (event) => {
+      events.push(event);
+      throw new Error("logger failed");
+    },
+  });
+  assert.equal((await (await handle(request())).json()).stale, true);
+  await handle(request());
+  assert.equal(events.length, 1);
+  now += 60001;
+  await handle(request());
+  await Promise.all(work);
+  const common = {
+    category: "stale_upstream",
+    generatedAt: new Date(NOW).toISOString(),
+    latencyMs: 12,
+  };
+  assert.deepEqual(events, [
+    { ...common, status: 200, encoding: "br", cache: "HIT" },
+    { ...common, status: 304, encoding: "unknown", cache: "unknown" },
+  ]);
+});
+
+test("a cold route joining a background refresh keeps its own foreground deadline", async () => {
+  let now = NOW;
+  let resolve!: (response: Response) => void;
+  let signal: AbortSignal | undefined;
+  const work: Promise<unknown>[] = [];
+  const handle = createHandler({
+    now: () => now,
+    timeoutMs: 15,
+    retryDelayMs: 0,
+    backgroundTimeoutMs: 1000,
+    waitUntil: (p) => work.push(p),
+    fetch: async (_, init) => {
+      if (now === NOW) return Response.json(metricsDocument());
+      signal = init?.signal ?? undefined;
+      return new Promise<Response>((done) => {
+        resolve = done;
+      });
+    },
+  });
+  await handle(request());
+  now += 7200000;
+  assert.equal((await (await handle(request())).json()).stale, true);
+  const other = "/v1/versions/ardo/npm/stable";
+  assert.equal((await handle(request(other))).status, 503);
+  assert.equal(signal?.aborted, false);
+  resolve(Response.json(metricsDocument("1.2.4", new Date(now).toISOString())));
+  await Promise.all(work);
+  assert.equal((await (await handle(request(other))).json()).stale, false);
+});
+
+test("an edge fallback extends the in-flight fetch through body streaming but still times out", async () => {
+  const work: Promise<unknown>[] = [];
+  const notices: string[] = [];
+  const now = NOW + 7200000;
+  let calls = 0;
+  let signal: AbortSignal | undefined;
+  const handle = createHandler(
+    {
+      now: () => now,
+      timeoutMs: 20,
+      backgroundTimeoutMs: 100,
+      retryDelayMs: 0,
+      onDiagnostic: (event) => notices.push(event.category),
+      waitUntil: (p) => work.push(p),
+      fetch: async (_, init) => {
+        calls++;
+        signal = init?.signal ?? undefined;
+        return new Response(new ReadableStream(), {
+          headers: { "content-type": "application/json" },
+        });
+      },
+    },
+    undefined,
+    () => ({
+      read: async () => ({
+        checkedAt: NOW,
+        release: {
+          latest_version: "1.2.3",
+          published_at: "2026-10-21T08:00:00Z",
+          release_url: "https://github.com/sebastian-software/dalo/releases/tag/dalo-v1.2.3",
+        },
+      }),
+      write: () => {},
+    }),
+  );
+  assert.equal((await (await handle(request())).json()).stale, true);
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  assert.equal(signal?.aborted, false);
+  await Promise.all(work);
+  assert.equal(signal?.aborted, true);
+  assert.equal(calls, 1);
+  assert.deepEqual(notices, ["timeout"]);
+});

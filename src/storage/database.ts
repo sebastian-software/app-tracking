@@ -97,27 +97,31 @@ export function createStorage(url: string) {
         nodeMajor,
         repositoryDevice,
       } = observation;
-      const counted = isReportableVersion(clientVersion)
-        ? await query(
-            "SELECT app_tracking.count_tool_service_request_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result",
-            [
-              tool,
-              distribution,
-              channel,
-              status,
-              clientVersion,
-              platform ?? null,
-              ci ?? null,
-              nodeMajor ?? null,
-              repositoryDevice ?? null,
-            ],
-            signal,
-          )
-        : await query(
-            "SELECT app_tracking.count_version_request_v1($1,$2,$3,$4) AS result",
-            [tool, distribution, channel, status],
-            signal,
-          );
+      const reportable = isReportableVersion(clientVersion);
+      const counted =
+        observation.stale || reportable
+          ? await query(
+              observation.stale
+                ? "SELECT app_tracking.count_stale_version_request_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result"
+                : "SELECT app_tracking.count_tool_service_request_v1($1,$2,$3,$4,$5,$6,$7,$8,$9) AS result",
+              [
+                tool,
+                distribution,
+                channel,
+                status,
+                reportable ? clientVersion : null,
+                reportable ? (platform ?? null) : null,
+                reportable ? (ci ?? null) : null,
+                reportable ? (nodeMajor ?? null) : null,
+                reportable ? (repositoryDevice ?? null) : null,
+              ],
+              signal,
+            )
+          : await query(
+              "SELECT app_tracking.count_version_request_v1($1,$2,$3,$4) AS result",
+              [tool, distribution, channel, status],
+              signal,
+            );
       if (counted.result?.status !== "counted") throw new StorageError("unavailable");
     },
     setProfileLink(

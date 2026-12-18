@@ -27,6 +27,10 @@ export async function serviceMetricsIntegration(admin: string, runtime: string, 
     INSERT INTO app_tracking.service_requests_v1 VALUES('1900-01-01','dalo','npm','stable',200,1);
     SELECT app_tracking.maintain_service_requests_v1(1000);
     SELECT app_tracking.admin_service_requests_v1('1900-01-01','1900-01-02','all');
+    SELECT app_tracking.count_stale_version_request_v1('dalo','npm','stable',200,null,null,null,null,null);
+    SELECT app_tracking.count_stale_version_request_v1('dalo','npm','stable',304,'1.2.3',null,null,null,null);
+    SELECT app_tracking.count_stale_version_request_v1('dalo','npm','stable',503,null,null,null,null,null);
+    SELECT app_tracking.admin_service_requests_v1(CURRENT_DATE,CURRENT_DATE+1,'dalo');
     ROLLBACK;`,
     )
   ).split("\n");
@@ -41,6 +45,20 @@ export async function serviceMetricsIntegration(admin: string, runtime: string, 
   assert.ok(Number(lines[5]) >= 1);
   assert.equal(JSON.parse(lines[6]!).error, "outside_retention");
   checkedServiceRequests(after, { ...after.period, tool: "dalo" });
+  assert.equal(JSON.parse(lines[9]!).error, "invalid_request");
+  const withStale = checkedServiceRequests(JSON.parse(lines[10]!), {
+    ...after.period,
+    tool: "dalo",
+  });
+  assert.equal(sum(withStale) - sum(after), 2n);
+  for (const status of [200, 304]) {
+    const subset = (report: ServiceRequestResult) =>
+      BigInt(
+        report.rows.find((row) => row.status === status && row.distribution === "npm")
+          ?.stale_count ?? "0",
+      );
+    assert.equal(subset(withStale) - subset(after), 1n);
+  }
   assert.equal(
     JSON.parse(
       await psql(

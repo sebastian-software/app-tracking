@@ -7,6 +7,7 @@ export interface VersionObservation {
   distribution: string;
   channel: string;
   status: VersionStatus;
+  stale?: true;
   clientVersion?: string;
   platform?: string;
   ci?: boolean;
@@ -25,6 +26,7 @@ export function observeVersion(
   entry: Distribution,
   status: VersionStatus,
   observer?: VersionObserver,
+  stale = false,
 ) {
   if (!observer || request.headers.get("dnt") === "1" || request.headers.get("sec-gpc") === "1")
     return;
@@ -40,6 +42,7 @@ export function observeVersion(
       distribution: entry.distribution,
       channel: entry.channel,
       status,
+      ...(stale ? { stale: true } : {}),
       ...client,
       ...(repositoryDevice === undefined ? {} : { repositoryDevice }),
     });
