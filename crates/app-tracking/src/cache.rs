@@ -1,4 +1,4 @@
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File, TryLockError};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -54,14 +54,12 @@ impl Drop for Store {
 
 impl Store {
     pub fn claim(dir: &Path, name: &str) -> Result<Option<Self>, Error> {
-        fs::create_dir_all(dir).map_err(|_| Error::Cache)?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dir.join(format!("{name}.lock")))
-            .map_err(|_| Error::Cache)?;
+        let dir = &normalize(dir)?;
+        prepare_directory(dir)?;
+        let lock_path = dir.join(format!("{name}.lock"));
+        #[cfg(unix)]
+        replace_legacy_lock(&lock_path)?;
+        let lock = crate::client::private_file(&lock_path, true).map_err(|_| Error::Cache)?;
         match lock.try_lock() {
             Ok(()) => Ok(Some(Self {
                 lock,
@@ -72,21 +70,22 @@ impl Store {
         }
     }
 
-    pub fn load(&self, resource: &str, now: u64) -> State {
-        let read = || -> Option<State> {
+    /// Load the cached state. A missing, corrupt, or foreign entry starts
+    /// fresh; an entry that is not a private regular file is an error.
+    pub fn load(&self, resource: &str, now: u64) -> Result<State, Error> {
+        let file = crate::client::read_private_file(&self.path).map_err(|_| Error::Cache)?;
+        let read = |file: File| -> Option<State> {
             let mut bytes = Vec::new();
-            File::open(&self.path)
-                .ok()?
-                .take(65_537)
-                .read_to_end(&mut bytes)
-                .ok()?;
+            file.take(65_537).read_to_end(&mut bytes).ok()?;
             if bytes.len() > 65_536 {
                 return None;
             }
             let state: State = serde_json::from_slice(&bytes).ok()?;
             (state.schema_version == 1 && state.resource == resource).then_some(state)
         };
-        let mut state = read().unwrap_or_else(|| State::empty(resource));
+        let mut state = file
+            .and_then(read)
+            .unwrap_or_else(|| State::empty(resource));
         if state.next_check > now.saturating_add(HOUR + 1) {
             state.next_check = 0;
         }
@@ -97,7 +96,7 @@ impl Store {
         if !state.etag.as_deref().is_none_or(crate::wire::valid_etag) {
             state.etag = None;
         }
-        state
+        Ok(state)
     }
 
     pub fn save(&self, state: &State) -> Result<(), Error> {
@@ -115,9 +114,99 @@ impl Store {
     }
 }
 
+/// Drop trailing separators and `.` components, which would make `lstat`
+/// follow a symlinked cache directory, and refuse a path that ends in `..`.
+/// A bare `.` stays usable: the current directory is never a symlink itself.
+fn normalize(dir: &Path) -> Result<PathBuf, Error> {
+    use std::path::Component;
+    let normalized: PathBuf = dir.components().collect();
+    match normalized.components().next_back() {
+        Some(Component::Normal(_) | Component::CurDir) => Ok(normalized),
+        _ => Err(Error::Cache),
+    }
+}
+
+/// Create the cache directory with mode 0700, or accept an existing one that
+/// is a real directory owned by the current user and not world-writable.
+///
+/// The directory is the host's cache root, so an existing one is not narrowed.
+/// Group write access is tolerated, as for current-user ancestors in
+/// `check_parent_safety`, because user-private-group systems create cache
+/// directories with umask 002. Every entry is verified separately.
+fn prepare_directory(dir: &Path) -> Result<(), Error> {
+    #[cfg(unix)]
+    crate::client::check_parent_safety(dir).map_err(|_| Error::Cache)?;
+    match fs::symlink_metadata(dir) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(dir).map_err(|_| Error::Cache)?;
+        }
+        Err(_) => return Err(Error::Cache),
+    }
+    let meta = fs::symlink_metadata(dir).map_err(|_| Error::Cache)?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(Error::Cache);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.uid() != rustix::process::geteuid().as_raw()
+            || meta.permissions().mode() & 0o002 != 0
+        {
+            return Err(Error::Cache);
+        }
+    }
+    Ok(())
+}
+
+/// Earlier releases created the lock with the default umask. Replace such a
+/// lock with a fresh private file instead of narrowing it: someone who could
+/// write the old inode may still hold a descriptor to it, and its content must
+/// never become trusted. Removing the entry never touches another file, even
+/// when the lock has other hard links.
+#[cfg(unix)]
+fn replace_legacy_lock(path: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(Error::Cache),
+    };
+    if !meta.is_file()
+        || meta.file_type().is_symlink()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+    {
+        return Err(Error::Cache);
+    }
+    if meta.permissions().mode() & 0o077 == 0 {
+        return Ok(());
+    }
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(Error::Cache),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_paths_are_normalized_without_losing_the_current_directory() {
+        assert_eq!(normalize(Path::new(".")).unwrap(), Path::new("."));
+        assert_eq!(normalize(Path::new("./")).unwrap(), Path::new("."));
+        assert_eq!(normalize(Path::new("a/b/.")).unwrap(), Path::new("a/b"));
+        assert_eq!(normalize(Path::new("a/b/")).unwrap(), Path::new("a/b"));
+        assert!(normalize(Path::new("a/..")).is_err());
+    }
 
     #[test]
     fn completed_cache_lock_ownership_ends_even_if_a_descriptor_was_duplicated() {

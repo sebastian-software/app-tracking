@@ -157,7 +157,7 @@ const LEGACY_REMINDER_STEP = 3;
 const personalStateOptions = new WeakSet<ClientOptions>();
 
 interface ReadOnlyInspector {
-  status(): Promise<Status>;
+  status(waitForLock?: boolean): Promise<Status>;
   preview(): Promise<{ open: unknown[]; batches: unknown[] }>;
   usageBlock(): Promise<UsageBlock | null>;
   statusWithBlock(persist: boolean): Promise<{ status: Status; blockedBy: UsageBlock | null }>;
@@ -166,10 +166,10 @@ interface ReadOnlyInspector {
 const readOnlyInspectors = new WeakMap<Client, ReadOnlyInspector>();
 
 /** @internal Inspect client status without writing, pruning, or discarding state on disk. */
-export function inspectClientStatusReadOnly(client: Client): Promise<Status> {
+export function inspectClientStatusReadOnly(client: Client, waitForLock = false): Promise<Status> {
   const inspector = readOnlyInspectors.get(client);
   if (!inspector) fail("State");
-  return inspector.status();
+  return inspector.status(waitForLock);
 }
 
 /** @internal Explain why opt-in usage reporting is not collecting, without writing state. */
@@ -212,6 +212,41 @@ export function inspectClientPreviewReadOnly(
 /** @internal Tracks whether the last `record()` observed a due delivery or deletion. */
 export const observedFlushDue = new WeakMap<Client, boolean>();
 
+/** @internal Reporting status read by the last `record()` or vetoed invocation observation. */
+export const observedStatus = new WeakMap<Client, Status>();
+
+const vetoedObservers = new WeakMap<Client, () => Promise<void>>();
+
+/** @internal Observe a vetoed CLI invocation like Rust's `inspect()`: discard and save
+ * unsent usage, and record the status and whether a pending deletion is due. */
+export function observeVetoedInvocation(client: Client): Promise<void> {
+  const observe = vetoedObservers.get(client);
+  if (!observe) fail("State");
+  return observe();
+}
+
+const LOCK_WAIT_MS = 500;
+
+async function lockWithin(path: string, waitMs: number): Promise<Lease> {
+  const deadline = performance.now() + waitMs;
+  for (;;) {
+    try {
+      return await lock(path);
+    } catch (error) {
+      if (
+        !(error instanceof TrackingError) ||
+        error.code !== "Busy" ||
+        performance.now() >= deadline
+      )
+        throw error;
+      await delay(5);
+    }
+  }
+}
+
+const flushOrClampDue = (timestamp: number, nextAttempt: number) =>
+  timestamp >= nextAttempt || nextAttempt > timestamp + DAY;
+
 /** @internal Build a client bound to personal (non-CI) state regardless of CI
  * environment detection. Only for withdrawals, disabling, and deletion. */
 export function personalStateClient(options: ClientOptions): Client {
@@ -234,6 +269,7 @@ export class Client {
   #worker = false;
   #system = new Map<string, Promise<Record<string, unknown> | undefined>>();
   #project?: Promise<string | undefined>;
+  #settingsGeneration = 0;
 
   /** Validate configuration only. No collection, filesystem access, or network. */
   constructor(options: ClientOptions) {
@@ -274,7 +310,7 @@ export class Client {
       ...(policy.ci ? ["ci"] : []),
     );
     readOnlyInspectors.set(this, {
-      status: () => this.#statusWithSave(false),
+      status: (waitForLock = false) => this.#statusWithSave(false, waitForLock),
       preview: () => this.#previewWithSave(false),
       usageBlock: () =>
         this.#queue(() =>
@@ -323,8 +359,23 @@ export class Client {
           ),
         ),
     });
+    vetoedObservers.set(this, () => this.#observeVetoed());
   }
 
+  /** Settings changes invalidate an observed invocation status right away, so a
+   * concurrent update check reads saved state through the queue instead. */
+  #forgetObservation(): void {
+    this.#settingsGeneration++;
+    observedFlushDue.delete(this);
+    observedStatus.delete(this);
+  }
+  /** Keep an observation only when no settings change was requested after the
+   * observing call started, even if that call ran later in the queue. */
+  #observe(generation: number, status: Status, flushDue: boolean): void {
+    if (generation !== this.#settingsGeneration) return;
+    observedStatus.set(this, status);
+    observedFlushDue.set(this, flushDue);
+  }
   #veto(): boolean {
     return reportingVeto(this.#options.policy!);
   }
@@ -398,22 +449,9 @@ export class Client {
       await release();
     }
   }
-  async #lock(path: string, wait = false): Promise<Lease> {
-    const deadline = performance.now() + (this.#worker || wait ? 500 : 0);
-    for (;;) {
-      try {
-        return await lock(path);
-      } catch (error) {
-        if (
-          !(error instanceof TrackingError) ||
-          error.code !== "Busy" ||
-          performance.now() >= deadline
-        )
-          throw error;
-        // Workers and prompt claims wait briefly for foreground state writes.
-        await delay(5);
-      }
-    }
+  #lock(path: string, wait = false): Promise<Lease> {
+    // Workers and prompt claims wait briefly for foreground state writes.
+    return lockWithin(path, this.#worker || wait ? LOCK_WAIT_MS : 0);
   }
   async #network<T>(
     create: boolean,
@@ -446,9 +484,29 @@ export class Client {
       dropped: state.dropped,
     };
   }
-  #statusWithSave(persist: boolean): Promise<Status> {
+  #statusWithSave(persist: boolean, waitForLock = false): Promise<Status> {
     return this.#queue(() =>
-      this.#state(false, (stored) => this.#statusOf(this.#inspect(stored)), false, false, !persist),
+      this.#state(
+        false,
+        (stored) => this.#statusOf(this.#inspect(stored)),
+        waitForLock,
+        false,
+        !persist,
+      ),
+    );
+  }
+  /** Like Rust's vetoed observation: unsent usage is discarded and saved, and a
+   * flush is due only for a due pending deletion. */
+  #observeVetoed(): Promise<void> {
+    const generation = this.#settingsGeneration;
+    return this.#queue(() =>
+      this.#state(false, (stored) => {
+        const flushDue =
+          !this.#options.policy!.offline &&
+          !!stored?.deleting &&
+          flushOrClampDue(now(), stored.nextAttempt);
+        this.#observe(generation, this.#statusOf(this.#inspect(stored)), flushDue);
+      }),
     );
   }
   /** Inspect saved consent, policy eligibility, and local queue counts without network I/O. */
@@ -499,6 +557,7 @@ export class Client {
   }
   /** Save an explicit informed human opt-in decision locally without network I/O. */
   setOptIn(enabled: boolean): Promise<void> {
+    this.#forgetObservation();
     return this.#queue(async () => {
       bool(enabled);
       await this.#network(
@@ -517,10 +576,12 @@ export class Client {
       );
       if (!enabled) await removeProjectCache(this.#directory);
       observedFlushDue.delete(this);
+      observedStatus.delete(this);
     });
   }
   /** Enable or disable reporting in saved local state; disabling discards unsent data and withdraws additional permissions. */
   setDisabled(disabled: boolean): Promise<void> {
+    this.#forgetObservation();
     return this.#queue(async () => {
       bool(disabled);
       await this.#network(
@@ -545,10 +606,12 @@ export class Client {
       );
       if (disabled) await removeProjectCache(this.#directory);
       observedFlushDue.delete(this);
+      observedStatus.delete(this);
     });
   }
   /** Disable collection, discard unsent data, and queue authenticated deletion. */
   delete(): Promise<void> {
+    this.#forgetObservation();
     return this.#queue(async () => {
       await this.#network(
         true,
@@ -574,6 +637,7 @@ export class Client {
       );
       await removeProjectCache(this.#directory);
       observedFlushDue.delete(this);
+      observedStatus.delete(this);
     });
   }
   #permission(state: State | undefined, reconsider = false): PermissionOutcome | undefined {
@@ -1406,17 +1470,17 @@ ${HOSTED_REPORTING_NOTICE}`);
    * state when consent and policy permit. Never prompts or performs network I/O.
    */
   record(metric: string, dimensions: Dimensions = {}): Promise<Recorded> {
+    const generation = this.#settingsGeneration;
     return this.#queue(async () => {
       const definition = definitions[this.#options.tool][metric];
       if (!Object.hasOwn(definitions[this.#options.tool], metric)) fail("Configuration");
       if (this.#veto()) return "suppressed";
       return this.#state(false, async (state) => {
-        const flushOrClampDue = (timestamp: number, nextAttempt: number) =>
-          timestamp >= nextAttempt || nextAttempt > timestamp + DAY;
         if (!state || !this.#allowed(state)) {
           const ts = now();
-          observedFlushDue.set(
-            this,
+          this.#observe(
+            generation,
+            this.#statusOf(state ?? empty(this.#scope)),
             !this.#options.policy!.offline &&
               !!state?.deleting &&
               flushOrClampDue(ts, state.nextAttempt),
@@ -1475,8 +1539,9 @@ ${HOSTED_REPORTING_NOTICE}`);
           (!Object.hasOwn(state.open, key) && Object.keys(state.open).length >= 4096)
         ) {
           state.dropped++;
-          observedFlushDue.set(
-            this,
+          this.#observe(
+            generation,
+            this.#statusOf(state),
             !this.#options.policy!.offline &&
               flushOrClampDue(timestamp, state.nextAttempt) &&
               (state.deleting || state.batches.length > 0 || Object.keys(state.open).length > 0),
@@ -1484,8 +1549,9 @@ ${HOSTED_REPORTING_NOTICE}`);
           return "capacityReached";
         }
         state.open[key] = { ...row, count: Number(state.open[key]?.count ?? 0) + 1 };
-        observedFlushDue.set(
-          this,
+        this.#observe(
+          generation,
+          this.#statusOf(state),
           !this.#options.policy!.offline && flushOrClampDue(timestamp, state.nextAttempt),
         );
         return "counted";
@@ -1733,7 +1799,7 @@ ${HOSTED_REPORTING_NOTICE}`);
  * directory, even when CI environment variables are set. Never exported
  * publicly or used for CI reporting collection.
  */
-export async function inspectPersonalStatus(options: ClientOptions): Promise<Status> {
+export async function inspectPersonalStatus(options: ClientOptions, waitMs = 0): Promise<Status> {
   if (
     !options ||
     typeof options.stateRoot !== "string" ||
@@ -1779,7 +1845,7 @@ export async function inspectPersonalStatus(options: ClientOptions): Promise<Sta
     };
   };
   if (!(await directory(dir, false))) return toStatus(empty(scope));
-  const release = await lock(statePath(dir));
+  const release = await lockWithin(statePath(dir), waitMs);
   try {
     const stored = await load(statePath(dir), scope, options.tool, metricScope);
     const state = stored ?? empty(scope);

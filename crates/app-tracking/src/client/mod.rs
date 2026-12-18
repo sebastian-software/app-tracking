@@ -34,6 +34,7 @@ pub use public_usage::{
 };
 #[cfg(unix)]
 pub(crate) use state::check_parent_safety;
+pub(crate) use state::{private_file, read_private_file};
 pub(crate) use system::update_platform;
 pub use system::{LinuxInfo, SystemInfo};
 pub use worker::BACKGROUND_WORKER_ARGUMENT;
