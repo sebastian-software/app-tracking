@@ -87,10 +87,11 @@ For an explicitly invoked real PlanetScale HTTP run:
 gh workflow run deploy.yml --ref main -f ingestion_test=true
 ```
 
-This uses the existing encrypted `APP_TRACKING_MIGRATION_DATABASE_URL` and
-`APP_TRACKING_RUNTIME_DATABASE_URL` Actions secrets. It applies additive,
-checksummed migrations as `app_tracking_owner`, verifies runtime role defaults,
-and grants the fixed functions. This optional integration-test mode sends no database credential to Bunny and
+The integration step uses `APP_TRACKING_MIGRATION_DATABASE_URL` and
+`APP_TRACKING_RUNTIME_DATABASE_URL`. It applies additive, checksummed migrations
+as `app_tracking_owner`, verifies runtime role defaults, and grants the fixed
+functions. The separate retention step uses `APP_TRACKING_MAINTENANCE_DATABASE_URL`.
+This optional integration-test mode sends no database credential to Bunny and
 does not publish the candidate or alter the production deployment. The separate
 production deployment sends only the verified runtime credential as an
 encrypted Bunny secret when telemetry is explicitly enabled. Schema changes

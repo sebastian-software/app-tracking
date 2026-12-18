@@ -268,11 +268,6 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      MIGRATION_DATABASE_URL: ${{ secrets.APP_TRACKING_MIGRATION_DATABASE_URL }}
-      RUNTIME_DATABASE_URL: ${{ secrets.APP_TRACKING_RUNTIME_DATABASE_URL }}
-      MIGRATION_OWNER_ROLE: app_tracking_owner
-      INGESTION_HTTP_DRIVER: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -298,11 +293,18 @@ jobs:
       - run: rustup toolchain install '${{ steps.rust.outputs.version }}' --profile minimal
       - run: cargo +${{ steps.rust.outputs.version }} build --locked --examples
       - name: Verify gated ingestion using real PlanetScale HTTP calls
+        env:
+          MIGRATION_DATABASE_URL: ${{ secrets.APP_TRACKING_MIGRATION_DATABASE_URL }}
+          RUNTIME_DATABASE_URL: ${{ secrets.APP_TRACKING_RUNTIME_DATABASE_URL }}
+          MIGRATION_OWNER_ROLE: app_tracking_owner
+          INGESTION_HTTP_DRIVER: "1"
         run: |
           node scripts/storage/check-runtime.ts
           node scripts/storage/test-ingestion.ts
           node scripts/storage/test-rust-telemetry.ts
       - name: Verify authenticated scheduled-maintenance command
+        env:
+          MAINTENANCE_DATABASE_URL: ${{ secrets.APP_TRACKING_MAINTENANCE_DATABASE_URL }}
         run: node scripts/storage/run-retention.ts
 
   production-proof:
@@ -338,7 +340,7 @@ jobs:
         run: node scripts/storage/run-runtime-proof.ts
       - name: Verify scheduled retention and deletion health
         env:
-          MIGRATION_DATABASE_URL: ${{ secrets.APP_TRACKING_MIGRATION_DATABASE_URL }}
+          MAINTENANCE_DATABASE_URL: ${{ secrets.APP_TRACKING_MAINTENANCE_DATABASE_URL }}
         run: |
           node scripts/storage/run-retention.ts
           node scripts/storage/check-operations.ts

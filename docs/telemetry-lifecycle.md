@@ -66,12 +66,10 @@ access to either the view or the underlying tables.
 ## Scheduled maintenance
 
 The `Telemetry retention` workflow runs hourly at minute 17 UTC and can be
-invoked manually after merge. It authenticates to the database with the existing
-encrypted `APP_TRACKING_MIGRATION_DATABASE_URL` Actions secret and calls only
-the fixed maintenance command. It needs no Bunny secret, HTTP maintenance
-endpoint, additional database credential, or permanent service. The command
-prefers an optional least-privilege `MAINTENANCE_DATABASE_URL` when one is set;
-see the [credential inventory](credential-inventory.md).
+invoked manually after merge. It uses the `APP_TRACKING_MAINTENANCE_DATABASE_URL`
+secret from the production environment to call the fixed maintenance command.
+The command requires `MAINTENANCE_DATABASE_URL` and has no migration fallback.
+See the [credential inventory](credential-inventory.md).
 
 ```sh
 # Supply the database credential through the execution environment.

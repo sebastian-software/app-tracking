@@ -31,9 +31,7 @@ jobs:
         run: node scripts/verify-telemetry.ts
       - name: Check maintenance age and deletion backlog
         env:
-          # Only one credential reaches the job: the least-privilege maintenance login,
-          # or the migration credential until the maintenance secret exists.
-          MAINTENANCE_DATABASE_URL: ${{ secrets.APP_TRACKING_MAINTENANCE_DATABASE_URL || secrets.APP_TRACKING_MIGRATION_DATABASE_URL }}
+          MAINTENANCE_DATABASE_URL: ${{ secrets.APP_TRACKING_MAINTENANCE_DATABASE_URL }}
         run: node scripts/storage/check-operations.ts
       - name: Retry this run's pending synthetic deletion
         if: always()
