@@ -46,6 +46,7 @@ const storage: () => ReportingStorage = () => ({
                 distribution: "github",
                 channel: "stable",
                 status: 304,
+                stale_count: "7",
                 count: "42",
               },
             ],
@@ -287,6 +288,7 @@ try {
   await page.getByRole("button", { name: "Apply filters" }).click();
   await page.getByText("42 requests", { exact: true }).waitFor();
   assert.match(await page.locator("#service-rows").innerText(), /palamedes \/ github \/ stable/);
+  assert.deepEqual(await page.locator("#service-rows .number").allTextContents(), ["7", "42"]);
   await page.getByRole("region", { name: "Running version counts" }).getByText("2.1.1").waitFor();
   assert.equal(await page.locator("#service-versions").innerText(), "2.1.1\t12");
   await page
