@@ -194,7 +194,7 @@ test("outages preserve the original timestamp and stale results expire at 24 hou
   assert.deepEqual(await stale.json(), { ...versionFixture(), stale: true });
   assert.equal(stale.headers.get("cache-control"), "no-store");
   assert.notEqual(stale.headers.get("etag"), etag);
-  assert.equal(background.length, 1);
+  assert.equal(background.length, 2, "the cold lookup and the refresh may outlive their responses");
   await Promise.all(background);
   assert.equal(calls, 3);
   now += 30_000;
@@ -300,7 +300,7 @@ test("a usable stale snapshot is served immediately while one refresh runs in th
   assert.equal(await settles(cold), false, "a cold isolate must wait for the lookup");
   upstream.complete(Response.json(metricsDocument()));
   assert.deepEqual(await (await cold).json(), versionFixture());
-  assert.equal(background.length, 0, "a cold lookup is part of the response");
+  assert.equal(background.length, 1, "a cold lookup may outlive a request that stops waiting");
 
   now += 3_600_000;
   const pending = Array.from({ length: 4 }, () => handle(request()));
@@ -312,7 +312,7 @@ test("a usable stale snapshot is served immediately while one refresh runs in th
     assert.deepEqual(await response.json(), { ...versionFixture(), stale: true });
   }
   assert.equal(upstream.calls, 2, "concurrent stale requests share one refresh");
-  assert.equal(background.length, 1, "the refresh outlives the response");
+  assert.equal(background.length, 2, "the refresh outlives the response");
 
   const generatedAt = new Date(now).toISOString();
   upstream.complete(Response.json(metricsDocument("1.2.3", generatedAt)));
@@ -372,7 +372,7 @@ test("a background refresh failure keeps the stale snapshot and backs off", asyn
   assert.equal(calls, 3, "failure suppression still applies to background refreshes");
   now++;
   assert.equal((await (await handle(request())).json()).stale, true);
-  assert.equal(background.length, 2);
+  assert.equal(background.length, 3);
   await Promise.all(background);
   assert.equal(calls, 5);
 });
@@ -392,7 +392,7 @@ test("a snapshot past the stale limit waits for the refresh instead of being ser
   now += 86_400_000;
   const expired = handle(request());
   assert.equal(await settles(expired), false);
-  assert.equal(background.length, 0);
+  assert.equal(background.length, 2, "an expired snapshot is not served while its refresh runs");
   upstream.complete(Response.json(metricsDocument("1.2.3", new Date(now).toISOString())));
   const body = await (await expired).json();
   assert.equal(body.stale, false);
@@ -913,7 +913,7 @@ test("a warm instance stores the result of its own stale-while-revalidate refres
   now += 2 * 3_600_000;
   const stale = await warm(request());
   assert.equal((await stale.json()).stale, true);
-  assert.equal(background.length, 1);
+  assert.equal(background.length, 2);
   const generatedAt = new Date(now).toISOString();
   upstream.complete(Response.json(metricsDocument("1.2.3", generatedAt)));
   await Promise.all(background);

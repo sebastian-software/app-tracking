@@ -242,6 +242,39 @@ test("a cold route joining a background refresh keeps its own foreground deadlin
     backgroundTimeoutMs: 1000,
     waitUntil: (p) => work.push(p),
     fetch: async (_, init) => {
+      if (now === NOW) return new Response(null, { status: 503 });
+      signal = init?.signal ?? undefined;
+      return new Promise<Response>((done) => {
+        resolve = done;
+      });
+    },
+  });
+  assert.equal((await handle(request())).status, 503);
+  now += 60_000;
+  // The first route starts a lookup that outlives its foreground budget.
+  assert.equal((await handle(request())).status, 503);
+  const other = "/v1/versions/ardo/npm/stable";
+  const started = performance.now();
+  assert.equal((await handle(request(other))).status, 503);
+  assert.ok(performance.now() - started < 500);
+  assert.equal(signal?.aborted, false);
+  resolve(Response.json(metricsDocument("1.2.4", new Date(now).toISOString())));
+  await Promise.all(work);
+  assert.equal((await (await handle(request(other))).json()).stale, false);
+});
+
+test("a cold route answers from the stale document while another route refreshes it", async () => {
+  let now = NOW;
+  let resolve!: (response: Response) => void;
+  let signal: AbortSignal | undefined;
+  const work: Promise<unknown>[] = [];
+  const handle = createHandler({
+    now: () => now,
+    timeoutMs: 15,
+    retryDelayMs: 0,
+    backgroundTimeoutMs: 1000,
+    waitUntil: (p) => work.push(p),
+    fetch: async (_, init) => {
       if (now === NOW) return Response.json(metricsDocument());
       signal = init?.signal ?? undefined;
       return new Promise<Response>((done) => {
@@ -253,7 +286,9 @@ test("a cold route joining a background refresh keeps its own foreground deadlin
   now += 7200000;
   assert.equal((await (await handle(request())).json()).stale, true);
   const other = "/v1/versions/ardo/npm/stable";
-  assert.equal((await handle(request(other))).status, 503);
+  const answered = await handle(request(other));
+  assert.equal(answered.status, 200);
+  assert.equal((await answered.json()).stale, true);
   assert.equal(signal?.aborted, false);
   resolve(Response.json(metricsDocument("1.2.4", new Date(now).toISOString())));
   await Promise.all(work);
