@@ -154,6 +154,29 @@ async function lockIdentity(path: string): Promise<LockIdentity> {
   }
 }
 
+/** One reclaimer at a time: a lock directory changes identity only when a
+ * reclaimer renames it or its holder releases it, so the identity checked
+ * under this guard still describes the directory that gets renamed. The guard
+ * is held only across a few local calls; one older than the stale window was
+ * left by a crashed reclaimer. */
+async function withReclaimGuard<T>(lockDir: string, action: () => Promise<T>): Promise<T> {
+  const guard = `${lockDir}.reclaim`;
+  try {
+    await mkdir(guard, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") fail("Busy");
+    const meta = await lstat(guard).catch(() => undefined);
+    if (meta && Math.abs(Date.now() - meta.mtimeMs) >= LOCK_STALE_MS)
+      await rmdir(guard).catch(() => {});
+    fail("Busy");
+  }
+  try {
+    return await action();
+  } finally {
+    await rmdirWithRetry(guard).catch(() => {});
+  }
+}
+
 async function futureLockOutcome(
   lockDir: string,
   identity: LockIdentity,
@@ -183,20 +206,17 @@ export async function lock(path: string, signal?: AbortSignal): Promise<Lease> {
       // instead of EEXIST. Treat those transient races as retryable Busy.
       if (process.platform === "win32" && code && TRANSIENT_FS_CODES.has(code)) fail("Busy");
       if (code !== "EEXIST") fail("State");
+      // Age and identity come from one stat of one directory.
       let meta;
       try {
-        meta = await lstat(lockDir);
+        meta = await lstat(lockDir, { bigint: true });
       } catch (statError) {
         const statCode = (statError as NodeJS.ErrnoException).code;
         if (statCode === "ENOENT" && attempt === 0) continue;
         fail("Busy");
       }
-      const identity = await lockIdentity(lockDir);
-      if (identity === undefined) {
-        if (attempt === 0) continue;
-        fail("Busy");
-      }
-      const age = Date.now() - meta.mtimeMs;
+      const identity: LockIdentity = `${meta.dev}:${meta.ino}:${meta.mtimeNs}`;
+      const age = Date.now() - Number(meta.mtimeMs);
       if (age < LOCK_STALE_MS) {
         if (age > -LOCK_STALE_MS) fail("Busy");
         // An mtime far in the future predates a backward clock correction. A
@@ -207,22 +227,24 @@ export async function lock(path: string, signal?: AbortSignal): Promise<Lease> {
         if (outcome === "released" && attempt === 0) continue;
         if (outcome !== "abandoned") fail("Busy");
       }
-      // Claim only the directory judged stale: another contender may already
-      // have reclaimed it and created a fresh lock at the same path.
-      if ((await lockIdentity(lockDir)) !== identity) fail("Busy");
-      // Atomically claim the expired directory before removing it so two
-      // contenders cannot delete each other's newly created lock.
       const staleDir = `${lockDir}.${random()}.stale`;
-      try {
-        await rename(lockDir, staleDir);
-      } catch {
-        fail("Busy");
-      }
-      if ((await lockIdentity(staleDir)) !== identity) {
-        // Lost a race to a contender's fresh lock: hand it back untouched.
-        await rename(staleDir, lockDir).catch(() => {});
-        fail("Busy");
-      }
+      await withReclaimGuard(lockDir, async () => {
+        // Claim only the directory judged stale: another contender may already
+        // have reclaimed it and created a fresh lock at the same path.
+        if ((await lockIdentity(lockDir)) !== identity) fail("Busy");
+        // Atomically claim the expired directory before removing it so two
+        // contenders cannot delete each other's newly created lock.
+        try {
+          await rename(lockDir, staleDir);
+        } catch {
+          fail("Busy");
+        }
+        if ((await lockIdentity(staleDir)) !== identity) {
+          // Defensive: never keep a directory other than the stale one.
+          await rename(staleDir, lockDir).catch(() => {});
+          fail("Busy");
+        }
+      });
       await rmdirWithRetry(staleDir).catch(() => {});
     }
   }

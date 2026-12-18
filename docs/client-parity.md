@@ -187,8 +187,9 @@ short local reads and writes, never across 5-second HTTP sync or reset requests:
   contender reclaims it only after it stays unchanged for 10 seconds (two
   renewal intervals), so a live holder keeps its lease and an abandoned lock
   does not block state access until the clock catches up. An update check's
-  abort signal ends that wait. A contender verifies the identity of the
-  directory it claims, so two contenders cannot both reclaim one stale lock.
+  abort signal ends that wait. Reclaimers take a short-lived guard
+  directory and verify the identity of the directory they claim, so contenders
+  cannot both reclaim one stale lock or take a fresh one.
   Rust's OS locks are released when the holding process exits.
 - **Worker launch environments (Node):** `flushInBackground()` sets
   `ELECTRON_RUN_AS_NODE=1` under Electron, refuses Node SEA (`node:sea`) with

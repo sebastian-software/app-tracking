@@ -236,6 +236,7 @@ export class Client {
   #worker = false;
   #system = new Map<string, Promise<Record<string, unknown> | undefined>>();
   #project?: Promise<string | undefined>;
+  #settingsGeneration = 0;
 
   /** Validate configuration only. No collection, filesystem access, or network. */
   constructor(options: ClientOptions) {
@@ -285,8 +286,16 @@ export class Client {
   /** Settings changes invalidate an observed invocation status right away, so a
    * concurrent update check reads saved state through the queue instead. */
   #forgetObservation(): void {
+    this.#settingsGeneration++;
     observedFlushDue.delete(this);
     observedStatus.delete(this);
+  }
+  /** Keep an observation only when no settings change was requested after the
+   * observing call started, even if that call ran later in the queue. */
+  #observe(generation: number, status: Status, flushDue: boolean): void {
+    if (generation !== this.#settingsGeneration) return;
+    observedStatus.set(this, status);
+    observedFlushDue.set(this, flushDue);
   }
   #veto(): boolean {
     return reportingVeto(this.#options.policy!);
@@ -392,14 +401,14 @@ export class Client {
   /** Like Rust's vetoed observation: unsent usage is discarded and saved, and a
    * flush is due only for a due pending deletion. */
   #observeVetoed(): Promise<void> {
+    const generation = this.#settingsGeneration;
     return this.#queue(() =>
       this.#state(false, (stored) => {
         const flushDue =
           !this.#options.policy!.offline &&
           !!stored?.deleting &&
           flushOrClampDue(now(), stored.nextAttempt);
-        observedStatus.set(this, this.#statusOf(this.#inspect(stored)));
-        observedFlushDue.set(this, flushDue);
+        this.#observe(generation, this.#statusOf(this.#inspect(stored)), flushDue);
       }),
     );
   }
@@ -1344,6 +1353,7 @@ ${HOSTED_REPORTING_NOTICE}`);
    * state when consent and policy permit. Never prompts or performs network I/O.
    */
   record(metric: string, dimensions: Dimensions = {}): Promise<Recorded> {
+    const generation = this.#settingsGeneration;
     return this.#queue(async () => {
       const definition = definitions[this.#options.tool][metric];
       if (!Object.hasOwn(definitions[this.#options.tool], metric)) fail("Configuration");
@@ -1351,9 +1361,9 @@ ${HOSTED_REPORTING_NOTICE}`);
       return this.#state(false, async (state) => {
         if (!state || !this.#allowed(state)) {
           const ts = now();
-          observedStatus.set(this, this.#statusOf(state ?? empty(this.#scope)));
-          observedFlushDue.set(
-            this,
+          this.#observe(
+            generation,
+            this.#statusOf(state ?? empty(this.#scope)),
             !this.#options.policy!.offline &&
               !!state?.deleting &&
               flushOrClampDue(ts, state.nextAttempt),
@@ -1412,9 +1422,9 @@ ${HOSTED_REPORTING_NOTICE}`);
           (!Object.hasOwn(state.open, key) && Object.keys(state.open).length >= 4096)
         ) {
           state.dropped++;
-          observedStatus.set(this, this.#statusOf(state));
-          observedFlushDue.set(
-            this,
+          this.#observe(
+            generation,
+            this.#statusOf(state),
             !this.#options.policy!.offline &&
               flushOrClampDue(timestamp, state.nextAttempt) &&
               (state.deleting || state.batches.length > 0 || Object.keys(state.open).length > 0),
@@ -1422,9 +1432,9 @@ ${HOSTED_REPORTING_NOTICE}`);
           return "capacityReached";
         }
         state.open[key] = { ...row, count: Number(state.open[key]?.count ?? 0) + 1 };
-        observedStatus.set(this, this.#statusOf(state));
-        observedFlushDue.set(
-          this,
+        this.#observe(
+          generation,
+          this.#statusOf(state),
           !this.#options.policy!.offline && flushOrClampDue(timestamp, state.nextAttempt),
         );
         return "counted";

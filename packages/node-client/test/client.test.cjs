@@ -5222,6 +5222,25 @@ test("a due update check after a settings change never reuses the earlier observ
     await disabling;
     await check;
     assert.deepEqual(requests, [{ userAgent: "app-tracking-update-client", dnt: "1" }]);
+
+    // A recording still pending when the change is requested cannot store its
+    // earlier status afterward.
+    await new CliClient(cliOptions(s.origin, stateRoot)).enableReporting({ consent: "informed" });
+    requests.length = 0;
+    const pending = new CliClient(
+      cliOptions(s.origin, stateRoot, {
+        updates: {
+          cacheRoot: join(root, "cache-pending"),
+          distribution: "github",
+          mode: "enabled",
+        },
+      }),
+    );
+    const recording = pending.recordInvocation("build");
+    const disablingPending = pending.disableReporting();
+    const pendingCheck = pending.checkForUpdates();
+    await Promise.all([recording, disablingPending, pendingCheck]);
+    assert.deepEqual(requests, [{ userAgent: "app-tracking-update-client", dnt: "1" }]);
   } finally {
     await s.close();
   }
@@ -5320,6 +5339,64 @@ test("a vetoed CliClient invocation does not wait for the state lock", async () 
     assert.equal(result.ok, false);
     assert.equal(result.error.code, "Busy");
   } finally {
+    await fs.rm(held, { recursive: true, force: true });
+  }
+});
+
+test("three contenders on one expired lock never hold it at the same time", async () => {
+  const origin = "http://127.0.0.1:1";
+  const root = await fs.mkdtemp(join(fixture, "expired-lock-race-"));
+  const options = (projectContext) => ({
+    origin,
+    stateRoot: root,
+    tool: "ardo",
+    version: "1.0.0",
+    interaction: "never",
+    projectContext,
+  });
+  await new Client(options()).setOptIn(true);
+  const held = join(
+    root,
+    createHash("sha256").update(origin).digest("hex"),
+    "ardo",
+    "node-events-v1",
+    "state.json.lock",
+  );
+  await fs.mkdir(held);
+  const past = new Date(Date.now() - 60 * 60 * 1000);
+  await fs.utimes(held, past, past);
+  const fsp = require("node:fs/promises");
+  const rename = fsp.rename;
+  // The first claim lands at once; a slower second claim then hits the
+  // winner's fresh lock, and a third contender arrives while that claim is
+  // being handed back.
+  let claims = 0;
+  fsp.rename = async function (from, to, ...rest) {
+    if (String(to).endsWith(".stale") && ++claims === 2) await delay(400);
+    if (String(from).endsWith(".stale")) await delay(400);
+    return rename.call(this, from, to, ...rest);
+  };
+  let inside = 0;
+  let overlapped = false;
+  const holder = async () => {
+    if (++inside > 1) overlapped = true;
+    await delay(1_500);
+    inside--;
+    return { origin: null };
+  };
+  try {
+    const clients = [0, 1, 2].map(() => new Client(options(holder)));
+    const results = await Promise.allSettled(
+      clients.map(async (c, index) => {
+        if (index === 2) await delay(600);
+        return c.record("cli.invocation", { command: "build" });
+      }),
+    );
+    assert.equal(overlapped, false);
+    assert.ok(results.some((r) => r.status === "fulfilled" && r.value === "counted"));
+    for (const r of results) if (r.status === "rejected") assert.equal(r.reason.code, "Busy");
+  } finally {
+    fsp.rename = rename;
     await fs.rm(held, { recursive: true, force: true });
   }
 });
