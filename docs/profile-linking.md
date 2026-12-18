@@ -130,7 +130,7 @@ Provider backup limits and the documented recovery boundary still apply.
 WorkOS protects `GET /v1/admin/profiles?from=<UTC-date>&until=<exclusive-date>`.
 The window is at most 90 retained dates, local context only. The fixed read
 counts profiles, tool installations, and repository projects separately. Its
-at-most-seven rows describe the mutually exclusive tool combinations observed
+rows (at most 15, one per combination of the four participating tools) describe the mutually exclusive tool combinations observed
 anywhere in that complete period. Each profile appears once, even when tools
 report on different days. Never sum daily uniques or call these people counts.
 The read excludes unlinked, reset, expired or ineligible contributions and

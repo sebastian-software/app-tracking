@@ -710,11 +710,24 @@ export function formatUpdatePlatform(
   return label + "/" + numericVersion(rawVersion).split(".").slice(0, 3).join(".");
 }
 
-/** Read the product release only when an eligible update request is due. */
-export async function updatePlatform(signal?: AbortSignal): Promise<string> {
-  const platform = os.platform();
-  if (platform === "darwin") {
-    const version = await new Promise<string>((resolve) => {
+let macosVersion: string | undefined;
+
+/** @internal Extract `ProductVersion` from a bounded `SystemVersion.plist` text. */
+export function parseSystemVersionPlist(content: string): string {
+  return /<key>ProductVersion<\/key>\s*<string>([^<]{1,64})<\/string>/.exec(content)?.[1] ?? "";
+}
+
+/** Node exposes only the Darwin kernel release, so read the macOS product
+ * version that Rust takes from `kern.osproductversion`. A bounded file read is
+ * deterministic under load; `sw_vers -productVersion` (100 ms) is the fallback.
+ * Cached per process once it succeeds. Returns `""` when unavailable. */
+async function macosProductVersion(signal?: AbortSignal): Promise<string> {
+  if (macosVersion !== undefined) return macosVersion;
+  let version = parseSystemVersionPlist(
+    await boundedFile("/System/Library/CoreServices/SystemVersion.plist"),
+  );
+  if (!version.trim())
+    version = await new Promise<string>((resolve) => {
       execFile(
         "/usr/bin/sw_vers",
         ["-productVersion"],
@@ -722,7 +735,15 @@ export async function updatePlatform(signal?: AbortSignal): Promise<string> {
         (error, stdout) => resolve(error ? "" : stdout),
       );
     });
-    return formatUpdatePlatform("macos", version);
+  if (version.trim()) macosVersion = version;
+  return version;
+}
+
+/** Read the product release only when an eligible update request is due. */
+export async function updatePlatform(signal?: AbortSignal): Promise<string> {
+  const platform = os.platform();
+  if (platform === "darwin") {
+    return formatUpdatePlatform("macos", await macosProductVersion(signal));
   }
   if (platform === "win32") {
     return formatUpdatePlatform("windows", os.release());
@@ -762,8 +783,7 @@ export async function systemContext(profile: string): Promise<Record<string, unk
   };
   if (profile !== "full") return result;
   result.cpu_family = cpuFamily(os.cpus()[0]?.model ?? "");
-  // Node exposes the macOS kernel release, not the product version; keep that
-  // product value unknown rather than labeling Darwin as a macOS version.
+  if (platform === "darwin") result.os_version = numericVersion(await macosProductVersion());
   if (platform === "win32") result.os_version = numericVersion(os.release());
   if (platform === "linux") {
     const { distribution, version } = await linuxRelease();

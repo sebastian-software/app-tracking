@@ -388,10 +388,10 @@ Changed metric scope requires another explicit permission request. An expired
 identity requires deletion before renewing its grant.
 
 System collection happens only after gating and reports bounded categories.
-Linux distribution and kernel are separate. The macOS product version in full
-system context is currently `unknown`, while Rust reports it; this known gap is
-tracked in [#277](https://github.com/sebastian-software/app-tracking/issues/277)
-(see the [parity notes](https://github.com/sebastian-software/app-tracking/blob/main/docs/client-parity.md#known-gaps)). An optional
+Linux distribution and kernel are separate. On macOS, full context reports the
+product version from a bounded read of `SystemVersion.plist` (with a bounded
+`sw_vers -productVersion` fallback), as Rust does, not Darwin's kernel release.
+An optional
 `projectContext` callback runs once after permission and returns
 `{ origin, packageJson }`: `origin: null` means confirmed absent and allows the
 package fallback; omitted origin means unavailable and blocks fallback.
@@ -571,6 +571,11 @@ is idempotent: it cancels and joins any started update, joins local recording,
 and hands off due reports once without waiting for delivery. No check starts
 unless the host calls `checkForUpdates`. If an update should finish before exit,
 await its result before calling `complete`; otherwise completion cancels it.
+A check may start before or alongside `recordInvocation`: it reads saved
+reporting state only when a request is due, and then reuses the status
+`recordInvocation` observed, so the two do not compete for the state lock.
+Under a reporting veto such as `DO_NOT_TRACK`, `complete` hands off only a due
+pending deletion.
 For a host-owned interruption, abort its signal and still await `complete` in
 `finally`. The SDK cannot clean up after `SIGKILL` or a direct `process.exit()`.
 
@@ -586,11 +591,15 @@ Settings use the same low-level implementations and policy snapshot:
   CI flags, output eligibility, or an upgrade. Environment vetoes still win.
 - `withdrawReporting()` discards unsent data and withdraws additional permissions.
   `disableReporting()` stops collection and discards unsent data. Both synchronize
-  existing additional withdrawals when possible and return pending status; they
-  never grant history, publication, or profile linking.
+  existing additional withdrawals best-effort when online and return pending
+  status; a failed synchronization leaves the withdrawal pending without
+  rejecting the call. They never grant history, publication, or profile linking.
 - `deleteReporting()` persists authenticated deletion before local worker handoff.
   Its `deletion: "pending"` is a request, not confirmation; `handedOff: true` is
-  only local scheduling. The returned status is captured before worker handoff,
+  only local scheduling. A failed handoff (for example `Background` in a Node
+  SEA host, or `Busy`) resolves with `handedOff: false` and `handoffError`
+  instead of rejecting, because the deletion is already saved; a later
+  `complete()` or `telemetry sync` retries it. The returned status is captured before worker handoff,
   so it cannot race that worker's state lock or imply a later acknowledgement.
   `noIdentity` means there is no identity left to delete.
   Inspect `status().reporting.deletionPending` on a later settings call: only its

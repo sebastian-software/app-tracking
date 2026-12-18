@@ -291,5 +291,6 @@ through [Release Please](releasing.md); no manual version bump or tag is needed.
 The optional [profile contract](profile-linking.md) adds a separate per-tool
 choice and a shared random local profile. Construction/ordinary recording never
 creates it. CI remains excluded. Tool unlinking, authenticated ordinary deletion,
-and shared-profile reset are different operations. Production enrollment remains
-disabled pending its notice/review, and existing usage grants do not include it.
+and shared-profile reset are different operations. Enrollment is disabled by
+default; see the [current activation state](evidence/2026-10-28-additional-permissions.md#current-activation-state) for production. Existing usage
+grants do not include it.

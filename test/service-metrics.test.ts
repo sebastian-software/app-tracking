@@ -259,6 +259,55 @@ test("statistics do not wait for writes, bound pending work, and recover after f
   assert.equal(failures, 1);
 });
 
+test("dropped statistics observations surface as a rate-limited count", async () => {
+  const work: Promise<unknown>[] = [];
+  let release: () => void = () => {};
+  let blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let clock = NOW;
+  const notices: number[] = [];
+  const observer = createServiceMetrics(
+    () => ({
+      async countVersionRequest() {
+        await blocked;
+      },
+    }),
+    (pending) => {
+      work.push(pending);
+    },
+    undefined,
+    (count) => {
+      notices.push(count);
+    },
+    () => clock,
+  );
+  const observation: VersionObservation = {
+    tool: "palamedes",
+    distribution: "github",
+    channel: "stable",
+    status: 200,
+  };
+  for (let i = 0; i < 12; i++) observer(observation);
+  assert.equal(work.length, 8);
+  // The first drop reports at once; later drops in the window accumulate.
+  assert.deepEqual(notices, [1]);
+  release();
+  await Promise.all(work);
+  assert.deepEqual(notices, [1], "Accumulated drops wait for the notice window");
+  blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  for (let i = 0; i < 8; i++) observer(observation);
+  clock += 60_000;
+  release();
+  await Promise.all(work);
+  assert.deepEqual(notices, [1, 3], "Completed work reports drops once the window has passed");
+  observer(observation);
+  await Promise.all(work);
+  assert.deepEqual(notices, [1, 3], "No drops means no further notice");
+});
+
 test("edge cache hits count each request's validated agent through the generalized SQL adapter", async () => {
   const calls: { query: string; params: (string | null)[] }[] = [];
   const original = globalThis.fetch;

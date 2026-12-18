@@ -1,21 +1,116 @@
-import { catalog } from "./catalog.ts";
+import { catalog, type Distribution } from "./catalog.ts";
 import { errorResponse, MAX_CLOCK_SKEW_MS, type VersionResponse } from "./contract.ts";
 import {
   createResolver,
   FRESH_SECONDS,
   MAX_AGE_SECONDS,
+  type CheckedRelease,
   type ResolverOptions,
 } from "./resolver.ts";
 import { observeVersion, type VersionObserver } from "./service-metrics.ts";
 import type { VersionCache } from "./version-cache.ts";
 
+const PENDING = Symbol("pending");
+
+// Distinguishes an answer the resolver already holds in memory from one that
+// waits for the upstream: in-memory results settle within microtasks.
+async function settledNow<T>(work: Promise<T>): Promise<T | typeof PENDING> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<typeof PENDING>((resolve) => {
+        timer = setTimeout(() => resolve(PENDING), 0);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const newer = (a: CheckedRelease | undefined, b: CheckedRelease | undefined) =>
+  !a ? b : !b ? a : b.checkedAt > a.checkedAt ? b : a;
+
+/**
+ * `cache` reuses fresh results from the edge cache, so every request can run
+ * this handler (service statistics). `fallback` only keeps the last eligible
+ * result for instances without a usable in-memory result. Both may be the same
+ * store; `cache` implies the fallback role.
+ */
 export function createHandler(
   options: Partial<ResolverOptions> = {},
   observer?: VersionObserver,
   cache?: () => VersionCache | undefined,
+  fallback?: () => VersionCache | undefined,
 ) {
   const now = options.now ?? Date.now;
-  const resolve = createResolver({ ...options, fetch: options.fetch ?? fetch, now });
+  const background = (work: Promise<unknown>) => {
+    try {
+      options.waitUntil?.(work);
+    } catch {
+      // Background scheduling cannot change an update response.
+    }
+  };
+  // Stores a refreshed result once it arrives, so cold instances see it even
+  // when this instance receives no further request.
+  const persistAfter = (work: Promise<unknown>, persist?: (checked: CheckedRelease) => void) =>
+    persist
+      ? work
+          .then((checked) => {
+            if (checked && typeof checked === "object" && "checkedAt" in checked)
+              persist(checked as CheckedRelease);
+          })
+          .catch(() => undefined)
+      : work;
+  // The resolver hands its background refresh to waitUntil synchronously while
+  // `resolve(entry)` runs; this names the store for that route meanwhile.
+  let refreshTarget: ((checked: CheckedRelease) => void) | undefined;
+  const resolve = createResolver({
+    ...options,
+    fetch: options.fetch ?? fetch,
+    now,
+    waitUntil: (work) => background(persistAfter(work, refreshTarget)),
+  });
+  const isFresh = (checked: CheckedRelease) => now() - checked.checkedAt < FRESH_SECONDS * 1_000;
+
+  // Prefers the edge cache's fresh result, then the resolver's in-memory
+  // result, then the newest result either source holds. A request with a
+  // stored result never waits for the upstream; the refresh continues in the
+  // background (stale-while-revalidate across instances).
+  async function lookup(
+    origin: string,
+    entry: Distribution,
+    edgeCache: VersionCache | undefined,
+    store: VersionCache | undefined,
+  ): Promise<{ checked?: CheckedRelease; stored?: CheckedRelease; hit: boolean }> {
+    let stored = edgeCache ? await edgeCache.read(origin, entry, now()) : undefined;
+    if (stored && isFresh(stored)) return { checked: stored, stored, hit: true };
+    const persist = store
+      ? (checked: CheckedRelease) => store.write(origin, entry, checked, now())
+      : undefined;
+    let pending: Promise<CheckedRelease | undefined>;
+    refreshTarget = persist;
+    try {
+      pending = resolve(entry);
+    } finally {
+      refreshTarget = undefined;
+    }
+    if (!store) return { checked: await pending, hit: false };
+    let memory = await settledNow(pending);
+    if (memory !== PENDING && memory && isFresh(memory))
+      return { checked: memory, stored, hit: false };
+    if (!edgeCache) stored = await store.read(origin, entry, now());
+    if (memory === PENDING) {
+      if (!stored) return { checked: await pending, hit: false };
+      memory = await settledNow(pending);
+      if (memory === PENDING) {
+        background(persistAfter(pending, persist));
+        return { checked: stored, stored, hit: true };
+      }
+    }
+    const checked = newer(memory, stored);
+    return { checked, stored, hit: checked !== undefined && checked === stored };
+  }
 
   return async function handle(request: Request): Promise<Response> {
     if (request.method !== "GET") return errorResponse(405, "method_not_allowed");
@@ -44,8 +139,8 @@ export function createHandler(
     const entry = distributions.find((entry) => entry.channel === channel);
     if (!entry) return errorResponse(404, "unsupported_channel");
     const edgeCache = cache?.();
-    const cached = edgeCache ? await edgeCache.read(url.origin, entry, now()) : undefined;
-    const checked = cached ?? (await resolve(entry));
+    const store = edgeCache ?? fallback?.();
+    const { checked, stored, hit } = await lookup(url.origin, entry, edgeCache, store);
     const currentNow = now();
     const rawAgeMs = checked ? currentNow - checked.checkedAt : Infinity;
     if (!checked || rawAgeMs < -MAX_CLOCK_SKEW_MS || rawAgeMs >= MAX_AGE_SECONDS * 1_000) {
@@ -55,8 +150,8 @@ export function createHandler(
     const ageMs = Math.max(0, rawAgeMs);
     const checkedAt = Math.min(checked.checkedAt, currentNow);
     const stale = ageMs >= FRESH_SECONDS * 1_000;
-    if (!cached && !stale)
-      edgeCache?.write(url.origin, entry, { ...checked, checkedAt }, currentNow);
+    if (!hit && (!stored || checkedAt > stored.checkedAt))
+      store?.write(url.origin, entry, { ...checked, checkedAt }, currentNow);
     const payload: VersionResponse = {
       schema_version: 1,
       tool_id: entry.tool,
@@ -78,7 +173,7 @@ export function createHandler(
           ? "no-cache"
           : `public, max-age=0, s-maxage=${remaining}, must-revalidate`,
       ETag: etag,
-      ...(edgeCache ? { "X-App-Version-Cache": cached ? "HIT" : "MISS" } : {}),
+      ...(edgeCache ? { "X-App-Version-Cache": hit ? "HIT" : "MISS" } : {}),
     };
     const validators = request.headers
       .get("if-none-match")

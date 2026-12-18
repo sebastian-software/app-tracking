@@ -5,9 +5,10 @@ import { FRESH_SECONDS, MAX_AGE_SECONDS } from "../src/resolver.ts";
 
 /**
  * Backoff before each retry of a version probe that hit a transient upstream failure.
- * A cold isolate answers `503 release_unavailable` when its first upstream fetch fails,
- * even though the new bundle is already serving. About 30 seconds in total keeps the
- * probe bounded while riding out a short upstream hiccup.
+ * A cold isolate without a stored last eligible result answers `503 release_unavailable`
+ * when its first upstream fetch fails, even though the new bundle is already serving.
+ * About 30 seconds in total keeps the probe bounded while riding out a short upstream
+ * hiccup. A stored result answers with `stale: true` instead, which the probe accepts.
  */
 export const VERSION_RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 15_000];
 
@@ -151,9 +152,14 @@ export async function verifyDeployment(
       stale = data.stale === true;
       assert.ok(stale || age < FRESH_SECONDS * 1_000, "Old snapshot was labeled fresh");
       if (stale) {
+        // The deployment serves; release data is merely retained (for example
+        // a cold isolate's stored result during an upstream hiccup).
         assert.ok(age >= FRESH_SECONDS * 1_000 - 5_000, "Fresh snapshot was labeled stale");
         assert.equal(response.headers.get("cache-control"), "no-store");
         assert.notEqual(response.headers.get("cdn-cache")?.toUpperCase(), "HIT");
+        console.warn(
+          `${path} answered with a retained stale result (checked_at ${String(data.checked_at)}); accepted`,
+        );
         break;
       }
       const tag = response.headers.get("etag");

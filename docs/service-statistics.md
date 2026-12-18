@@ -58,9 +58,11 @@ client-supplied values within the accepted syntax), additional distinct values
 for that UTC day are not recorded in that breakdown while already-seen buckets
 and the base route count continue to increment. Optional breakdown writes run
 in isolated subtransactions so lock contention or a statement timeout on a
-breakdown never rolls back the base route counter, and already-recorded
+breakdown never prevents the base route count, and already-recorded
 repository–device pairs short-circuit via an existence check before taking the
-per-tool cap lock. Counters are
+per-tool cap lock. The shared base row is written last, so concurrent requests
+wait on its row lock only for the end of each transaction. A request whose base
+count fails keeps none of its breakdowns. Counters are
 retained for 24 calendar months, excluded from reads on expiry, and removed by bounded
 maintenance. These service groups contain no individual history to link or
 delete. They do not enter monthly history, cross-tool profiles, or public-usage
@@ -159,7 +161,7 @@ breakdown. The server does not attest the reported version. Distribution
 aliases label the requested route.
 
 When enabled, the Edge Script runs before Bunny's CDN cache. It uses the
-[Bunny Cache API](https://bunny.net/docs/scripting/cache) for fresh release
+[Bunny Cache API](https://bunny.net/docs/scripting/cache) for release
 metadata, and records the validated fields of each eligible request even on a
 script-cache hit. An older post-cache deployment counts only requests that
 miss its CDN cache. Client cache hits, offline use, opt-outs, runner/isolate
@@ -172,7 +174,10 @@ commit outcomes must not increment twice. A missing background runtime hook
 disables collection. Statistics failures cannot change the update response or
 its cache/ETag behavior. Accounting is best effort. A failed write emits only
 the fixed `service_statistics_write_failed` label at most once per minute
-per isolate. No request values or database error text appear in that message.
+per isolate. Observations dropped at the eight-pending-write limit are counted,
+and `service_statistics_dropped count=<n>` reports that count at most once per
+minute per isolate, so bursts or a slow database show up as undercounting. No
+request values or database error text appear in either message.
 
 ## Deployment and private reads
 

@@ -97,5 +97,51 @@
     { "argv": ["history", "disable"], "shape": "scope" },
     { "argv": ["disable"], "shape": "status" },
     { "argv": ["delete"], "shape": "delete" }
+  ],
+  "value_scenarios_description": "Each value scenario starts from empty state and runs its steps in order against an unreachable origin. Every step's output must match its shape, and every key in `expect` must equal the output value at the same path; keys left out of `expect` are not compared.",
+  "value_scenarios": [
+    {
+      "name": "reset after unlink",
+      "description": "A shared-profile reset requested after this tool unlinked stays pending, is reported by every status view, and is retried by `sync` and `profile sync` until the service confirms it.",
+      "steps": [
+        { "argv": ["enable", "--accept"], "shape": "status" },
+        { "argv": ["profile", "enable", "--accept"], "shape": "profile" },
+        {
+          "argv": ["profile", "disable"],
+          "shape": "profile",
+          "expect": { "decision": "declined", "reset_pending": false }
+        },
+        {
+          "argv": ["profile", "reset", "--all-tools"],
+          "shape": "profile_reset",
+          "expect": { "reset_synced": false, "profile_reset_pending": true }
+        },
+        {
+          "argv": ["profile", "status"],
+          "shape": "profile_status",
+          "expect": {
+            "profile": { "decision": "declined", "reset_pending": false },
+            "profile_reset_pending": true
+          }
+        },
+        {
+          "argv": ["status"],
+          "shape": "status",
+          "expect": { "profile": { "decision": "declined" }, "profile_reset_pending": true }
+        },
+        {
+          "argv": ["sync"],
+          "online": true,
+          "shape": "sync",
+          "expect": { "profile_reset_synced": false, "status": { "profile_reset_pending": true } }
+        },
+        {
+          "argv": ["profile", "sync"],
+          "online": true,
+          "shape": "profile_sync",
+          "expect": { "reset_synced": false, "profile_reset_pending": true }
+        }
+      ]
+    }
   ]
 }

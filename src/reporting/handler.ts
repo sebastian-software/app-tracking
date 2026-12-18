@@ -1,5 +1,10 @@
 import { profileQuery, checkedProfiles } from "./profiles.ts";
-import { historyQuery, checkedHistory, checkedPublicUsage } from "./history.ts";
+import {
+  historyQuery,
+  checkedHistory,
+  checkedPublicUsage,
+  PUBLIC_USAGE_CACHE_SECONDS,
+} from "./history.ts";
 import { eventQuery, checkedEvents } from "./events.ts";
 import { adminReply, checkedUsage, privateHeaders, utcDay, usageQuery } from "./contract.ts";
 import type { ReportingStorage } from "./storage.ts";
@@ -8,8 +13,7 @@ import { adminHTML, adminCSS, adminJS } from "./view.ts";
 import type { ReportingAuth } from "./auth.ts";
 import { serviceQuery, checkedServiceRequests } from "./service-requests.ts";
 
-export const PUBLIC_USAGE_CACHE_SECONDS = 300;
-const PUBLIC_USAGE_BROWSER_MAX_AGE_SECONDS = 60;
+export { PUBLIC_USAGE_CACHE_SECONDS };
 
 export interface ReportingHandlerOptions {
   now?: () => number;
@@ -54,14 +58,7 @@ export function createReportingHandler(
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
       };
-      const successHeaders = {
-        "Content-Type": "application/json",
-        "Cache-Control": `public, max-age=${PUBLIC_USAGE_BROWSER_MAX_AGE_SECONDS}, s-maxage=${PUBLIC_USAGE_CACHE_SECONDS}`,
-        "CDN-Cache-Control": `public, max-age=${PUBLIC_USAGE_CACHE_SECONDS}`,
-        "Surrogate-Control": `max-age=${PUBLIC_USAGE_CACHE_SECONDS}`,
-        "X-Content-Type-Options": "nosniff",
-        "Referrer-Policy": "no-referrer",
-      };
+      const successHeaders = { ...errorHeaders, "Content-Type": "application/json" };
       if (request.method !== "GET" || url.search)
         return Response.json({ error: "invalid_request" }, { status: 400, headers: errorHeaders });
       const current = now();
@@ -109,6 +106,12 @@ export function createReportingHandler(
     const loginMessage = url.pathname === "/admin" && /^\?auth=(failed|denied)$/.test(url.search);
     if (asset && request.method === "GET" && (!url.search || loginMessage))
       return new Response(asset[0], { headers: { ...privateHeaders, "Content-Type": asset[1] } });
+    // Send a trailing slash or unknown query parameters back to the canonical dashboard URL.
+    if (request.method === "GET" && (url.pathname === "/admin" || url.pathname === "/admin/"))
+      return new Response(null, {
+        status: 303,
+        headers: { ...privateHeaders, Location: "/admin" },
+      });
     const isProfiles = url.pathname === "/v1/admin/profiles";
     const isHistory = url.pathname === "/v1/admin/history";
     const isEvents = url.pathname === "/v1/admin/events";

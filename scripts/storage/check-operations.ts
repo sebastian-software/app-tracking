@@ -1,6 +1,7 @@
 import { psql } from "./psql.ts";
+import { maintenanceDatabaseUrl } from "./credentials.ts";
 try {
-  const url = process.env.MAINTENANCE_DATABASE_URL ?? process.env.MIGRATION_DATABASE_URL;
+  const url = maintenanceDatabaseUrl();
   if (!url) throw new Error("Operations credential missing");
   const healthy = await psql(url, "SELECT app_tracking.operations_health_v1()");
   if (healthy !== "t") throw new Error("Maintenance or deletion is overdue");

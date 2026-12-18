@@ -75,9 +75,10 @@ test("the fixed public projection skips maintainer auth and never exports privat
     }),
   );
   assert.equal(response.status, 200);
-  assert.equal(response.headers.get("cache-control"), "public, max-age=60, s-maxage=300");
-  assert.equal(response.headers.get("cdn-cache-control"), "public, max-age=300");
-  assert.equal(response.headers.get("surrogate-control"), "max-age=300");
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("cdn-cache-control"), "no-store");
+  assert.equal(response.headers.get("surrogate-control"), "no-store");
+  assert.equal(response.headers.get("content-type"), "application/json");
   assert.equal(response.headers.get("set-cookie"), null);
   assert.equal(response.headers.get("vary"), null);
   const value = await response.json();
@@ -145,14 +146,17 @@ test("public usage caches successful responses within TTL, coalesces concurrent 
   gate = undefined;
   for (const response of await Promise.all(concurrent)) {
     assert.equal(response.status, 200);
-    assert.equal(response.headers.get("cache-control"), "public, max-age=60, s-maxage=300");
+    assert.equal(response.headers.get("cache-control"), "no-store");
     assert.equal((await response.json()).series[0].count, "250");
   }
 
-  // Subsequent requests within the 300s TTL reuse the cached response without querying the DB.
+  // Subsequent requests within the 300s TTL reuse the isolate memo without querying the DB,
+  // while shared and browser caches still receive no-store.
   now += 299_999;
   const cached = await handler(new Request("https://stats.example/v1/public/usage"));
   assert.equal(cached.status, 200);
+  assert.equal(cached.headers.get("cache-control"), "no-store");
+  assert.equal(cached.headers.get("cdn-cache-control"), "no-store");
   assert.equal((await cached.json()).series[0].count, "250");
   assert.equal(queries, 1);
 

@@ -703,6 +703,63 @@ fn telemetry_json_output_matches_shared_contract() {
     }
 }
 
+fn assert_telemetry_values(actual: &serde_json::Value, expected: &serde_json::Value, path: &str) {
+    for (key, value) in expected.as_object().unwrap() {
+        let nested = format!("{path}.{key}");
+        if value.is_object() {
+            assert_telemetry_values(&actual[key], value, &nested);
+        } else {
+            assert_eq!(&actual[key], value, "{nested}");
+        }
+    }
+}
+
+#[test]
+fn telemetry_json_output_matches_shared_value_scenarios() {
+    if !run_in_clean_local_env(
+        "APP_TRACKING_TELEMETRY_VALUE_CONTRACT_TEST",
+        "client::cli::tests::telemetry_json_output_matches_shared_value_scenarios",
+    ) {
+        return;
+    }
+    let contract = telemetry_contract();
+    for scenario in contract["value_scenarios"].as_array().unwrap() {
+        let name = scenario["name"].as_str().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let make_config = |offline: bool| {
+            HostedCliConfig::new(
+                "dalo",
+                "1.4.2",
+                "dalo telemetry",
+                "Help prioritize Dalo commands and platform support.",
+            )
+            .with_origin("http://127.0.0.1:1")
+            .with_state_root(dir.path().join("state"))
+            .with_shared_profile_root(dir.path().join("profile"))
+            .with_cache_root(dir.path().join("cache"))
+            .with_offline(offline)
+            .with_interactive(false)
+        };
+        for step in scenario["steps"].as_array().unwrap() {
+            let argv: Vec<&str> = step["argv"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arg| arg.as_str().unwrap())
+                .collect();
+            let label = format!("{name}: {}", argv.join(" "));
+            let config = make_config(!step["online"].as_bool().unwrap_or(false));
+            let output = execute_telemetry(&config, contract_action(&argv), OutputMode::Json)
+                .unwrap_or_else(|err| panic!("{label} failed: {err}"));
+            let value: serde_json::Value = serde_json::from_str(&output).unwrap();
+            assert_telemetry_shape(&contract, &value, step["shape"].as_str().unwrap(), &label);
+            if let Some(expected) = step.get("expect") {
+                assert_telemetry_values(&value, expected, &label);
+            }
+        }
+    }
+}
+
 #[cfg(feature = "clap")]
 #[test]
 fn clap_telemetry_command_parses_and_supports_dry_run() {

@@ -123,7 +123,7 @@ Both clients also offer directory-based project resolution (`Client::with_projec
 
 ## Legacy stream coordination in `CliClient`
 
-Rust's `CliClient::with_legacy_stream` and `cli::handle_legacy_worker` coordinate the unified reporting stream with a legacy `telemetry-v1` stream in a single reporting state access, and expose the observed `ServiceStatisticsPolicy` so hosts do not reopen state files for update checks or reminders. Both Rust and Node `CliClient::complete` skip `flush_in_background` / `flushInBackground` when `record_invocation` / `recordInvocation` recorded an observation and saw that no delivery or deletion is due. Under a policy veto, Rust still computes that and skips the flush; Node does not yet (see [Known gaps](#known-gaps)). Node has no legacy `telemetry-v1` stream.
+Rust's `CliClient::with_legacy_stream` and `cli::handle_legacy_worker` coordinate the unified reporting stream with a legacy `telemetry-v1` stream in a single reporting state access, and expose the observed `ServiceStatisticsPolicy` so hosts do not reopen state files for update checks or reminders. Both Rust and Node `CliClient::complete` skip `flush_in_background` / `flushInBackground` when `record_invocation` / `recordInvocation` already observed that no delivery or deletion is due. Under a reporting veto (`DO_NOT_TRACK`, a host disable, or unconfigured CI), both inspect saved state (discarding unsent usage, as any vetoed status read does) and flush only a due pending deletion. Node's `CliClient.checkForUpdates` likewise derives service statistics from the status `recordInvocation` already read, and consults saved state only when an update request is due. Without an observation, it reads state through the reporting client's queue, so a concurrent update check does not contend with the invocation count for `state.json.lock`. A state read that cannot finish within 500 ms fails closed, so the check never waits on reporting state. Node has no legacy `telemetry-v1` stream.
 
 ## Worker retries, batch caps, withdrawal confirmation, and clock rollback
 
@@ -182,6 +182,15 @@ short local reads and writes, never across 5-second HTTP sync or reset requests:
   `proper-lockfile`, so importing the package installs no signal listeners and
   does not patch `node:fs` or `process.emit`. Atomic renames retry transient
   `EPERM`/`EBUSY`/`EACCES` errors with bounded backoff for Windows stability.
+  A lease is stale when its `mtime` is more than 30 seconds old. An `mtime`
+  more than 30 seconds in the future predates a backward clock correction: a
+  contender reclaims it only after it stays unchanged for 10 seconds (two
+  renewal intervals), so a live holder keeps its lease and an abandoned lock
+  does not block state access until the clock catches up. An update check's
+  abort signal ends that wait. Reclaimers take a short-lived guard
+  directory and verify the identity of the directory they claim, so contenders
+  cannot both reclaim one stale lock or take a fresh one.
+  Rust's OS locks are released when the holding process exits.
 - **Worker launch environments (Node):** `flushInBackground()` sets
   `ELECTRON_RUN_AS_NODE=1` under Electron, refuses Node SEA (`node:sea`) with
   `Background`, and checks that `worker.cjs` exists before claiming a job so
@@ -245,10 +254,27 @@ released v1 behavior.
 - **Durability and Unix path hardening:** Both clients fsync update cache writes
   and parent directories on Unix, and durable `state.json` writes fsync their
   parent directory on Unix. Rust verifies current-user ownership (`geteuid`) on
-  private state directories/files and rejects unsticky shared writable ancestor
-  directories on Unix, maps update-worker spawn failures to `Error::Background`,
-  and preserves error categories in `handle_internal_workers` and
-  `handle_legacy_worker`.
+  private state directories/files and checks every ancestor directory on Unix:
+  a world-writable ancestor must be sticky and owned by root or the current
+  user, and a group-writable ancestor must be owned by root or the current
+  user. Every symlink met while resolving the path, including links inside
+  another link's target, must belong to root or the current user, and the
+  directories it resolves through pass the same check. Rust also maps update-worker
+  spawn failures to `Error::Background`, and preserves error categories in
+  `handle_internal_workers` and `handle_legacy_worker`.
+- **Update cache entries:** Both clients read the update cache only from a
+  regular, non-symlink file, opened with `O_NOFOLLOW | O_NONBLOCK` on Unix and
+  owned by the current user without group/other permission bits. An unsafe
+  entry (a FIFO, a symlink, or a permissive file) fails the check with the
+  `Cache` error instead of blocking or being trusted. Rust additionally creates
+  its cache directory with mode 0700, applies the ancestor check above, rejects
+  a symlinked or other-user cache directory, opens its OS lock with the same
+  private-file checks, and replaces a lock file that an earlier release created
+  with the default umask with a new private one. Rust tolerates an existing cache directory
+  that is group-writable by its owner, because the cache directory is the
+  host's cache root and user-private-group systems create it with umask 002.
+  Node's `node-updates-v1` directory is always created by the client with mode
+  0700 and its lease is a directory, so it needs no lock-file migration.
 - **Node packaging:** `dist/index.mjs` is a thin ESM wrapper over
   `dist/index.cjs` so dual CJS/ESM consumers share one `TrackingError` /
   `UpdateError` / `Client` class identity and in-process registry. Type
@@ -281,7 +307,17 @@ released v1 behavior.
 - **`CliClient` withdrawal return types:** Rust's `CliClient::withdraw_reporting`
   and `disable_reporting` return `Result<Status, Error>`; Node's
   `CliClient.withdrawReporting` and `disableReporting` return
-  `Promise<CliStatus>`.
+  `Promise<CliStatus>`. Both synchronize pending additional-permission
+  withdrawals best-effort: they skip it offline, ignore its failures, and keep
+  the withdrawal pending for a later sync.
+- **`CliClient` deletion handoff result:** Rust's `CliClient::delete_reporting`
+  returns `DeletionRequest { status, handed_off: Result<bool, Error> }`. Node's
+  `CliClient.deleteReporting` resolves with `handedOff: boolean` and, when the
+  local worker handoff failed (for example `Background` under Node SEA or
+  `Busy`), `handedOff: false` plus `handoffError: TrackingError`. In both
+  clients a failed handoff no longer fails the call after the deletion was
+  saved. The shapes differ only because Node promises have no idiomatic nested
+  `Result`.
 - **Telemetry command error types:** Rust's `execute_telemetry` /
   `run_telemetry` returns `TelemetryCommandError` (`Usage`, `Offline`, `Client`,
   `Serialization`); Node's `runTelemetryCommand` throws `Error` for CLI usage
@@ -301,39 +337,6 @@ released v1 behavior.
 
 Each entry names the affected behavior, why it exists, what closes it, and the
 issue that tracks it. Remove an entry in the PR that closes its issue.
-
-### macOS `os_version` in full system context (Node)
-
-- **Affected behavior:** with full system context on macOS, Node sends
-  `os_version: "unknown"`, while Rust sends the product version from
-  `kern.osproductversion`. The same Mac produces different event rows depending
-  on the SDK language, which skews macOS version breakdowns. Update-check
-  service statistics are not affected; both clients send the product version
-  there.
-- **Reason:** Node's full system context was written when it only used
-  `os.release()`, which returns the Darwin kernel release. Node now runs a
-  bounded `sw_vers -productVersion` lookup for the update User-Agent, so the
-  original reason no longer holds.
-- **Acceptance criteria:** Node reuses the bounded lookup for full system
-  context (cached like the rest of its system context), a shared fixture case
-  covers macOS, and the comparison and Node README no longer list the
-  difference.
-- **Tracking issue:** [#277](https://github.com/sebastian-software/app-tracking/issues/277).
-
-### Background flush under a policy veto (Node)
-
-- **Affected behavior:** with a veto such as `DO_NOT_TRACK=1`, Node's
-  `CliClient.complete()` still calls `flushInBackground()` even when nothing is
-  due. That costs an extra lock, load, and save cycle on every exit, and in Node
-  SEA hosts `complete()` reports a `Background` error in `reporting` although no
-  work was pending. Rust computes the flush decision during the vetoed
-  observation and skips the flush.
-- **Reason:** Node's vetoed `recordInvocation` path returns before it records
-  whether a flush is due.
-- **Acceptance criteria:** Node's vetoed observation records the flush decision,
-  `complete()` skips `flushInBackground()` when nothing is due, and a test covers
-  the veto path in both clients.
-- **Tracking issue:** [#278](https://github.com/sebastian-software/app-tracking/issues/278).
 
 ### Implicit `DO_NOT_TRACK` reads in low-level clients (intentional)
 

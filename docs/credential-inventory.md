@@ -26,6 +26,19 @@ the consumer in the last column before retiring the previous credential.
 | `BUNNY_API_KEY`                       | Provider provisioning and deployment  | Verify scripts, storage, pull zones, cache purges, Shield and both download services. |
 | `RETENTION_HEARTBEAT_URL`             | Optional external monitor             | Confirm receipt after scheduled retention succeeds.                                   |
 
+The scheduled `retention` and `operations` workflows pass
+`APP_TRACKING_MAINTENANCE_DATABASE_URL` as `MAINTENANCE_DATABASE_URL` and fall
+back to the migration credential while that `production` secret doesn't exist.
+`run-retention.ts` and `check-operations.ts` treat an empty value as unset.
+The maintenance login's role, named by `MAINTENANCE_ROLE` when running
+`grant-maintenance.ts`, can execute only the bounded maintenance and
+operations-health functions. After creating the secret, confirm that a
+scheduled run of each workflow reached and passed its database step (an
+`operations` run skips its database check while telemetry is disabled), then
+remove the fallback. It cannot run schema
+changes or history recovery, which stay with the migration credential. See the
+[storage proof runbook](storage-proof.md) for setup.
+
 Keep database roles separate. Prefer parallel logins during migration and
 check role grants before switching. Preserve the three WorkOS identifiers
 when rotating an API key. See [reporting](reporting.md#enable-on-the-existing-bunny-service),
@@ -38,6 +51,7 @@ when rotating an API key. See [reporting](reporting.md#enable-on-the-existing-bu
   only in the approved `proof` environment. Remove temporary values afterward.
 - The release PR job uses `RELEASE_PLEASE_TOKEN` on main. The two
   [publishing jobs](releasing.md) use OIDC with the `release` environment.
+  The build jobs that run third-party build tooling get neither.
   Cargo receives a short-lived `CARGO_REGISTRY_TOKEN` from the login step.
   Neither an organization secret of that name nor `LIMEN_INSTALL_TOKEN`
   is required by these workflows.

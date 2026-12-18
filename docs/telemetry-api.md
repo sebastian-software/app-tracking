@@ -277,10 +277,13 @@ remains; the client keeps deletion pending and retries the same ID/credential.
 A physical-purge lock/statement timeout preserves the revocation while rolling
 back that page. The scheduled worker can finish the purge between attempts. Only a call observing a fully committed primary purge returns `204`; a timeout,
 partial purge, or failed acknowledgement never does. No progress field, `202`, or
-new success shape is introduced on the legacy `/v1/telemetry/...` deletion
-endpoint (the generic `/v1/event-installations/{installation_id}` endpoint in
-[event-batches.md](event-batches.md#deletion-and-retention) uses `202` with
-`{"status":"pending"}` for multi-page purges). The
+new success shape is introduced on the legacy `DELETE /v1/installations/{id}`
+endpoint. The generic `/v1/event-installations/{installation_id}` endpoint in
+[event-batches.md](event-batches.md#deletion-and-retention) differs: it uses
+`202` with `{"status":"pending"}` for multi-page purges, keeps a 14-day
+pre-registration tombstone when the identity is unknown, and answers a later
+first upload with that credential with `410 installation_revoked`. Its
+[response table](event-batches.md#responses) lists every status. The
 [lifecycle runbook](telemetry-lifecycle.md) records these bounded steps and the
 completion evidence.
 

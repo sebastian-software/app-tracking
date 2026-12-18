@@ -11,8 +11,10 @@ Palamedes v2 is the first opt-in telemetry consumer. The public service uses one
 Bunny Edge Script and Pull Zone with a separate PlanetScale runtime credential.
 Version checks do not depend on the database or telemetry consent. Private
 reporting has its own [enablement and credential guide](reporting.md) and stays
-closed until configured; public exports remain closed (#14). Proof of work is
-deferred (#31).
+closed until configured. Monthly history and the public usage totals follow the
+[monthly-history contract](monthly-history.md). The
+[current activation state](evidence/2026-10-28-additional-permissions.md#current-activation-state) records which gates are enabled in production.
+Proof of work is deferred (#31).
 
 ## Activation and evidence
 

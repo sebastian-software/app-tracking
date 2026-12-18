@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import os from "node:os";
 import { test } from "node:test";
 import {
   cpuFamily,
   formatUpdatePlatform,
   numericVersion,
   parseLinuxRelease,
+  parseSystemVersionPlist,
   systemContext,
 } from "../packages/node-client/src/context.ts";
 
@@ -95,6 +97,25 @@ test("Node numericVersion, parseLinuxRelease, and cpuFamily enforce bounded cate
   }
 });
 
+test("parseSystemVersionPlist reads only a bounded ProductVersion string", () => {
+  const plist = (body: string) =>
+    `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n${body}</dict>\n</plist>\n`;
+  assert.equal(
+    parseSystemVersionPlist(
+      plist(
+        "\t<key>ProductBuildVersion</key>\n\t<string>25C56</string>\n\t<key>ProductVersion</key>\n\t<string>26.2</string>\n",
+      ),
+    ),
+    "26.2",
+  );
+  assert.equal(numericVersion(parseSystemVersionPlist(plist(""))), "unknown");
+  assert.equal(
+    parseSystemVersionPlist(plist(`<key>ProductVersion</key><string>${"1".repeat(65)}</string>`)),
+    "",
+  );
+  assert.equal(parseSystemVersionPlist(""), "");
+});
+
 test("systemContext returns bounded categories for none, platform, and full profiles", async () => {
   assert.equal(await systemContext("none"), undefined);
 
@@ -128,7 +149,10 @@ test("systemContext returns bounded categories for none, platform, and full prof
     ].includes(String(full.cpu_family)),
   );
   if (full.os === "macos") {
-    assert.equal(full.os_version, "unknown");
+    // The bounded `sw_vers` lookup reports the product version, as Rust's
+    // `kern.osproductversion` does; it never reports the Darwin kernel release.
+    assert.match(String(full.os_version), /^(?:\d{1,5}(?:\.\d{1,5}){0,3}|unknown)$/);
+    assert.notEqual(full.os_version, numericVersion(os.release()));
     assert.equal("linux" in full, false);
   }
 });

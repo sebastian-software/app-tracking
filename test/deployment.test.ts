@@ -216,6 +216,14 @@ test("deployment probe rejects a stale revision and uncached private-route viola
     return response;
   };
   await verifyDeployment("https://example.com", revision, staleSnapshot);
+  // A cold isolate in the before-cache phase answers from its stored result.
+  const storedStale: typeof fetch = async (input, init) => {
+    const response = await staleSnapshot(input, init);
+    if (new URL(String(input)).pathname.startsWith("/v1/versions/") && response.status === 200)
+      response.headers.set("x-app-version-cache", "HIT");
+    return response;
+  };
+  await verifyDeployment("https://example.com", revision, storedStale, false, false, true, true);
   // Restoring an artifact predating generic events must still verify legacy
   // telemetry, rather than require endpoints that its bundle never contained.
   const legacyTelemetry: typeof fetch = async (input, init) => {

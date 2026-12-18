@@ -279,7 +279,7 @@ impl UpdateClient {
         let Some(store) = Store::claim(&self.cache_dir, &file)? else {
             return Ok(false);
         };
-        let state = store.load(&self.resource, now);
+        let state = store.load(&self.resource, now)?;
         let due = now >= state.next_check;
         drop(store);
         if !due {
@@ -322,7 +322,7 @@ impl UpdateClient {
         let Some(store) = Store::claim(&self.cache_dir, &file)? else {
             return Ok(None);
         };
-        let mut state = store.load(&self.resource, now);
+        let mut state = store.load(&self.resource, now)?;
         let due = now >= state.next_check;
         if due {
             // Persist the claim before opening a connection. If the process dies,

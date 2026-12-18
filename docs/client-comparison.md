@@ -970,7 +970,7 @@ for an independently supplied package fallback.
 | Policy resolution          | Host policy with optional environment veto helper                                                                                 | Host options plus documented environment vetoes                                                        |
 | Reporting and update state | Rust namespaces and OS locks                                                                                                      | Separate Node namespaces and JavaScript leases                                                         |
 | Shared profile             | v2 interoperates; legacy v1 remains Rust-only                                                                                     | v2 only; no legacy grant migration                                                                     |
-| System context             | Native collectors                                                                                                                 | macOS product version currently `unknown` ([known gap #277](client-parity.md#known-gaps))              |
+| System context             | Native collectors; macOS product version from `kern.osproductversion`                                                             | macOS product version from `SystemVersion.plist`, with a bounded `sw_vers` fallback                    |
 | Convenience layer          | Optional synchronous `cli::CliClient`; asking, enabling, and update checks stay on `Client`, `UpdateClient`, or `HostedCliConfig` | Optional `CliClient` that also wraps `requestReportingOptIn`, `enableReporting`, and `checkForUpdates` |
 
 The common integration uses the centrally maintained event catalog in both
