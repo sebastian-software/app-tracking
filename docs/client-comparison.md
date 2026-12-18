@@ -720,16 +720,16 @@ for an independently supplied package fallback.
 
 ## Differences to keep visible
 
-| Boundary                   | Rust                                                                                      | Node.js                                                                           |
-| -------------------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Execution and cleanup      | Synchronous `Result`; RAII disposes downloads                                             | Promises and `AbortSignal`; explicitly close or async-dispose downloads           |
-| Reporting worker           | Host dispatches the reserved argument with `cli::handle_worker`                           | Package-owned worker                                                              |
-| Metric definitions         | Shipped catalog via `Client::registered`; additional low-level `Client::new`/`Metric` API | Shipped catalog only; no custom-definition API                                    |
-| Policy resolution          | Host policy with optional environment veto helper                                         | Host options plus documented environment vetoes                                   |
-| Reporting and update state | Rust namespaces and OS locks                                                              | Separate Node namespaces and JavaScript leases                                    |
-| Shared profile             | v2 interoperates; legacy v1 remains Rust-only                                             | v2 only; no legacy grant migration                                                |
-| System context             | Native collectors                                                                         | macOS product version currently `unknown`; Node exposes the Darwin kernel version |
-| Convenience layer          | Optional synchronous `cli::CliClient`                                                     | Optional `CliClient`                                                              |
+| Boundary                   | Rust                                                                                      | Node.js                                                                             |
+| -------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Execution and cleanup      | Synchronous `Result`; RAII disposes downloads                                             | Promises and `AbortSignal`; explicitly close or async-dispose downloads             |
+| Reporting worker           | Host dispatches the reserved argument with `cli::handle_worker`                           | Package-owned worker                                                                |
+| Metric definitions         | Shipped catalog via `Client::registered`; additional low-level `Client::new`/`Metric` API | Shipped catalog only; no custom-definition API                                      |
+| Policy resolution          | Host policy with optional environment veto helper                                         | Host options plus documented environment vetoes                                     |
+| Reporting and update state | Rust namespaces and OS locks                                                              | Separate Node namespaces and JavaScript leases                                      |
+| Shared profile             | v2 interoperates; legacy v1 remains Rust-only                                             | v2 only; no legacy grant migration                                                  |
+| System context             | Native collectors; macOS product version from `kern.osproductversion`                     | macOS product version from `SystemVersion.plist`, with a bounded `sw_vers` fallback |
+| Convenience layer          | Optional synchronous `cli::CliClient`                                                     | Optional `CliClient`                                                                |
 
 The common integration uses the centrally maintained event catalog in both
 languages. Rust's additional metric-definition API does not register a tool or

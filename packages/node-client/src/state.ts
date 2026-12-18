@@ -140,7 +140,73 @@ async function rmdirWithRetry(path: string): Promise<void> {
 }
 
 export type Lease = (() => Promise<void>) & { check(): void };
-export async function lock(path: string): Promise<Lease> {
+
+// How long a future-dated lock must stay unchanged before it counts as abandoned.
+const FUTURE_LOCK_EVIDENCE_MS = 2 * LOCK_RENEW_MS;
+
+type LockIdentity = string | undefined;
+async function lockIdentity(path: string): Promise<LockIdentity> {
+  try {
+    const meta = await lstat(path, { bigint: true });
+    return `${meta.dev}:${meta.ino}:${meta.mtimeNs}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** One reclaimer at a time: a lock directory changes identity only when a
+ * reclaimer renames it or its holder releases it, so the identity checked
+ * under this guard still describes the directory that gets renamed. The guard
+ * is held only across a few local calls; one older than the stale window was
+ * left by a crashed reclaimer. */
+async function withReclaimGuard<T>(lockDir: string, action: () => Promise<T>): Promise<T> {
+  const guard = `${lockDir}.reclaim`;
+  try {
+    await mkdir(guard, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") fail("Busy");
+    const meta = await lstat(guard, { bigint: true }).catch(() => undefined);
+    if (meta && Math.abs(Date.now() - Number(meta.mtimeMs)) >= LOCK_STALE_MS) {
+      // Remove only the abandoned guard: another contender may already have
+      // removed it and a new reclaimer created a fresh one at the same path.
+      const identity: LockIdentity = `${meta.dev}:${meta.ino}:${meta.mtimeNs}`;
+      const abandoned = `${guard}.${random()}.abandoned`;
+      if (
+        await rename(guard, abandoned).then(
+          () => true,
+          () => false,
+        )
+      ) {
+        if ((await lockIdentity(abandoned)) === identity)
+          await rmdirWithRetry(abandoned).catch(() => {});
+        else await rename(abandoned, guard).catch(() => {});
+      }
+    }
+    fail("Busy");
+  }
+  try {
+    return await action();
+  } finally {
+    await rmdirWithRetry(guard).catch(() => {});
+  }
+}
+
+async function futureLockOutcome(
+  lockDir: string,
+  identity: LockIdentity,
+  signal?: AbortSignal,
+): Promise<"renewed" | "released" | "abandoned"> {
+  const deadline = performance.now() + FUTURE_LOCK_EVIDENCE_MS;
+  while (performance.now() < deadline) {
+    if (signal?.aborted) return "renewed";
+    await sleep(100);
+    const current = await lockIdentity(lockDir);
+    if (current === undefined) return "released";
+    if (current !== identity) return "renewed";
+  }
+  return "abandoned";
+}
+export async function lock(path: string, signal?: AbortSignal): Promise<Lease> {
   const lockDir = `${path}.lock`;
   let acquired = false;
   for (let attempt = 0; attempt < 2 && !acquired; attempt++) {
@@ -154,23 +220,45 @@ export async function lock(path: string): Promise<Lease> {
       // instead of EEXIST. Treat those transient races as retryable Busy.
       if (process.platform === "win32" && code && TRANSIENT_FS_CODES.has(code)) fail("Busy");
       if (code !== "EEXIST") fail("State");
+      // Age and identity come from one stat of one directory.
       let meta;
       try {
-        meta = await lstat(lockDir);
+        meta = await lstat(lockDir, { bigint: true });
       } catch (statError) {
         const statCode = (statError as NodeJS.ErrnoException).code;
         if (statCode === "ENOENT" && attempt === 0) continue;
         fail("Busy");
       }
-      if (Date.now() - meta.mtimeMs < LOCK_STALE_MS) fail("Busy");
-      // Atomically claim the expired directory before removing it so two
-      // contenders cannot delete each other's newly created lock.
-      const staleDir = `${lockDir}.${random()}.stale`;
-      try {
-        await rename(lockDir, staleDir);
-      } catch {
-        fail("Busy");
+      const identity: LockIdentity = `${meta.dev}:${meta.ino}:${meta.mtimeNs}`;
+      const age = Date.now() - Number(meta.mtimeMs);
+      if (age < LOCK_STALE_MS) {
+        if (age > -LOCK_STALE_MS) fail("Busy");
+        // An mtime far in the future predates a backward clock correction. A
+        // live holder renews it with the corrected clock within LOCK_RENEW_MS,
+        // so reclaim it only once it has stopped changing, instead of
+        // blocking until the clock catches up.
+        const outcome = await futureLockOutcome(lockDir, identity, signal);
+        if (outcome === "released" && attempt === 0) continue;
+        if (outcome !== "abandoned") fail("Busy");
       }
+      const staleDir = `${lockDir}.${random()}.stale`;
+      await withReclaimGuard(lockDir, async () => {
+        // Claim only the directory judged stale: another contender may already
+        // have reclaimed it and created a fresh lock at the same path.
+        if ((await lockIdentity(lockDir)) !== identity) fail("Busy");
+        // Atomically claim the expired directory before removing it so two
+        // contenders cannot delete each other's newly created lock.
+        try {
+          await rename(lockDir, staleDir);
+        } catch {
+          fail("Busy");
+        }
+        if ((await lockIdentity(staleDir)) !== identity) {
+          // Defensive: never keep a directory other than the stale one.
+          await rename(staleDir, lockDir).catch(() => {});
+          fail("Busy");
+        }
+      });
       await rmdirWithRetry(staleDir).catch(() => {});
     }
   }

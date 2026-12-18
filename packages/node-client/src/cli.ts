@@ -7,6 +7,8 @@ import {
   inspectClientStatusReadOnly,
   inspectPersonalStatus,
   observedFlushDue,
+  observedStatus,
+  observeVetoedInvocation,
 } from "./client.ts";
 import { CI_CONSENT_REVISION, reportingVeto, resolvePolicy } from "./policy.ts";
 import { HOSTED_REPORTING_ORIGIN } from "./permissions.ts";
@@ -21,7 +23,13 @@ import {
   type Recorded,
   type Status,
 } from "./types.ts";
-import { UpdateClient, UpdateError, type Update, type UpdateMode } from "./update.ts";
+import {
+  gateServiceStatistics,
+  UpdateClient,
+  UpdateError,
+  type Update,
+  type UpdateMode,
+} from "./update.ts";
 
 /** Configuration for `CliClient`, combining reporting options with command invocation mapping and optional update checks. */
 export interface CliClientOptions extends ClientOptions {
@@ -336,6 +344,9 @@ export async function hostedCiReportingClient(
   return configuredHosted(options, stateRoot, true);
 }
 
+// How long a service-statistics probe waits for a concurrent state lock holder.
+const PROBE_LOCK_WAIT_MS = 250;
+
 /** Optional one-command lifecycle. No implicit observation, dialog, or process hooks. */
 export class CliClient {
   /** Underlying `Client` instance for reporting and permission controls. */
@@ -348,7 +359,7 @@ export class CliClient {
   #reportingVeto: boolean;
   #options: CliClientOptions;
   #policy: ReturnType<typeof resolvePolicy>;
-  #genericUpdates?: UpdateClient;
+  #gatedUpdates?: UpdateClient;
   #controller = new AbortController();
   #record?: Promise<AdvisoryResult<InvocationRecorded>>;
   #check?: Promise<AdvisoryResult<Update | undefined>>;
@@ -412,12 +423,13 @@ export class CliClient {
         distribution: options.updates.distribution,
         channel: options.updates.channel,
       };
-      this.updates = new UpdateClient({
-        ...updateOptions,
-        serviceMetrics: options.updates.serviceMetrics !== false && !this.#policyVetoesStatistics(),
-      });
-      // Same cache and cadence; used when saved state vetoes service statistics.
-      this.#genericUpdates = new UpdateClient({ ...updateOptions, serviceMetrics: false });
+      const serviceMetrics =
+        options.updates.serviceMetrics !== false && !this.#policyVetoesStatistics();
+      this.updates = new UpdateClient({ ...updateOptions, serviceMetrics });
+      // Same cache and cadence. Saved reporting state is consulted only when a
+      // check is due, so throttled checks never contend for the state lock.
+      this.#gatedUpdates = new UpdateClient({ ...updateOptions, serviceMetrics });
+      gateServiceStatistics(this.#gatedUpdates, () => this.#serviceStatisticsAllowed());
     }
   }
   #policyVetoesStatistics(): boolean {
@@ -429,7 +441,7 @@ export class CliClient {
     );
   }
   /** Apply the shared service-statistics policy, including the saved personal
-   * `disabled` veto, before each update request. Fails closed on unreadable state. */
+   * `disabled` veto, before a due update request. Fails closed on unreadable state. */
   async #serviceStatisticsAllowed(): Promise<boolean> {
     const policy = this.#policy;
     const options = this.#options;
@@ -437,15 +449,30 @@ export class CliClient {
       hostTelemetryDisabled: this.#policyVetoesStatistics(),
       hostServiceMetricsDisabled: options.updates?.serviceMetrics === false,
     };
+    // Saved state cannot re-enable statistics that a host or environment veto blocks.
+    if (!serviceStatisticsPolicy(vetoes).serviceStatisticsAllowed) return false;
     try {
+      // Like Rust's `CliClient::service_statistics_policy`, reuse the status that
+      // `recordInvocation` already read instead of contending for the state lock.
+      const recorded = this.#record ? await this.#record : undefined;
+      const observed = recorded?.ok ? observedStatus.get(this.reporting) : undefined;
       const isolated = policy.ci === true && policy.isolatedCiState === true;
       // An isolated CI client's root holds CI state; personal state then lives
       // at the SDK default location, as with the hosted telemetry command.
       const personalRoot = isolated ? defaultReportingStateRoot(options.tool) : options.stateRoot;
-      const personalStatus = personalRoot
-        ? await inspectPersonalStatus({ ...options, stateRoot: personalRoot })
+      // Outside CI the reporting client reads personal state itself. Without an
+      // observation, read it through that client's queue, so a later
+      // `recordInvocation` waits for this read instead of failing with `Busy`,
+      // and wait briefly for writers in other processes. In CI the reporting
+      // client reads CI state, and the personal veto needs its own lookup.
+      const personalStatus = policy.ci
+        ? personalRoot
+          ? await inspectPersonalStatus({ ...options, stateRoot: personalRoot }, PROBE_LOCK_WAIT_MS)
+          : undefined
+        : (observed ?? (await inspectClientStatusReadOnly(this.reporting, true)));
+      const activeStatus = isolated
+        ? (observed ?? (await inspectClientStatusReadOnly(this.reporting, true)))
         : undefined;
-      const activeStatus = isolated ? await inspectClientStatusReadOnly(this.reporting) : undefined;
       return serviceStatisticsPolicy({ ...vetoes, personalStatus, activeStatus })
         .serviceStatisticsAllowed;
     } catch {
@@ -460,7 +487,9 @@ export class CliClient {
     if (this.#record) return Promise.resolve({ ok: true, value: "alreadyRecorded" });
     this.#record = this.#advisory(async () => {
       if (this.#reportingVeto) {
-        await this.reporting.status();
+        // Like Rust's `inspect()`: discards and saves unsent usage, and
+        // `complete()` then flushes only a due pending deletion.
+        await observeVetoedInvocation(this.reporting);
         return "suppressed";
       }
       return this.reporting.record(this.#metric, this.#categories[category]);
@@ -480,12 +509,8 @@ export class CliClient {
       ? AbortSignal.any([options.signal, this.#controller.signal])
       : this.#controller.signal;
     this.#check = this.#advisory(async () => {
-      if (!this.updates) return undefined;
-      const updates =
-        this.#mode !== "enabled" || (await this.#serviceStatisticsAllowed())
-          ? this.updates
-          : this.#genericUpdates!;
-      return updates.check(this.#mode, { signal });
+      if (!this.#gatedUpdates) return undefined;
+      return this.#gatedUpdates.check(this.#mode, { signal });
     });
     return this.#check;
   }
@@ -567,25 +592,55 @@ export class CliClient {
     await this.#syncWithdrawals();
     return this.status();
   }
+  /** Best effort, like Rust: the local change already succeeded, and pending
+   * withdrawals stay queued for `telemetry sync` when a step fails. */
   async #syncWithdrawals(): Promise<void> {
-    if ((await this.reporting.publicUsageStatus()).pending)
-      await this.reporting.syncPublicUsagePermission();
-    if ((await this.reporting.historyStatus()).pending)
-      await this.reporting.syncHistoryPermission();
-    if ((await this.reporting.profileStatus()).pending) await this.reporting.syncProfileLinking();
+    if (this.#policy.offline) return;
+    const attempt = async (
+      pending: () => Promise<{ pending: boolean }>,
+      sync: () => Promise<unknown>,
+    ) => {
+      try {
+        if ((await pending()).pending) await sync();
+      } catch {
+        /* Keep the withdrawal pending. */
+      }
+    };
+    await attempt(
+      () => this.reporting.publicUsageStatus(),
+      () => this.reporting.syncPublicUsagePermission(),
+    );
+    await attempt(
+      () => this.reporting.historyStatus(),
+      () => this.reporting.syncHistoryPermission(),
+    );
+    if (!this.#policy.ci && this.#options.sharedProfileRoot)
+      await attempt(
+        () => this.reporting.profileStatus(),
+        () => this.reporting.syncProfileLinking(),
+      );
   }
-  /** Persist deletion before handoff. Inspect status later for the server acknowledgement. */
+  /** Persist deletion before handoff. Inspect status later for the server acknowledgement.
+   * A failed handoff does not reject: the deletion stays saved and a later
+   * `complete()` or `telemetry sync` retries it. */
   async deleteReporting(): Promise<{
     deletion: "pending" | "noIdentity";
+    /** Whether a background worker took the request. `false` with `handoffError` when the handoff failed. */
     handedOff: boolean;
+    /** Why the local worker handoff failed, such as `Background` or `Busy`. */
+    handoffError?: TrackingError;
     status: CliStatus;
   }> {
     await this.reporting.delete();
     // Capture before launching: the worker may immediately own the state lock,
     // or finish deletion. This result describes the persisted request, not delivery.
     const status = await this.status();
-    const pending = status.reporting.deletionPending;
-    const handedOff = await this.reporting.flushInBackground();
-    return { deletion: pending ? "pending" : "noIdentity", handedOff, status };
+    const deletion = status.reporting.deletionPending ? "pending" : "noIdentity";
+    try {
+      return { deletion, handedOff: await this.reporting.flushInBackground(), status };
+    } catch (error) {
+      const handoffError = error instanceof TrackingError ? error : new TrackingError("State");
+      return { deletion, handedOff: false, handoffError, status };
+    }
   }
 }

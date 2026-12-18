@@ -46,6 +46,38 @@ function privateFile(meta: Stats): boolean {
   return (meta.mode & 0o077) === 0 && (!process.geteuid || meta.uid === process.geteuid());
 }
 
+// Clients whose service statistics also depend on saved reporting state. The
+// gate runs only for a due request, so a throttled check reads no reporting state.
+const serviceStatisticsGates = new WeakMap<UpdateClient, () => Promise<boolean>>();
+
+// A gate that cannot decide promptly fails closed, so update checks never wait
+// on reporting state, and host callbacks that await the check cannot deadlock.
+const GATE_BUDGET_MS = 500;
+
+async function boundedGate(gate: () => Promise<boolean>, signal?: AbortSignal): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      gate().catch(() => false),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), GATE_BUDGET_MS);
+        onAbort = () => resolve(false);
+        if (signal?.aborted) resolve(false);
+        else signal?.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+/** @internal Decide service statistics lazily, right before a due update request. */
+export function gateServiceStatistics(client: UpdateClient, gate: () => Promise<boolean>): void {
+  serviceStatisticsGates.set(client, gate);
+}
+
 /** Independent advisory updates. Construction performs no I/O or collection. */
 export class UpdateClient {
   #options: UpdateClientOptions;
@@ -121,7 +153,7 @@ export class UpdateClient {
       await directory(this.#directory, true);
       cancelled(signal);
       try {
-        lease = await lock(this.#path);
+        lease = await lock(this.#path, signal);
       } catch (e) {
         cancelled(signal);
         if (e instanceof TrackingError && e.code === "Busy") return;
@@ -138,7 +170,18 @@ export class UpdateClient {
         await this.#save(state, lease, signal);
         cancelled(signal);
         lease.check();
-        const result = await this.#fetch(state, now, signal, options.repositoryOrigin);
+        const gate = serviceStatisticsGates.get(this);
+        // Fail closed when the saved reporting state cannot be inspected in time.
+        const serviceMetrics =
+          this.#options.serviceMetrics === true && (!gate || (await boundedGate(gate, signal)));
+        cancelled(signal);
+        const result = await this.#fetch(
+          state,
+          now,
+          serviceMetrics,
+          signal,
+          options.repositoryOrigin,
+        );
         cancelled(signal);
         state.release = result.release;
         state.etag = result.etag;
@@ -259,6 +302,7 @@ export class UpdateClient {
   async #fetch(
     state: UpdateState,
     now: number,
+    serviceMetrics: boolean,
     signal?: AbortSignal,
     repositoryOrigin?: () => string | null | undefined | Promise<string | null | undefined>,
   ) {
@@ -291,7 +335,7 @@ export class UpdateClient {
       "User-Agent": "app-tracking-update-client",
     };
     try {
-      if (this.#options.serviceMetrics && isStableVersion(this.#options.version)) {
+      if (serviceMetrics && isStableVersion(this.#options.version)) {
         const product = canonicalProduct(this.#options.tool);
         const platform = await updatePlatform(budgetController.signal);
         const ci = detectUpdateCI(process.env) ? 1 : 0;
@@ -317,7 +361,7 @@ export class UpdateClient {
       cancelled(signal);
       const remainingMs = Math.floor(UPDATE_NETWORK_BUDGET_MS - (performance.now() - startedAt));
       if (remainingMs <= 0) throw new UpdateError("Network");
-      if (!this.#options.serviceMetrics) headers.DNT = "1";
+      if (!serviceMetrics) headers.DNT = "1";
       let cached;
       try {
         cached = release(state.release, this.#options, now);
