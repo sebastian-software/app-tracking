@@ -1,8 +1,12 @@
+import messages from "../../../contracts/telemetry-command-messages.json" with { type: "json" };
 import {
   Client,
   inspectClientPreviewReadOnly,
   inspectClientStatusReadOnly,
+  inspectEnableBlock,
   inspectPersonalStatus,
+  inspectStatusWithBlock,
+  inspectUsageBlock,
   personalStateClient,
 } from "./client.ts";
 import {
@@ -26,9 +30,11 @@ import {
   TrackingError,
   type AdditionalPermissionStatus,
   type ClientOptions,
+  type ErrorCode,
   type PermissionOutcome,
   type ProfilePermissionStatus,
   type Status,
+  type UsageBlock,
 } from "./types.ts";
 
 /** Configuration for a Node.js CLI integrating with the hosted Sebastian Software reporting service and shared `telemetry` command tree. */
@@ -79,6 +85,8 @@ export interface TelemetryStatusSnapshot {
   profile: ProfilePermissionStatus;
   /** Whether a shared-profile reset is queued locally and awaiting server confirmation. */
   profileResetPending: boolean;
+  /** Why usage reporting is not collecting, or `null` while it collects. */
+  blockedBy: UsageBlock | null;
   /** Whether functional update-request service statistics are currently allowed. */
   serviceStatisticsAllowed: boolean;
   /** Whether standard-mode repository–device pair statistics are currently allowed. */
@@ -118,7 +126,7 @@ function hostServiceMetricsVetoed(config: HostedCliConfig): boolean {
 
 function personalClient(config: HostedCliConfig, personalStateOnly = false): Client {
   const stateRoot = config.stateRoot ?? defaultReportingStateRoot(config.tool);
-  if (!stateRoot) fail("Configuration");
+  if (!stateRoot) throw usage(messages.errors.state_root);
   const options: ClientOptions = {
     origin: config.origin ?? HOSTED_REPORTING_ORIGIN,
     stateRoot,
@@ -242,16 +250,135 @@ async function evaluateServiceStatistics(config: HostedCliConfig) {
   });
 }
 
-const busyProfileLocks = new WeakSet<TelemetryStatusSnapshot>();
+/** Error codes carried by `TelemetryCommandError`: `"Usage"` for caller-actionable command errors, otherwise the underlying `TrackingError` code. */
+export type TelemetryCommandErrorCode = "Usage" | ErrorCode;
 
-/** Shared-profile reset status, including after this tool has unlinked. Errors read as not pending. */
-async function readProfileResetPending(client: Client): Promise<boolean> {
-  try {
-    return await client.profileResetPending();
-  } catch {
-    return false;
+/**
+ * Error thrown by `runTelemetryCommand` with the shared user-facing wording of
+ * `contracts/telemetry-command-messages.json`. The original error is kept as `cause`.
+ */
+export class TelemetryCommandError extends Error {
+  /** `"Usage"` for usage and precondition errors, otherwise the `TrackingError` code. */
+  readonly code: TelemetryCommandErrorCode;
+  /** HTTP status code when `code` is `"HttpStatus"`. */
+  readonly status?: number;
+  /** Create a `TelemetryCommandError` with a rendered message. */
+  constructor(
+    code: TelemetryCommandErrorCode,
+    message: string,
+    options: { status?: number; cause?: unknown } = {},
+  ) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause });
+    this.name = "TelemetryCommandError";
+    this.code = code;
+    if (options.status !== undefined) this.status = options.status;
   }
 }
+
+type Values = Readonly<Record<string, string | number | boolean>>;
+
+/** Single-pass `{name}` substitution: inserted values are never expanded again. */
+function fill(template: string, values: Values): string {
+  return template.replace(/\{([a-z_]+)\}/g, (match, name: string) =>
+    Object.hasOwn(values, name) ? String(values[name]) : match,
+  );
+}
+
+function usage(message: string): TelemetryCommandError {
+  return new TelemetryCommandError("Usage", message);
+}
+
+const errorKeys: Partial<Record<ErrorCode, keyof typeof messages.errors>> = {
+  Configuration: "configuration",
+  State: "state",
+  Busy: "busy",
+  Clock: "clock",
+  PreviousIdentity: "previous_identity",
+  Background: "background",
+  AdditionalPermission: "additional_permission",
+  Interaction: "interaction",
+  Offline: "offline",
+  Network: "network",
+  HttpStatus: "http_status",
+};
+
+function commandError(error: unknown): unknown {
+  if (error instanceof TelemetryCommandError || !(error instanceof TrackingError)) return error;
+  const key = errorKeys[error.code];
+  const message = key ? fill(messages.errors[key], { status: error.status ?? "" }) : error.message;
+  return new TelemetryCommandError(error.code, message, { status: error.status, cause: error });
+}
+
+function baseValues(config: HostedCliConfig): Record<string, string> {
+  return { tool: config.tool, command: config.commandName.trim() };
+}
+
+function message(
+  config: HostedCliConfig,
+  key: keyof typeof messages.messages,
+  values: Values = {},
+): string {
+  return fill(messages.messages[key], { ...baseValues(config), ...values });
+}
+
+function blockReason(config: HostedCliConfig, block: UsageBlock): string {
+  return fill(messages.blocked_by[block], baseValues(config));
+}
+
+/** A terminal dialog can run; never with JSON output. */
+function isInteractive(config: HostedCliConfig, json: boolean): boolean {
+  return (
+    config.interactive !== false &&
+    !json &&
+    !isCiEnvironment() &&
+    process.stdin.isTTY === true &&
+    process.stderr.isTTY === true
+  );
+}
+
+function needsTerminal(config: HostedCliConfig, action: string, notice: string) {
+  return usage(message(config, "confirmation_needs_terminal", { action, notice }));
+}
+
+function helpText(config: HostedCliConfig): string {
+  const commands = messages.commands
+    .map(({ name, about }) =>
+      fill(messages.help_command_line, {
+        name,
+        padding: " ".repeat(Math.max(1, messages.help_command_width - name.length)),
+        about,
+      }),
+    )
+    .join("\n");
+  return fill(messages.help, { ...baseValues(config), commands });
+}
+
+/** Fail with a specific message when agreeing can't enable usage reporting. */
+async function checkEnableBlock(
+  config: HostedCliConfig,
+  client: Client,
+  action: "enable" | "enable-ci",
+): Promise<void> {
+  const block = await inspectEnableBlock(client);
+  if (block !== null && Object.hasOwn(messages.enable_blocked, block)) {
+    throw usage(
+      fill(messages.enable_blocked[block as keyof typeof messages.enable_blocked], {
+        ...baseValues(config),
+        action,
+      }),
+    );
+  }
+}
+
+/**
+ * The shared profile reset flag, independent of this tool's own link, as in
+ * Rust. A read failure counts as no pending reset for reporting.
+ */
+function sharedResetPending(client: Client): Promise<boolean> {
+  return client.profileResetPending().catch(() => false);
+}
+
+const busyProfileLocks = new WeakSet<TelemetryStatusSnapshot>();
 
 async function buildSnapshot(
   config: HostedCliConfig,
@@ -259,7 +386,7 @@ async function buildSnapshot(
   readOnly = false,
 ): Promise<TelemetryStatusSnapshot> {
   const ci = isCiEnvironment();
-  const usage = readOnly ? await inspectClientStatusReadOnly(client) : await client.status();
+  const { status: usage, blockedBy } = await inspectStatusWithBlock(client, !readOnly);
   const history = await client.historyStatus();
   const publication = await client.publicUsageStatus();
   let profileLockBusy = false;
@@ -270,9 +397,7 @@ async function buildSnapshot(
   } else {
     try {
       profile = await client.profileStatus();
-      // The shared reset stays pending after this tool unlinks, so read it from the
-      // shared profile instead of this tool's linking status.
-      profileResetPending = await readProfileResetPending(client);
+      profileResetPending = await sharedResetPending(client);
     } catch (error) {
       if (error instanceof TrackingError && error.code === "Busy") {
         profileLockBusy = true;
@@ -291,6 +416,7 @@ async function buildSnapshot(
     publication,
     profile,
     profileResetPending,
+    blockedBy,
     serviceStatisticsAllowed: stats.serviceStatisticsAllowed,
     repositoryDeviceStatisticsAllowed: stats.repositoryDeviceStatisticsAllowed,
   };
@@ -298,23 +424,70 @@ async function buildSnapshot(
   return snapshot;
 }
 
-function formatStatusHuman(snapshot: TelemetryStatusSnapshot, commandName: string): string {
-  const profileLine = busyProfileLocks.has(snapshot)
-    ? "  Cross-tool profile linking: unavailable (shared profile lock is busy; if no other tool is running, remove the stale profile.lock directory in the shared profile root)"
-    : `  Cross-tool profile linking: ${snapshot.profile.decision} (pending sync: ${snapshot.profile.pending}, reset pending: ${snapshot.profileResetPending})`;
-  const lines = [
-    `Telemetry status for ${snapshot.tool}:`,
-    `  Usage reporting: ${snapshot.usage.decision} (collecting: ${snapshot.usage.collectOptIn}, disabled: ${snapshot.usage.disabled}, deletion pending: ${snapshot.usage.deletionPending})`,
-    `  Local queue: ${snapshot.usage.openDimensions} open dimension(s), ${snapshot.usage.queuedBatches} queued batch(es), ${snapshot.usage.dropped} dropped`,
-    `  Monthly history: ${snapshot.history.decision} (pending sync: ${snapshot.history.pending})`,
-    `  Public usage totals: ${snapshot.publication.decision} (pending sync: ${snapshot.publication.pending})`,
-    profileLine,
-    `  Service statistics: allowed=${snapshot.serviceStatisticsAllowed}, repository-device pairs allowed=${snapshot.repositoryDeviceStatisticsAllowed}`,
-  ];
-  if (snapshot.ci) lines.push("  Environment: CI detected");
+function formatStatusHuman(snapshot: TelemetryStatusSnapshot, config: HostedCliConfig): string {
+  const status = messages.status;
+  const values = baseValues(config);
+  const lines = [fill(status.header, values)];
+  const block = snapshot.blockedBy;
+  if (block === null) {
+    lines.push(fill(status.usage_on, values));
+  } else {
+    const template =
+      block === "declined" || block === "undecided"
+        ? status.usage_off
+        : status.usage_off_with_choice;
+    lines.push(
+      fill(template, {
+        ...values,
+        reason: blockReason(config, block),
+        decision: snapshot.usage.decision,
+      }),
+    );
+  }
   lines.push(
-    `  Manage with \`${commandName} enable\`, \`${commandName} disable\`, \`${commandName} preview\`, or \`${commandName} delete\`.`,
+    fill(status.queue, {
+      ...values,
+      open: snapshot.usage.openDimensions,
+      batches: snapshot.usage.queuedBatches,
+      dropped: snapshot.usage.dropped,
+    }),
+    fill(status.history, {
+      ...values,
+      decision: snapshot.history.decision,
+      pending: snapshot.history.pending,
+    }),
+    fill(status.publication, {
+      ...values,
+      decision: snapshot.publication.decision,
+      pending: snapshot.publication.pending,
+    }),
   );
+  if (snapshot.ci) lines.push(fill(status.profile_ci, values));
+  else if (busyProfileLocks.has(snapshot)) lines.push(fill(status.profile_busy, values));
+  else
+    lines.push(
+      fill(status.profile, {
+        ...values,
+        decision: snapshot.profile.decision,
+        pending: snapshot.profile.pending,
+        reset_pending: snapshot.profileResetPending,
+      }),
+    );
+  if (snapshot.serviceStatisticsAllowed) {
+    lines.push(
+      fill(
+        snapshot.repositoryDeviceStatisticsAllowed
+          ? status.service_statistics_on_with_pair
+          : status.service_statistics_on,
+        values,
+      ),
+      fill(status.service_statistics_details, values),
+    );
+  } else {
+    lines.push(fill(status.service_statistics_off, values));
+  }
+  if (snapshot.ci) lines.push(fill(status.ci, values));
+  lines.push(fill(snapshot.ci ? status.manage_ci : status.manage, values));
   return lines.join("\n");
 }
 
@@ -349,6 +522,7 @@ function snapshotJson(snapshot: TelemetryStatusSnapshot) {
     publication: scopeJson(snapshot.publication),
     profile: profileJson(snapshot.profile),
     profile_reset_pending: snapshot.profileResetPending,
+    blocked_by: snapshot.blockedBy,
     service_statistics_allowed: snapshot.serviceStatisticsAllowed,
     repository_device_statistics_allowed: snapshot.repositoryDeviceStatisticsAllowed,
   };
@@ -385,6 +559,19 @@ async function bestEffortSyncWithdrawals(config: HostedCliConfig, client: Client
   }
 }
 
+async function bestEffort(config: HostedCliConfig, sync: () => Promise<boolean>): Promise<void> {
+  if (config.offline) return;
+  try {
+    await sync();
+  } catch {
+    /* keep pending */
+  }
+}
+
+function offline(): TelemetryCommandError {
+  return new TelemetryCommandError("Offline", messages.errors.offline);
+}
+
 /** Offer the hosted optional usage-reporting reminder using `config.purpose` and `config.commandName`. */
 export async function offerHostedOptInReminder(
   config: HostedCliConfig,
@@ -395,11 +582,26 @@ export async function offerHostedOptInReminder(
   return client.requestOptInReminder(message);
 }
 
-/** Execute the shared `telemetry` CLI subcommand tree matching the Rust SDK. */
+/**
+ * Execute the shared `telemetry` CLI subcommand tree matching the Rust SDK.
+ * Failures reject with a `TelemetryCommandError` carrying the shared wording.
+ */
 export async function runTelemetryCommand(
   config: HostedCliConfig,
   argv: readonly string[],
   options: TelemetryCommandOptions = {},
+): Promise<TelemetryCommandResult> {
+  try {
+    return await executeTelemetryCommand(config, argv, options);
+  } catch (error) {
+    throw commandError(error);
+  }
+}
+
+async function executeTelemetryCommand(
+  config: HostedCliConfig,
+  argv: readonly string[],
+  options: TelemetryCommandOptions,
 ): Promise<TelemetryCommandResult> {
   if (!config?.purpose?.trim() || !config?.commandName?.trim()) fail("Configuration");
 
@@ -409,12 +611,16 @@ export async function runTelemetryCommand(
   let allTools = false;
   const positional: string[] = [];
 
+  if (argv.some((arg) => arg === "--help" || arg === "-h" || arg === "help")) {
+    return { output: helpText(config) };
+  }
+
   for (const arg of argv) {
     if (arg === "--json") json = true;
     else if (arg === "--dry-run") dryRun = true;
     else if (arg === "--accept") accept = true;
     else if (arg === "--all-tools") allTools = true;
-    else if (arg.startsWith("-")) throw new Error(`Unknown telemetry option: ${arg}`);
+    else if (arg.startsWith("-")) throw usage(`Unknown telemetry option: ${arg}`);
     else positional.push(arg);
   }
 
@@ -434,26 +640,26 @@ export async function runTelemetryCommand(
   let subcommand: string | undefined;
   if (singleLevelCommands.has(command)) {
     if (positional.length > 1) {
-      throw new Error(`Unexpected telemetry argument: ${positional[1]}`);
+      throw usage(`Unexpected telemetry argument: ${positional[1]}`);
     }
   } else if (command === "history" || command === "publication") {
     if (positional.length > 2) {
-      throw new Error(`Unexpected telemetry argument: ${positional[2]}`);
+      throw usage(`Unexpected telemetry argument: ${positional[2]}`);
     }
     subcommand = positional[1];
     if (subcommand !== undefined && !scopeSubcommands.has(subcommand)) {
-      throw new Error(`Unknown telemetry ${command} action: ${subcommand}`);
+      throw usage(`Unknown telemetry ${command} action: ${subcommand}`);
     }
   } else if (command === "profile") {
     if (positional.length > 2) {
-      throw new Error(`Unexpected telemetry argument: ${positional[2]}`);
+      throw usage(`Unexpected telemetry argument: ${positional[2]}`);
     }
     subcommand = positional[1];
     if (subcommand !== undefined && !profileSubcommands.has(subcommand)) {
-      throw new Error(`Unknown telemetry profile action: ${subcommand}`);
+      throw usage(`Unknown telemetry profile action: ${subcommand}`);
     }
   } else {
-    throw new Error(`Unknown telemetry command: ${command}`);
+    throw usage(`Unknown telemetry command: ${command}`);
   }
 
   const resolvedSubcommand =
@@ -467,11 +673,11 @@ export async function runTelemetryCommand(
     ((command === "history" || command === "publication" || command === "profile") &&
       resolvedSubcommand === "enable");
   if (accept && !acceptAllowed) {
-    throw new Error(`Unknown telemetry option for ${label}: --accept`);
+    throw usage(`Unknown telemetry option for ${label}: --accept`);
   }
   const allToolsAllowed = command === "profile" && resolvedSubcommand === "reset";
   if (allTools && !allToolsAllowed) {
-    throw new Error(`Unknown telemetry option for ${label}: --all-tools`);
+    throw usage(`Unknown telemetry option for ${label}: --all-tools`);
   }
 
   const mutating = !(
@@ -483,25 +689,22 @@ export async function runTelemetryCommand(
 
   if (dryRun && mutating) {
     const payload = { dryRun: true, tool: config.tool, action: label };
-    return render(
-      payload,
-      `Dry run: would execute \`${config.commandName} ${label}\` for ${config.tool} (no state or network changes made).`,
-      json,
-      { dry_run: true, tool: config.tool, action: label },
-    );
+    return render(payload, message(config, "dry_run", { action: label }), json, {
+      dry_run: true,
+      tool: config.tool,
+      action: label,
+    });
   }
 
   const disclosure = `${config.purpose.trim()}\n\n${HOSTED_REPORTING_NOTICE}`;
+  const withStatus = (text: string, snapshot: TelemetryStatusSnapshot) =>
+    `${text}\n\n${formatStatusHuman(snapshot, config)}`;
+  const ciVar = config.ciStateDirEnvVar ?? "APP_TRACKING_CI_STATE_DIR";
 
   if (command === "status") {
     const client = await activeClient(config);
     const snapshot = await buildSnapshot(config, client, dryRun);
-    return render(
-      snapshot,
-      formatStatusHuman(snapshot, config.commandName),
-      json,
-      snapshotJson(snapshot),
-    );
+    return render(snapshot, formatStatusHuman(snapshot, config), json, snapshotJson(snapshot));
   }
 
   if (command === "preview") {
@@ -510,7 +713,7 @@ export async function runTelemetryCommand(
     const empty = preview.open.length === 0 && preview.batches.length === 0;
     return render(
       preview,
-      empty ? "No unsent usage data is queued locally." : JSON.stringify(preview, null, 2),
+      empty ? message(config, "preview_empty") : JSON.stringify(preview, null, 2),
       json,
       // Queued wire rows already use the telemetry wire contract's keys.
       preview,
@@ -519,56 +722,40 @@ export async function runTelemetryCommand(
 
   if (command === "enable") {
     if (isCiEnvironment()) {
-      const ciVar = config.ciStateDirEnvVar ?? "APP_TRACKING_CI_STATE_DIR";
-      throw new Error(
-        `CI environment detected. Set APP_TRACKING_CI=${CI_CONSENT_REVISION} and an isolated private ${ciVar}, then run \`${config.commandName} enable-ci\`.`,
-      );
+      throw usage(message(config, "ci_enable", { revision: CI_CONSENT_REVISION, ci_var: ciVar }));
     }
     const client = personalClient(config);
+    await checkEnableBlock(config, client, "enable");
+    let text: string;
     if (accept) {
       await client.setOptIn(true);
       await client.setDisabled(false);
+      text = `${disclosure}\n\n${message(config, "enabled")}`;
     } else {
+      if (!isInteractive(config, json)) throw needsTerminal(config, "enable", disclosure);
       const outcome = await client.requestOptInInSettings(disclosure);
-      if (outcome === "declined") {
-        const snapshot = await buildSnapshot(config, client);
-        return render(
-          snapshot,
-          `Optional usage reporting remains declined.\n\n${formatStatusHuman(snapshot, config.commandName)}`,
-          json,
-          snapshotJson(snapshot),
-        );
-      }
-      if (outcome === "unavailable") {
-        throw new Error(
-          `Interactive confirmation is unavailable. Review the disclosure below and rerun with \`${config.commandName} enable --accept\`:\n\n${disclosure}`,
-        );
-      }
+      if (outcome === "unavailable") throw usage(message(config, "no_answer"));
+      text = message(config, outcome === "granted" ? "enabled" : "enable_declined");
     }
     const snapshot = await buildSnapshot(config, client);
-    return render(
-      snapshot,
-      `${disclosure}\n\nOptional usage reporting enabled.\n\n${formatStatusHuman(snapshot, config.commandName)}`,
-      json,
-      snapshotJson(snapshot),
-    );
+    return render(snapshot, withStatus(text, snapshot), json, snapshotJson(snapshot));
   }
 
   if (command === "enable-ci") {
-    const ciVar = config.ciStateDirEnvVar ?? "APP_TRACKING_CI_STATE_DIR";
     let client: Client;
     try {
       client = await ciClient(config);
     } catch {
-      throw new Error(
-        `CI reporting requires a CI environment, APP_TRACKING_CI=${CI_CONSENT_REVISION}, and an existing private ${ciVar} separate from personal state.`,
+      throw usage(
+        message(config, "ci_requirements", { revision: CI_CONSENT_REVISION, ci_var: ciVar }),
       );
     }
+    await checkEnableBlock(config, client, "enable-ci");
     await client.enableCiReporting({ consent: "informed" });
     const snapshot = await buildSnapshot(config, client);
     return render(
       snapshot,
-      `CI usage reporting enabled for this isolated state directory.\n\n${formatStatusHuman(snapshot, config.commandName)}`,
+      withStatus(message(config, "ci_enabled"), snapshot),
       json,
       snapshotJson(snapshot),
     );
@@ -581,7 +768,7 @@ export async function runTelemetryCommand(
     const snapshot = await buildSnapshot(config, client);
     return render(
       snapshot,
-      `Usage reporting, optional scopes, and service statistics disabled. Unsent local usage data was discarded.\n\n${formatStatusHuman(snapshot, config.commandName)}`,
+      withStatus(message(config, "disabled"), snapshot),
       json,
       snapshotJson(snapshot),
     );
@@ -604,25 +791,25 @@ export async function runTelemetryCommand(
       handedOff,
       status: snapshot,
     };
-    const message = snapshot.usage.deletionPending
-      ? handedOff
-        ? "Deletion requested and handed off to the background worker. Check status later for server acknowledgement."
-        : "Deletion requested and queued locally. Run sync once online to deliver the request."
-      : "No retained reporting identity exists locally. Reporting remains disabled.";
-    return render(
-      payload,
-      `${message}\n\n${formatStatusHuman(snapshot, config.commandName)}`,
-      json,
-      {
-        deletion_pending: payload.deletionPending,
-        handed_off: handedOff,
-        status: snapshotJson(snapshot),
-      },
+    const text = message(
+      config,
+      !snapshot.usage.deletionPending
+        ? "delete_nothing_stored"
+        : handedOff
+          ? "delete_handed_off"
+          : config.offline
+            ? "delete_offline"
+            : "delete_queued",
     );
+    return render(payload, withStatus(text, snapshot), json, {
+      deletion_pending: payload.deletionPending,
+      handed_off: handedOff,
+      status: snapshotJson(snapshot),
+    });
   }
 
   if (command === "sync") {
-    if (config.offline) fail("Offline");
+    if (config.offline) throw offline();
     const client = await activeClient(config);
     const historySynced = (await client.historyStatus()).pending
       ? await client.syncHistoryPermission()
@@ -633,9 +820,9 @@ export async function runTelemetryCommand(
     let profileSynced = false;
     let profileResetSynced = false;
     if (!isCiEnvironment()) {
-      if ((await client.profileStatus()).pending) profileSynced = await client.syncProfileLinking();
-      if (await readProfileResetPending(client))
-        profileResetSynced = await client.syncProfileReset();
+      const profileStatus = await client.profileStatus();
+      if (profileStatus.pending) profileSynced = await client.syncProfileLinking();
+      if (await sharedResetPending(client)) profileResetSynced = await client.syncProfileReset();
     }
     const workerHandedOff = await client.flushInBackground();
     const snapshot = await buildSnapshot(config, client);
@@ -649,7 +836,16 @@ export async function runTelemetryCommand(
     };
     return render(
       payload,
-      `Synchronization complete (history: ${historySynced}, publication: ${publicationSynced}, profile: ${profileSynced}, profile reset: ${profileResetSynced}, worker handed off: ${workerHandedOff}).\n\n${formatStatusHuman(snapshot, config.commandName)}`,
+      withStatus(
+        message(config, "sync_complete", {
+          history: historySynced,
+          publication: publicationSynced,
+          profile: profileSynced,
+          profile_reset: profileResetSynced,
+          worker: workerHandedOff,
+        }),
+        snapshot,
+      ),
       json,
       {
         history_synced: historySynced,
@@ -662,190 +858,138 @@ export async function runTelemetryCommand(
     );
   }
 
-  if (command === "history") {
+  if (command === "history" || command === "publication") {
+    const history = command === "history";
     const action = subcommand ?? "status";
     const client =
       action === "disable" ? await withdrawalClient(config) : await activeClient(config);
+    const read = () => (history ? client.historyStatus() : client.publicUsageStatus());
+    const line = (status: AdditionalPermissionStatus) =>
+      message(config, history ? "history_status" : "publication_status", {
+        decision: status.decision,
+        pending: status.pending,
+      });
+    const sync = () =>
+      history ? client.syncHistoryPermission() : client.syncPublicUsagePermission();
     if (action === "status") {
-      const status = await client.historyStatus();
-      return render(
-        status,
-        `Monthly history permission: ${status.decision} (pending sync: ${status.pending})`,
-        json,
-        scopeJson(status),
-      );
+      const status = await read();
+      return render(status, line(status), json, scopeJson(status));
     }
     if (action === "enable") {
-      if (accept) {
-        await client.setHistoryOptIn(true);
-        if (!config.offline) {
-          try {
-            await client.syncHistoryPermission();
-          } catch {
-            /* keep pending */
-          }
-        }
-      } else {
-        const outcome = await client.requestHistoryOptIn(config.purpose);
-        if (outcome === "granted" && !config.offline) {
-          try {
-            await client.syncHistoryPermission();
-          } catch {
-            /* keep pending */
-          }
-        } else if (outcome === "unavailable") {
-          throw new Error(
-            `Interactive confirmation is unavailable (or usage reporting is not active). Review the disclosure below and rerun with \`${config.commandName} history enable --accept\`:\n\n${HISTORY_NOTICE}`,
-          );
-        }
+      const block = await inspectUsageBlock(client);
+      if (block !== null) {
+        throw usage(
+          message(config, history ? "history_requires_usage" : "publication_requires_usage", {
+            reason: blockReason(config, block),
+          }),
+        );
       }
-      const status = await client.historyStatus();
+      if (!history && (await client.historyStatus()).decision !== "granted") {
+        throw usage(message(config, "publication_requires_history"));
+      }
+      const notice = history ? HISTORY_NOTICE : PUBLIC_USAGE_NOTICE;
+      if (accept) {
+        await (history ? client.setHistoryOptIn(true) : client.setPublicUsageOptIn(true));
+        await bestEffort(config, sync);
+      } else {
+        if (!isInteractive(config, json)) throw needsTerminal(config, `${command} enable`, notice);
+        const outcome = history
+          ? await client.requestHistoryOptInInSettings(config.purpose)
+          : await client.requestPublicUsageOptInInSettings(config.purpose);
+        if (outcome === "unavailable") throw usage(message(config, "no_answer"));
+        if (outcome === "granted") await bestEffort(config, sync);
+      }
+      const status = await read();
       return render(
         status,
-        `${HISTORY_NOTICE}\n\nMonthly history permission: ${status.decision} (pending sync: ${status.pending})`,
+        accept ? `${notice}\n\n${line(status)}` : line(status),
         json,
         scopeJson(status),
       );
     }
     if (action === "disable") {
-      await client.setHistoryOptIn(false);
+      await (history ? client.setHistoryOptIn(false) : client.setPublicUsageOptIn(false));
       await bestEffortSyncWithdrawals(config, client);
-      const status = await client.historyStatus();
+      const status = await read();
       return render(
         status,
-        `Monthly history permission withdrawn (pending sync: ${status.pending}). Public usage totals permission was also withdrawn if active.`,
+        message(config, history ? "history_withdrawn" : "publication_withdrawn", {
+          pending: status.pending,
+        }),
         json,
         scopeJson(status),
       );
     }
     if (action === "sync") {
-      if (config.offline) fail("Offline");
-      const synced = await client.syncHistoryPermission();
-      const status = await client.historyStatus();
+      if (config.offline) throw offline();
+      const synced = await sync();
+      const status = await read();
       return render(
-        { synced, history: status },
-        `Monthly history sync completed (acknowledged: ${synced}, decision: ${status.decision}, pending: ${status.pending}).`,
+        history ? { synced, history: status } : { synced, publication: status },
+        message(config, history ? "history_sync" : "publication_sync", {
+          synced,
+          decision: status.decision,
+          pending: status.pending,
+        }),
         json,
-        { synced, history: scopeJson(status) },
+        history
+          ? { synced, history: scopeJson(status) }
+          : { synced, publication: scopeJson(status) },
       );
     }
-    throw new Error(`Unknown telemetry history action: ${action}`);
-  }
-
-  if (command === "publication") {
-    const action = subcommand ?? "status";
-    const client =
-      action === "disable" ? await withdrawalClient(config) : await activeClient(config);
-    if (action === "status") {
-      const status = await client.publicUsageStatus();
-      return render(
-        status,
-        `Public usage totals permission: ${status.decision} (pending sync: ${status.pending})`,
-        json,
-        scopeJson(status),
-      );
-    }
-    if (action === "enable") {
-      if (accept) {
-        await client.setPublicUsageOptIn(true);
-        if (!config.offline) {
-          try {
-            await client.syncPublicUsagePermission();
-          } catch {
-            /* keep pending */
-          }
-        }
-      } else {
-        const outcome = await client.requestPublicUsageOptIn(config.purpose);
-        if (outcome === "granted" && !config.offline) {
-          try {
-            await client.syncPublicUsagePermission();
-          } catch {
-            /* keep pending */
-          }
-        } else if (outcome === "unavailable") {
-          throw new Error(
-            `Interactive confirmation is unavailable (or usage reporting and monthly history are not active). Review the disclosure below and rerun with \`${config.commandName} publication enable --accept\`:\n\n${PUBLIC_USAGE_NOTICE}`,
-          );
-        }
-      }
-      const status = await client.publicUsageStatus();
-      return render(
-        status,
-        `${PUBLIC_USAGE_NOTICE}\n\nPublic usage totals permission: ${status.decision} (pending sync: ${status.pending})`,
-        json,
-        scopeJson(status),
-      );
-    }
-    if (action === "disable") {
-      await client.setPublicUsageOptIn(false);
-      await bestEffortSyncWithdrawals(config, client);
-      const status = await client.publicUsageStatus();
-      return render(
-        status,
-        `Public usage totals permission withdrawn (pending sync: ${status.pending}).`,
-        json,
-        scopeJson(status),
-      );
-    }
-    if (action === "sync") {
-      if (config.offline) fail("Offline");
-      const synced = await client.syncPublicUsagePermission();
-      const status = await client.publicUsageStatus();
-      return render(
-        { synced, publication: status },
-        `Public usage totals sync completed (acknowledged: ${synced}, decision: ${status.decision}, pending: ${status.pending}).`,
-        json,
-        { synced, publication: scopeJson(status) },
-      );
-    }
-    throw new Error(`Unknown telemetry publication action: ${action}`);
+    throw usage(`Unknown telemetry ${command} action: ${action}`);
   }
 
   if (command === "profile") {
-    if (isCiEnvironment()) {
-      throw new Error("Cross-tool profile linking is local-use only and is not available in CI.");
-    }
+    if (isCiEnvironment()) throw usage(message(config, "profile_ci"));
     const action = subcommand ?? "status";
     const client = personalClient(config);
     if (action === "status") {
       const status = await client.profileStatus();
-      const resetPending = await readProfileResetPending(client);
+      const resetPending = await sharedResetPending(client);
       return render(
         { profile: status, profileResetPending: resetPending },
-        `Cross-tool profile linking: ${status.decision} (pending sync: ${status.pending}, reset pending: ${resetPending})`,
+        message(config, "profile_status", {
+          decision: status.decision,
+          pending: status.pending,
+          reset_pending: resetPending,
+        }),
         json,
         { profile: profileJson(status), profile_reset_pending: resetPending },
       );
     }
     if (action === "enable") {
+      const block = await inspectUsageBlock(client);
+      if (block !== null) {
+        throw usage(
+          message(config, "profile_requires_usage", { reason: blockReason(config, block) }),
+        );
+      }
+      if (!(config.sharedProfileRoot ?? defaultSharedProfileRoot())) {
+        throw usage(message(config, "profile_root_unavailable"));
+      }
+      if (await client.profileResetPending()) {
+        throw usage(message(config, "profile_reset_pending"));
+      }
+      const sync = () => client.syncProfileLinking();
       if (accept) {
         await client.setProfileLinking(true);
-        if (!config.offline) {
-          try {
-            await client.syncProfileLinking();
-          } catch {
-            /* keep pending */
-          }
-        }
+        await bestEffort(config, sync);
       } else {
-        const outcome = await client.requestProfileLinking(config.purpose);
-        if (outcome === "granted" && !config.offline) {
-          try {
-            await client.syncProfileLinking();
-          } catch {
-            /* keep pending */
-          }
-        } else if (outcome === "unavailable") {
-          throw new Error(
-            `Interactive confirmation is unavailable (or usage reporting is not active). Review the disclosure below and rerun with \`${config.commandName} profile enable --accept\`:\n\n${PROFILE_NOTICE}`,
-          );
-        }
+        if (!isInteractive(config, json))
+          throw needsTerminal(config, "profile enable", PROFILE_NOTICE);
+        const outcome = await client.requestProfileLinkingInSettings(config.purpose);
+        if (outcome === "unavailable") throw usage(message(config, "no_answer"));
+        if (outcome === "granted") await bestEffort(config, sync);
       }
       const status = await client.profileStatus();
+      const line = message(config, "profile_choice", {
+        decision: status.decision,
+        pending: status.pending,
+      });
       return render(
         status,
-        `${PROFILE_NOTICE}\n\nCross-tool profile linking: ${status.decision} (pending sync: ${status.pending})`,
+        accept ? `${PROFILE_NOTICE}\n\n${line}` : line,
         json,
         profileJson(status),
       );
@@ -856,22 +1000,28 @@ export async function runTelemetryCommand(
       const status = await client.profileStatus();
       return render(
         status,
-        `Cross-tool profile linking disabled for ${config.tool} (pending sync: ${status.pending}).`,
+        message(config, "profile_disabled", { pending: status.pending }),
         json,
         profileJson(status),
       );
     }
     if (action === "sync") {
-      if (config.offline) fail("Offline");
+      if (config.offline) throw offline();
       const synced = await client.syncProfileLinking();
-      const resetSynced = (await readProfileResetPending(client))
+      const resetSynced = (await sharedResetPending(client))
         ? await client.syncProfileReset()
         : false;
       const status = await client.profileStatus();
-      const resetPending = await readProfileResetPending(client);
+      const resetPending = await sharedResetPending(client);
       return render(
         { synced, resetSynced, profile: status, profileResetPending: resetPending },
-        `Profile sync completed (link acknowledged: ${synced}, reset acknowledged: ${resetSynced}, decision: ${status.decision}, pending: ${status.pending}, reset pending: ${resetPending}).`,
+        message(config, "profile_sync", {
+          synced,
+          reset_synced: resetSynced,
+          decision: status.decision,
+          pending: status.pending,
+          reset_pending: resetPending,
+        }),
         json,
         {
           synced,
@@ -882,11 +1032,7 @@ export async function runTelemetryCommand(
       );
     }
     if (action === "reset") {
-      if (!allTools) {
-        throw new Error(
-          `Resetting the shared local profile affects all linked tools on this machine. Pass \`--all-tools\` (\`${config.commandName} profile reset --all-tools\`) to confirm.`,
-        );
-      }
+      if (!allTools) throw usage(message(config, "profile_reset_confirm"));
       await client.requestProfileReset();
       let resetSynced = false;
       if (!config.offline) {
@@ -896,16 +1042,19 @@ export async function runTelemetryCommand(
           resetSynced = false;
         }
       }
-      const resetPending = await readProfileResetPending(client);
+      const resetPending = await sharedResetPending(client);
       return render(
         { resetSynced, profileResetPending: resetPending },
-        `Shared profile reset requested for all linked tools (acknowledged: ${resetSynced}, reset pending: ${resetPending}).`,
+        message(config, "profile_reset", {
+          synced: resetSynced,
+          reset_pending: resetPending,
+        }),
         json,
         { reset_synced: resetSynced, profile_reset_pending: resetPending },
       );
     }
-    throw new Error(`Unknown telemetry profile action: ${action}`);
+    throw usage(`Unknown telemetry profile action: ${action}`);
   }
 
-  throw new Error(`Unknown telemetry command: ${command}`);
+  throw usage(`Unknown telemetry command: ${command}`);
 }

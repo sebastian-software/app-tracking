@@ -10,6 +10,7 @@ for (const name of [
   "worker-retry",
   "consent-prompts",
   "telemetry-command",
+  "telemetry-command-messages",
   "system-context",
   "endpoints",
   "history-policy",

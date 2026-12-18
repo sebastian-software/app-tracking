@@ -1,6 +1,6 @@
 use super::super::Store;
 use super::*;
-use crate::client::OptInDecision;
+use crate::client::{OptInDecision, PermissionOutcome};
 use crate::telemetry::CONSENT_REVISION;
 
 fn reporting(path: &Path, policy: Policy) -> Client {
@@ -599,6 +599,10 @@ fn assert_telemetry_shape(
         "decision" => assert!(
             contract["decisions"].as_array().unwrap().contains(value),
             "{path}: unexpected decision {value}"
+        ),
+        "blocked_by" => assert!(
+            value.is_null() || contract["blocked_by"].as_array().unwrap().contains(value),
+            "{path}: unexpected blocked_by {value}"
         ),
         shape => {
             let expected = contract["shapes"][shape]
@@ -1214,6 +1218,14 @@ fn stale_profile_lock_degrades_telemetry_status_with_recovery_hint() {
             execute_telemetry(&config, TelemetryAction::Status, OutputMode::Json).unwrap();
         let json: serde_json::Value = serde_json::from_str(&json_text).unwrap();
         assert_eq!(json["profile"]["decision"], "undecided");
+        // `profile enable` reports the lock instead of suggesting `--accept`.
+        let enable = execute_telemetry(
+            &config,
+            TelemetryAction::Profile(ProfileAction::Enable { accept: false }),
+            OutputMode::Human,
+        )
+        .unwrap_err();
+        assert_eq!(enable.to_string(), super::messages::error("busy"));
         std::fs::remove_dir(&lock).unwrap();
         return;
     }
@@ -1805,5 +1817,508 @@ fn cli_record_and_complete_clamps_future_retry_deadlines_and_keeps_ordinary_back
             .unwrap();
         assert_eq!(store.state.next_attempt, two_hours);
         assert!(store.state.job.is_none());
+    }
+}
+
+fn message_contract() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "../../../fixtures/telemetry-command-messages.json"
+    ))
+    .unwrap()
+}
+
+const CLEAN_ENVIRONMENT: [&str; 15] = [
+    "CI",
+    "CONTINUOUS_INTEGRATION",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "BUILDKITE",
+    "CIRCLECI",
+    "JENKINS_URL",
+    "TF_BUILD",
+    "DO_NOT_TRACK",
+    "APP_TRACKING_TELEMETRY",
+    "APP_TRACKING_SERVICE_STATISTICS",
+    "APP_TRACKING_CI",
+    "APP_TRACKING_CI_STATE_DIR",
+    "APP_TRACKING_STATE_DIR",
+    "APP_TRACKING_CONSENT",
+];
+
+fn message_case_action(argv: &[&str]) -> (TelemetryAction, OutputMode) {
+    let accept = argv.contains(&"--accept");
+    let mode = if argv.contains(&"--json") {
+        OutputMode::Json
+    } else {
+        OutputMode::Human
+    };
+    let positional: Vec<&str> = argv
+        .iter()
+        .copied()
+        .filter(|arg| !arg.starts_with("--"))
+        .collect();
+    let scope = |sub: &str| match sub {
+        "status" => ScopeAction::Status,
+        "enable" => ScopeAction::Enable { accept },
+        "disable" => ScopeAction::Disable,
+        "sync" => ScopeAction::Sync,
+        other => panic!("unmapped scope action {other}"),
+    };
+    let action = match positional.as_slice() {
+        ["status"] => TelemetryAction::Status,
+        ["enable"] => TelemetryAction::Enable { accept },
+        ["disable"] => TelemetryAction::Disable,
+        ["delete"] => TelemetryAction::Delete,
+        ["sync"] => TelemetryAction::Sync,
+        ["history", sub] => TelemetryAction::History(scope(sub)),
+        ["publication", sub] => TelemetryAction::Publication(scope(sub)),
+        ["profile", "enable"] => TelemetryAction::Profile(ProfileAction::Enable { accept }),
+        other => panic!("unmapped message case argv {other:?}"),
+    };
+    (action, mode)
+}
+
+fn run_message_case(contract: &serde_json::Value, case: &serde_json::Value) {
+    let setup = &contract["case_config"];
+    let text = |key: &str| setup[key].as_str().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config = HostedCliConfig::new(
+        text("tool"),
+        text("version"),
+        text("command"),
+        text("purpose"),
+    )
+    .with_origin("http://127.0.0.1:1")
+    .with_state_root(dir.path().join("state"))
+    .with_shared_profile_root(dir.path().join("profile"))
+    .with_cache_root(dir.path().join("cache"))
+    .with_offline(setup["offline"].as_bool().unwrap())
+    .with_interactive(setup["interactive"].as_bool().unwrap());
+    let disclosure = format!("{}\n\n{}", text("purpose"), hosted_reporting_notice());
+    let placeholders = [
+        ("disclosure", disclosure.as_str()),
+        ("history_notice", crate::client::HISTORY_NOTICE),
+    ];
+    let name = case["name"].as_str().unwrap();
+    for step in case["steps"].as_array().unwrap() {
+        let argv: Vec<&str> = step["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg.as_str().unwrap())
+            .collect();
+        let (action, mode) = message_case_action(&argv);
+        let result = execute_telemetry(&config, action, mode);
+        if let Some(expected) = step["output"].as_str() {
+            let actual = result.unwrap_or_else(|err| panic!("{name}: {argv:?} failed: {err}"));
+            assert_eq!(
+                actual,
+                super::messages::render(expected, &placeholders),
+                "{name}: {argv:?}"
+            );
+        } else if let Some(expected) = step["error"].as_str() {
+            let error = result.expect_err(&format!("{name}: {argv:?} should fail"));
+            assert_eq!(
+                error.to_string(),
+                super::messages::render(expected, &placeholders),
+                "{name}: {argv:?}"
+            );
+        } else {
+            let json: serde_json::Value = serde_json::from_str(
+                &result.unwrap_or_else(|err| panic!("{name}: {argv:?} failed: {err}")),
+            )
+            .unwrap();
+            assert_eq!(json["blocked_by"], step["blocked_by"], "{name}: {argv:?}");
+        }
+    }
+}
+
+#[test]
+fn telemetry_wording_matches_shared_message_cases() {
+    const CASE_ENV: &str = "APP_TRACKING_MESSAGE_CASE";
+    let contract = message_contract();
+    let cases = contract["cases"].as_array().unwrap();
+    if let Some(index) = std::env::var_os(CASE_ENV) {
+        let index: usize = index.to_str().unwrap().parse().unwrap();
+        run_message_case(&contract, &cases[index]);
+        return;
+    }
+    for (index, case) in cases.iter().enumerate() {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "client::cli::tests::telemetry_wording_matches_shared_message_cases",
+        ]);
+        for key in CLEAN_ENVIRONMENT {
+            cmd.env_remove(key);
+        }
+        if let Some(env) = case["env"].as_object() {
+            for (key, value) in env {
+                cmd.env(key, value.as_str().unwrap());
+            }
+        }
+        cmd.env(CASE_ENV, index.to_string());
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "case {}\nstdout:\n{}\nstderr:\n{}",
+            case["name"],
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn every_telemetry_message_template_and_error_renders() {
+    let contract = message_contract();
+    for section in ["messages", "errors", "status"] {
+        for key in contract[section].as_object().unwrap().keys() {
+            let text = match section {
+                "messages" => super::messages::message(key),
+                "errors" => super::messages::error(key),
+                _ => super::messages::status(key),
+            };
+            assert!(!text.is_empty(), "{section}.{key}");
+        }
+    }
+    assert_eq!(
+        TelemetryCommandError::Client(Error::HttpStatus(503)).to_string(),
+        "The reporting service returned HTTP 503. Try again later."
+    );
+    assert_eq!(
+        TelemetryCommandError::Offline.to_string(),
+        TelemetryCommandError::Client(Error::Offline).to_string()
+    );
+    let blocks = contract["blocked_by"].as_object().unwrap();
+    for value in telemetry_contract()["blocked_by"].as_array().unwrap() {
+        assert!(blocks.contains_key(value.as_str().unwrap()), "{value}");
+    }
+}
+
+#[test]
+fn settings_actions_reconsider_declined_additional_scopes() {
+    if !run_in_clean_local_env(
+        "APP_TRACKING_SCOPE_RECONSIDER_TEST",
+        "client::cli::tests::settings_actions_reconsider_declined_additional_scopes",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let config = HostedCliConfig::new("dalo", "1.4.2", "dalo telemetry", "Help.")
+        .with_origin("http://127.0.0.1:1")
+        .with_state_root(dir.path().join("state"))
+        .with_shared_profile_root(dir.path().join("profile"))
+        .with_offline(true);
+    let client = config.reporting_client().unwrap();
+    client.set_opt_in(true).unwrap();
+    let never = |_: &str| -> Result<Option<bool>, Error> { panic!("must not ask") };
+    let yes = |_: &str| -> Result<Option<bool>, Error> { Ok(Some(true)) };
+
+    client.set_history_opt_in(false).unwrap();
+    assert_eq!(
+        client
+            .request_history_with("Help.", false, true, never)
+            .unwrap(),
+        PermissionOutcome::Declined
+    );
+    assert_eq!(
+        client
+            .request_history_with("Help.", true, false, never)
+            .unwrap(),
+        PermissionOutcome::Unavailable
+    );
+    assert_eq!(
+        client
+            .request_history_with("Help.", true, true, yes)
+            .unwrap(),
+        PermissionOutcome::Granted
+    );
+    assert_eq!(
+        client.history_status().unwrap().decision,
+        OptInDecision::Granted
+    );
+
+    client.set_public_usage_opt_in(false).unwrap();
+    assert_eq!(
+        client
+            .request_public_usage_with("Help.", false, true, never)
+            .unwrap(),
+        PermissionOutcome::Declined
+    );
+    assert_eq!(
+        client
+            .request_public_usage_with("Help.", true, true, yes)
+            .unwrap(),
+        PermissionOutcome::Granted
+    );
+
+    client.set_profile_linking_v2(false).unwrap();
+    assert_eq!(
+        client
+            .request_profile_linking_v2_with("Help.", false, true, never)
+            .unwrap(),
+        PermissionOutcome::Declined
+    );
+    assert_eq!(
+        client
+            .request_profile_linking_v2_with("Help.", true, true, yes)
+            .unwrap(),
+        PermissionOutcome::Granted
+    );
+    assert_eq!(
+        client.profile_status_v2().unwrap().decision,
+        OptInDecision::Granted
+    );
+
+    // A shared reset blocks the dialog even when this tool's own choice is a
+    // refusal, whose status doesn't show the reset.
+    client.set_profile_linking_v2(false).unwrap();
+    client.request_profile_reset_v2().unwrap();
+    assert!(client.profile_reset_pending_v2().unwrap());
+    assert!(!client.profile_status_v2().unwrap().reset_pending);
+    assert_eq!(
+        client
+            .request_profile_linking_v2_with("Help.", true, true, never)
+            .unwrap(),
+        PermissionOutcome::Unavailable
+    );
+}
+
+#[test]
+fn profile_commands_report_a_shared_reset_queued_by_another_personal_state() {
+    if !run_in_clean_local_env(
+        "APP_TRACKING_SHARED_RESET_TEST",
+        "client::cli::tests::profile_commands_report_a_shared_reset_queued_by_another_personal_state",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let config = |state: &str| {
+        HostedCliConfig::new("dalo", "1.4.2", "dalo telemetry", "Help.")
+            .with_origin("http://127.0.0.1:1")
+            .with_state_root(dir.path().join(state))
+            .with_shared_profile_root(dir.path().join("shared"))
+            .with_offline(true)
+            .with_interactive(false)
+    };
+    let enable = TelemetryAction::Enable { accept: true };
+    let profile_enable = TelemetryAction::Profile(ProfileAction::Enable { accept: true });
+    let first = config("first");
+    execute_telemetry(&first, enable, OutputMode::Json).unwrap();
+    execute_telemetry(&first, profile_enable, OutputMode::Json).unwrap();
+    execute_telemetry(
+        &first,
+        TelemetryAction::Profile(ProfileAction::Reset { all_tools: true }),
+        OutputMode::Json,
+    )
+    .unwrap();
+    let fresh = config("fresh");
+    execute_telemetry(&fresh, enable, OutputMode::Json).unwrap();
+    for action in [
+        TelemetryAction::Profile(ProfileAction::Status),
+        TelemetryAction::Status,
+    ] {
+        let json: serde_json::Value =
+            serde_json::from_str(&execute_telemetry(&fresh, action, OutputMode::Json).unwrap())
+                .unwrap();
+        assert_eq!(json["profile_reset_pending"], true, "{action:?}");
+    }
+    let error = execute_telemetry(&fresh, profile_enable, OutputMode::Json).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        super::messages::render(
+            super::messages::message("profile_reset_pending"),
+            &[("command", "dalo telemetry")]
+        )
+    );
+}
+
+#[test]
+fn enable_explains_an_expired_identity_behind_a_saved_choice() {
+    if !run_in_clean_local_env(
+        "APP_TRACKING_EXPIRED_ENABLE_TEST",
+        "client::cli::tests::enable_explains_an_expired_identity_behind_a_saved_choice",
+    ) {
+        return;
+    }
+    let expected =
+        super::messages::enable_blocked(UsageBlock::Expired, "dalo telemetry", "enable").unwrap();
+    for decline in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = HostedCliConfig::new("dalo", "1.4.2", "dalo telemetry", "Help.")
+            .with_origin("http://127.0.0.1:1")
+            .with_state_root(dir.path().join("state"))
+            .with_shared_profile_root(dir.path().join("profile"))
+            .with_offline(true)
+            .with_interactive(false);
+        let enable = TelemetryAction::Enable { accept: true };
+        execute_telemetry(&config, enable, OutputMode::Json).unwrap();
+        let client = config.reporting_client().unwrap();
+        {
+            let mut store = Store::open(&client, false).unwrap().unwrap();
+            let identity = store.state.identity.as_mut().unwrap();
+            identity.consented_at = crate::client::now().unwrap() - 91 * 86_400_000;
+            identity.last_accepted_at = identity.consented_at;
+            store.save().unwrap();
+        }
+        if decline {
+            client.set_opt_in(false).unwrap();
+        } else {
+            execute_telemetry(&config, TelemetryAction::Disable, OutputMode::Json).unwrap();
+        }
+        let status: serde_json::Value = serde_json::from_str(
+            &execute_telemetry(&config, TelemetryAction::Status, OutputMode::Json).unwrap(),
+        )
+        .unwrap();
+        assert_ne!(status["blocked_by"], "expired");
+        let error = execute_telemetry(&config, enable, OutputMode::Json).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+    }
+}
+
+#[test]
+fn enable_ci_explains_vetoes() {
+    const ROOT_ENV: &str = "APP_TRACKING_TEST_ENABLE_CI_ROOT";
+    let config = |root: &std::path::Path| {
+        HostedCliConfig::new("dalo", "1.4.2", "dalo telemetry", "Help.")
+            .with_origin("http://127.0.0.1:1")
+            .with_state_root(root.join("state"))
+            .with_ci_state_dir_env_var("DALO_TELEMETRY_CI_STATE")
+            .with_offline(true)
+            .with_interactive(false)
+    };
+    if let Some(root) = std::env::var_os(ROOT_ENV) {
+        let error = execute_telemetry(
+            &config(std::path::Path::new(&root)),
+            TelemetryAction::EnableCi,
+            OutputMode::Human,
+        )
+        .unwrap_err();
+        let expected =
+            super::messages::enable_blocked(UsageBlock::DoNotTrack, "dalo telemetry", "enable-ci")
+                .unwrap();
+        assert_eq!(error.to_string(), expected);
+        assert!(expected.contains("`dalo telemetry enable-ci`"));
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ci_root = dir.path().join("ci");
+    std::fs::create_dir(&ci_root).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&ci_root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", "client::cli::tests::enable_ci_explains_vetoes"]);
+    for key in CLEAN_ENVIRONMENT {
+        cmd.env_remove(key);
+    }
+    cmd.env(ROOT_ENV, dir.path())
+        .env("CI", "1")
+        .env("DO_NOT_TRACK", "1")
+        .env("APP_TRACKING_CI", CONSENT_REVISION)
+        .env("DALO_TELEMETRY_CI_STATE", &ci_root);
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn ci_explanations_win_over_a_missing_state_root() {
+    const GUARD_ENV: &str = "APP_TRACKING_TEST_CI_NO_ROOT";
+    if std::env::var_os(GUARD_ENV).is_some() {
+        let config = HostedCliConfig::new("dalo", "1.4.2", "dalo telemetry", "Help.")
+            .with_origin("http://127.0.0.1:1")
+            .with_offline(true)
+            .with_interactive(false);
+        assert_eq!(config.resolved_state_root(), None);
+        let enable = execute_telemetry(
+            &config,
+            TelemetryAction::Enable { accept: true },
+            OutputMode::Human,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(enable.contains("`dalo telemetry enable-ci`"), "{enable}");
+        let profile = execute_telemetry(
+            &config,
+            TelemetryAction::Profile(ProfileAction::Enable { accept: true }),
+            OutputMode::Human,
+        )
+        .unwrap_err();
+        assert_eq!(profile.to_string(), super::messages::message("profile_ci"));
+        let status =
+            execute_telemetry(&config, TelemetryAction::Status, OutputMode::Human).unwrap_err();
+        assert_eq!(status.to_string(), super::messages::error("state_root"));
+        let sync =
+            execute_telemetry(&config, TelemetryAction::Sync, OutputMode::Human).unwrap_err();
+        assert_eq!(sync.to_string(), super::messages::error("offline"));
+        return;
+    }
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args([
+        "--exact",
+        "client::cli::tests::ci_explanations_win_over_a_missing_state_root",
+    ]);
+    for key in CLEAN_ENVIRONMENT.iter().chain(&[
+        "HOME",
+        "XDG_STATE_HOME",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "USERPROFILE",
+    ]) {
+        cmd.env_remove(key);
+    }
+    cmd.env(GUARD_ENV, "1").env("CI", "1");
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn json_output_never_opens_a_consent_dialog() {
+    let config =
+        HostedCliConfig::new("dalo", "1.4.2", "dalo telemetry", "Help.").with_interactive(true);
+    assert!(!super::telemetry_command::can_prompt(
+        &config,
+        OutputMode::Json
+    ));
+}
+
+#[cfg(feature = "clap")]
+#[test]
+fn clap_help_descriptions_match_shared_command_list() {
+    use clap::{CommandFactory, Parser};
+
+    #[derive(Parser)]
+    struct TestCli {
+        #[command(flatten)]
+        telemetry: TelemetryCommand,
+    }
+
+    let command = TestCli::command();
+    let contract = message_contract();
+    let commands = contract["commands"].as_array().unwrap();
+    assert_eq!(command.get_subcommands().count(), commands.len());
+    for entry in commands {
+        let name = entry["name"].as_str().unwrap();
+        let subcommand = command
+            .find_subcommand(name)
+            .unwrap_or_else(|| panic!("missing subcommand {name}"));
+        assert_eq!(
+            subcommand.get_about().map(ToString::to_string).as_deref(),
+            entry["about"].as_str(),
+            "{name}"
+        );
     }
 }

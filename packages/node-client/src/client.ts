@@ -18,7 +18,7 @@ import {
 } from "./context.ts";
 import { download, downloadSignedWithOffline } from "./download.ts";
 import { withProfile } from "./profile.ts";
-import { reportingVeto, resolvePolicy } from "./policy.ts";
+import { CI_CONSENT_REVISION, reportingVeto, resolvePolicy } from "./policy.ts";
 import {
   formatAdditionalPrompt,
   formatUsageReportingPrompt,
@@ -70,6 +70,7 @@ import {
   type SignedResource,
   type Status,
   type AdditionalPermissionStatus,
+  type UsageBlock,
 } from "./types.ts";
 
 const WORKER_ENV_ALLOWLIST = [
@@ -158,6 +159,9 @@ const personalStateOptions = new WeakSet<ClientOptions>();
 interface ReadOnlyInspector {
   status(waitForLock?: boolean): Promise<Status>;
   preview(): Promise<{ open: unknown[]; batches: unknown[] }>;
+  usageBlock(): Promise<UsageBlock | null>;
+  statusWithBlock(persist: boolean): Promise<{ status: Status; blockedBy: UsageBlock | null }>;
+  enableBlock(): Promise<UsageBlock | null>;
 }
 const readOnlyInspectors = new WeakMap<Client, ReadOnlyInspector>();
 
@@ -166,6 +170,34 @@ export function inspectClientStatusReadOnly(client: Client, waitForLock = false)
   const inspector = readOnlyInspectors.get(client);
   if (!inspector) fail("State");
   return inspector.status(waitForLock);
+}
+
+/** @internal Explain why opt-in usage reporting is not collecting, without writing state. */
+export function inspectUsageBlock(client: Client): Promise<UsageBlock | null> {
+  const inspector = readOnlyInspectors.get(client);
+  if (!inspector) fail("State");
+  return inspector.usageBlock();
+}
+
+/** @internal Read status and its block reason from one state snapshot, so they agree. */
+export function inspectStatusWithBlock(
+  client: Client,
+  persist: boolean,
+): Promise<{ status: Status; blockedBy: UsageBlock | null }> {
+  const inspector = readOnlyInspectors.get(client);
+  if (!inspector) fail("State");
+  return inspector.statusWithBlock(persist);
+}
+
+/**
+ * @internal The block an explicit enable can't lift by agreeing. Unlike the
+ * status reason, an expired identity wins over a saved refusal or disable,
+ * because a new grant needs the old identity deleted first.
+ */
+export function inspectEnableBlock(client: Client): Promise<UsageBlock | null> {
+  const inspector = readOnlyInspectors.get(client);
+  if (!inspector) fail("State");
+  return inspector.enableBlock();
 }
 
 /** @internal Inspect queued payloads without writing, pruning, or discarding state on disk. */
@@ -280,6 +312,52 @@ export class Client {
     readOnlyInspectors.set(this, {
       status: (waitForLock = false) => this.#statusWithSave(false, waitForLock),
       preview: () => this.#previewWithSave(false),
+      usageBlock: () =>
+        this.#queue(() =>
+          this.#state(false, (state) => this.#usageBlock(state), false, false, true),
+        ),
+      statusWithBlock: (persist) =>
+        this.#queue(() =>
+          this.#state(
+            false,
+            (stored) => {
+              const state = this.#inspect(stored);
+              const blockedBy = this.#usageBlock(state);
+              // One eligibility decision, so a clock tick can't split the two.
+              return {
+                status: { ...this.#statusOf(state), collectOptIn: blockedBy === null },
+                blockedBy,
+              };
+            },
+            false,
+            false,
+            !persist,
+          ),
+        ),
+      enableBlock: () =>
+        this.#queue(() =>
+          this.#state(
+            false,
+            (state) => {
+              const block = this.#usageBlock(state);
+              if (
+                block === "deletion_pending" ||
+                block === "do_not_track" ||
+                block === "environment" ||
+                block === "host_setting"
+              )
+                return block;
+              const id = state?.identity;
+              const at = now();
+              if (id && at - Math.min(Math.max(id.consentedAt, id.lastAcceptedAt), at) >= 90 * DAY)
+                return "expired";
+              return block;
+            },
+            false,
+            false,
+            true,
+          ),
+        ),
     });
     vetoedObservers.set(this, () => this.#observeVetoed());
   }
@@ -313,6 +391,24 @@ export class Client {
       id !== null &&
       at - Math.min(Math.max(id.consentedAt, id.lastAcceptedAt), at) < 90 * DAY
     );
+  }
+  #usageBlock(state: State | undefined): UsageBlock | null {
+    if (state && this.#allowed(state)) return null;
+    const policy = this.#options.policy!;
+    if (state?.deleting) return "deletion_pending";
+    if (policy.doNotTrack) return "do_not_track";
+    if (policy.telemetry !== undefined && policy.telemetry !== "on") return "environment";
+    if (policy.hostDisabled) return "host_setting";
+    if (policy.ci && (!policy.isolatedCiState || policy.ciRevision !== CI_CONSENT_REVISION))
+      return "ci_authorization";
+    if (state?.disabled) return "disabled";
+    if (state?.optIn === false) return "declined";
+    if (!state || state.optIn !== true) return "undecided";
+    const id = state.identity;
+    const at = now();
+    if (id && at - Math.min(Math.max(id.consentedAt, id.lastAcceptedAt), at) >= 90 * DAY)
+      return "expired";
+    return "consent_outdated";
   }
   #queue<T>(operation: () => Promise<T>): Promise<T> {
     if (this.#pending >= 256) return Promise.reject(new TrackingError("Busy"));
@@ -815,6 +911,7 @@ ${HOSTED_REPORTING_NOTICE}`);
   async #requestAdditional(
     kind: "history" | "publicUsage",
     reason: string,
+    reconsider = false,
   ): Promise<PermissionOutcome> {
     if (!validReason(reason)) fail("Configuration");
     const saved = await this.#queue(() =>
@@ -825,7 +922,9 @@ ${HOSTED_REPORTING_NOTICE}`);
         const answer: PermissionOutcome | undefined = !choice
           ? undefined
           : !choice.enabled
-            ? "declined"
+            ? reconsider
+              ? undefined
+              : "declined"
             : choice.revision === this.#revision(kind) &&
                 (choice.confirmed || Math.max(0, now() - choice.changedAt) < 90 * DAY)
               ? "granted"
@@ -870,6 +969,14 @@ ${HOSTED_REPORTING_NOTICE}`);
   /** Prompt separately in an interactive terminal for optional public monthly usage totals. */
   requestPublicUsageOptIn(reason: string): Promise<PermissionOutcome> {
     return this.#requestAdditional("publicUsage", reason);
+  }
+  /** Ask again from an explicit settings action: a saved refusal of monthly history is reconsidered with a fresh terminal answer. */
+  requestHistoryOptInInSettings(reason: string): Promise<PermissionOutcome> {
+    return this.#requestAdditional("history", reason, true);
+  }
+  /** Ask again from an explicit settings action: a saved refusal of public usage totals is reconsidered with a fresh terminal answer. */
+  requestPublicUsageOptInInSettings(reason: string): Promise<PermissionOutcome> {
+    return this.#requestAdditional("publicUsage", reason, true);
   }
   #syncAdditional(kind: "history" | "publicUsage"): Promise<boolean> {
     return this.#queue(async () => {
@@ -1066,7 +1173,14 @@ ${HOSTED_REPORTING_NOTICE}`);
     });
   }
   /** Prompt separately in an interactive terminal for optional local cross-tool profile linking. */
-  async requestProfileLinking(reason: string): Promise<PermissionOutcome> {
+  requestProfileLinking(reason: string): Promise<PermissionOutcome> {
+    return this.#requestProfileLinking(reason, false);
+  }
+  /** Ask again from an explicit settings action: a saved refusal of profile linking is reconsidered with a fresh terminal answer. */
+  requestProfileLinkingInSettings(reason: string): Promise<PermissionOutcome> {
+    return this.#requestProfileLinking(reason, true);
+  }
+  async #requestProfileLinking(reason: string, reconsider: boolean): Promise<PermissionOutcome> {
     if (!validReason(reason)) fail("Configuration");
     if (
       this.#options.policy!.ci ||
@@ -1083,9 +1197,11 @@ ${HOSTED_REPORTING_NOTICE}`);
     );
     if (!saved.allowed) return "unavailable";
     const status = await this.profileStatus();
-    if (status.decision === "declined" || status.decision === "granted") return status.decision;
+    if (status.decision === "granted" || (status.decision === "declined" && !reconsider))
+      return status.decision;
     if (
       status.resetPending ||
+      (await this.profileResetPending()) ||
       this.#options.interaction === "never" ||
       !process.stdin.isTTY ||
       !process.stderr.isTTY

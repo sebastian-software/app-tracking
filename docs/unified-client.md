@@ -101,7 +101,8 @@ collected or converted into consent. The usual metric/system/project disclosure
 remains visible before the reporting choice.
 
 The choices are `yes` (explicit grant), `later` (default; grants no new permission),
-and `never` (saved refusal). `no` also means never. Grants, existing refusals,
+and `never` (saved refusal). Because `no` could mean `later` or `never`, the
+dialog asks again instead of guessing. Grants, existing refusals,
 and withdrawals are not asked again. Global disable, pending deletion, CI,
 workers, nonterminal stdin/stderr, and `Interaction::Never` prevent a new dialog.
 Reminder delays are 1, 3, 7, 14, 30, and 90 elapsed days, then the sequence

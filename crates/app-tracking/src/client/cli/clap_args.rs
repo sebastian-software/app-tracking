@@ -15,10 +15,11 @@ pub struct TelemetryCommand {
     pub action: Option<TelemetrySubcommand>,
 }
 
-/// Top-level `telemetry` subcommands.
+/// Top-level `telemetry` subcommands. Their descriptions match the `commands`
+/// list in `contracts/telemetry-command-messages.json`, which the Node.js help uses.
 #[derive(Debug, Clone, Subcommand)]
 pub enum TelemetrySubcommand {
-    /// Inspect current usage reporting, additional permissions, and service statistics.
+    /// Inspect usage reporting, optional permissions, and update-check statistics.
     Status,
     /// Preview locally queued unsent usage data (credentials omitted).
     Preview,
@@ -30,7 +31,7 @@ pub enum TelemetrySubcommand {
     },
     /// Enable CI usage reporting for an isolated per-job CI state directory.
     EnableCi,
-    /// Disable usage reporting, optional scopes, and service statistics.
+    /// Disable usage reporting, optional scopes, and update-check statistics.
     Disable,
     /// Stop collection and request authenticated deletion of retained server data.
     Delete,

@@ -1152,6 +1152,73 @@ test("concurrent refusal wins over an interactive affirmative answer", async () 
   }
 });
 
+test("settings requests ask again after a saved refusal of an additional scope", async () => {
+  const stateRoot = join(await fs.mkdtemp(join(fixture, "prompt-reconsider-")), "private");
+  const options = {
+    origin: "http://127.0.0.1:1",
+    stateRoot,
+    tool: "ferriki",
+    version: "1.2.3",
+    interaction: "terminal",
+  };
+  const c = await client(options);
+  await c.setOptIn(true);
+  await c.setHistoryOptIn(false);
+  const ask = async (method, input) => {
+    const script = `Object.defineProperty(process.stdin,'isTTY',{value:true});Object.defineProperty(process.stderr,'isTTY',{value:true});const {Client}=require(${JSON.stringify(installed)});new Client(${JSON.stringify(options)}).${method}('Settings').then(v=>console.log(v)).catch(e=>{console.error(e);process.exitCode=1});`;
+    const child = spawn(process.execPath, ["-e", script], { stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    child.stdin.end(input);
+    const [code] = await once(child, "exit");
+    assert.equal(code, 0, stderr);
+    return { outcome: stdout.trim(), prompted: stderr.includes("Allow monthly summaries? [y/N]") };
+  };
+  assert.deepEqual(await ask("requestHistoryOptIn", "y\n"), {
+    outcome: "declined",
+    prompted: false,
+  });
+  assert.equal((await c.historyStatus()).decision, "declined");
+  assert.deepEqual(await ask("requestHistoryOptInInSettings", "y\n"), {
+    outcome: "granted",
+    prompted: true,
+  });
+  assert.equal((await c.historyStatus()).decision, "granted");
+});
+
+test("profile settings requests don't ask while a shared reset is pending", async () => {
+  const root = await fs.mkdtemp(join(fixture, "prompt-profile-reset-"));
+  const options = {
+    origin: "http://127.0.0.1:1",
+    stateRoot: join(root, "private"),
+    sharedProfileRoot: join(root, "shared"),
+    tool: "ferriki",
+    version: "1.2.3",
+    interaction: "terminal",
+    policy: { offline: true },
+  };
+  const c = await client(options);
+  await c.setOptIn(true);
+  await c.setProfileLinking(true);
+  await c.setProfileLinking(false);
+  await c.requestProfileReset();
+  assert.equal(await c.profileResetPending(), true);
+  assert.equal((await c.profileStatus()).resetPending, false);
+  const script = `Object.defineProperty(process.stdin,'isTTY',{value:true});Object.defineProperty(process.stderr,'isTTY',{value:true});const {Client}=require(${JSON.stringify(installed)});new Client(${JSON.stringify(options)}).requestProfileLinkingInSettings('Settings').then(v=>console.log(v)).catch(e=>{console.error(e);process.exitCode=1});`;
+  const child = spawn(process.execPath, ["-e", script], { stdio: ["pipe", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk) => (stdout += chunk));
+  child.stderr.on("data", (chunk) => (stderr += chunk));
+  child.stdin.end("y\n");
+  const [code] = await once(child, "exit");
+  assert.equal(code, 0, stderr);
+  assert.equal(stdout.trim(), "unavailable");
+  assert.ok(!stderr.includes("Allow profile linking?"), stderr);
+});
+
 test("concurrent publication refusal wins over an interactive affirmative answer", async () => {
   const stateRoot = join(await fs.mkdtemp(join(fixture, "prompt-extra-")), "private");
   const options = {
@@ -1384,8 +1451,9 @@ test(
         else assert.equal(code, 0, prompt);
         return { output, prompt };
       }
-      for (const answer of ["never\n", "no\n"]) {
-        const root = join(fixture, `reminder-${answer.trim()}`);
+      // "no" is ambiguous between later and never, so it asks again before declining.
+      for (const answer of ["never\n", "no\nnever\n"]) {
+        const root = join(fixture, `reminder-${answer.trim().split("\n")[0]}`);
         const first = await run(root, answer);
         assert.equal(first.output, "declined");
         assert.match(first.prompt, /Is ferriki working well for you\?/);
@@ -3503,6 +3571,7 @@ function assertTelemetryShape(value, kind, path) {
     integer: (v) => Number.isInteger(v) && v >= 0,
     string: (v) => typeof v === "string",
     decision: (v) => telemetryCommandContract.decisions.includes(v),
+    blocked_by: (v) => v === null || telemetryCommandContract.blocked_by.includes(v),
   }[kind];
   if (scalar) {
     assert.ok(scalar(value), `${path}: expected ${kind}, got ${JSON.stringify(value)}`);
@@ -3631,6 +3700,368 @@ test("Node telemetry sync retries a shared-profile reset after this tool unlinke
     assert.equal((await run(true, ["profile", "status"])).profile_reset_pending, false);
   } finally {
     await service.close();
+  }
+});
+
+const telemetryMessagesContract = require("../../../contracts/telemetry-command-messages.json");
+
+const telemetryCaseEnvKeys = [
+  "CI",
+  "CONTINUOUS_INTEGRATION",
+  "GITHUB_ACTIONS",
+  "GITLAB_CI",
+  "BUILDKITE",
+  "CIRCLECI",
+  "JENKINS_URL",
+  "TF_BUILD",
+  "DO_NOT_TRACK",
+  "APP_TRACKING_TELEMETRY",
+  "APP_TRACKING_SERVICE_STATISTICS",
+  "APP_TRACKING_CI",
+  "APP_TRACKING_CI_STATE_DIR",
+  "APP_TRACKING_STATE_DIR",
+  "APP_TRACKING_CONSENT",
+];
+
+test("Node runTelemetryCommand wording matches the shared message cases", async () => {
+  const {
+    runTelemetryCommand,
+    TelemetryCommandError,
+    HOSTED_REPORTING_NOTICE,
+    HISTORY_NOTICE,
+  } = require(installed);
+  const caseConfig = telemetryMessagesContract.case_config;
+  const placeholders = {
+    disclosure: `${caseConfig.purpose}\n\n${HOSTED_REPORTING_NOTICE}`,
+    history_notice: HISTORY_NOTICE,
+  };
+  const expand = (text) =>
+    text.replace(/\{(disclosure|history_notice)\}/g, (_, name) => placeholders[name]);
+  const saved = Object.fromEntries(telemetryCaseEnvKeys.map((key) => [key, process.env[key]]));
+  try {
+    for (const c of telemetryMessagesContract.cases) {
+      for (const key of telemetryCaseEnvKeys) delete process.env[key];
+      Object.assign(process.env, c.env ?? {});
+      const root = await fs.mkdtemp(join(fixture, "telemetry-messages-"));
+      const config = {
+        tool: caseConfig.tool,
+        version: caseConfig.version,
+        commandName: caseConfig.command,
+        purpose: caseConfig.purpose,
+        origin: "http://127.0.0.1:1",
+        stateRoot: join(root, "state"),
+        sharedProfileRoot: join(root, "profile"),
+        offline: caseConfig.offline,
+        interactive: caseConfig.interactive,
+      };
+      for (const step of c.steps) {
+        const label = `${c.name}: ${step.argv.join(" ")}`;
+        if (step.error !== undefined) {
+          await assert.rejects(runTelemetryCommand(config, step.argv), (error) => {
+            assert.ok(error instanceof TelemetryCommandError, label);
+            assert.equal(error.message, expand(step.error), label);
+            return true;
+          });
+          continue;
+        }
+        const result = await runTelemetryCommand(config, step.argv);
+        if (step.output !== undefined) assert.equal(result.output, expand(step.output), label);
+        if (step.blocked_by !== undefined)
+          assert.equal(JSON.parse(result.output).blocked_by, step.blocked_by, label);
+      }
+    }
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test("Node runTelemetryCommand prints shared help and maps library errors", async () => {
+  const { runTelemetryCommand, TelemetryCommandError } = require(installed);
+  const root = await fs.mkdtemp(join(fixture, "telemetry-help-"));
+  const config = {
+    tool: "dalo",
+    version: "1.4.2",
+    commandName: "dalo telemetry",
+    purpose: "Help prioritize Dalo commands.",
+    origin: "http://127.0.0.1:1",
+    stateRoot: join(root, "state"),
+    sharedProfileRoot: join(root, "profile"),
+    offline: true,
+    interactive: false,
+  };
+  for (const argv of [["help"], ["--help"], ["-h"], ["history", "--help"]]) {
+    const result = await runTelemetryCommand(config, argv);
+    assert.ok(result.output.startsWith("Manage optional usage reporting for dalo.\n"));
+    assert.ok(result.output.includes("Usage: dalo telemetry [COMMAND] [OPTIONS]"));
+    for (const { name, about } of telemetryMessagesContract.commands)
+      assert.ok(result.output.includes(`  ${name}`.padEnd(16) + about), name);
+    assert.equal(result.json, undefined);
+  }
+  await assert.rejects(fs.stat(join(root, "state")), { code: "ENOENT" });
+  await assert.rejects(runTelemetryCommand(config, ["history", "sync"]), (error) => {
+    assert.ok(error instanceof TelemetryCommandError);
+    assert.equal(error.code, "Offline");
+    assert.equal(error.message, telemetryMessagesContract.errors.offline);
+    return true;
+  });
+  await assert.rejects(runTelemetryCommand(config, ["--bogus"]), (error) => {
+    assert.ok(error instanceof TelemetryCommandError);
+    assert.equal(error.code, "Usage");
+    return true;
+  });
+});
+
+async function withTelemetryEnv(env, action) {
+  const keys = [...new Set([...telemetryCaseEnvKeys, ...Object.keys(env)])];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    for (const key of keys) delete process.env[key];
+    Object.assign(process.env, env);
+    return await action();
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+test("Node enable explains an expired identity behind a saved disable or decline", async () => {
+  const { runTelemetryCommand, Client } = require(installed);
+  const expected = telemetryMessagesContract.enable_blocked.expired.replaceAll(
+    "{command}",
+    "dalo telemetry",
+  );
+  await withTelemetryEnv({}, async () => {
+    for (const decline of [false, true]) {
+      const root = await fs.mkdtemp(join(fixture, "telemetry-expired-"));
+      const config = {
+        tool: "dalo",
+        version: "1.4.2",
+        commandName: "dalo telemetry",
+        purpose: "Help.",
+        origin: "http://127.0.0.1:1",
+        stateRoot: join(root, "state"),
+        sharedProfileRoot: join(root, "profile"),
+        offline: true,
+        interactive: false,
+      };
+      await runTelemetryCommand(config, ["enable", "--accept", "--json"]);
+      const path = join(
+        config.stateRoot,
+        createHash("sha256").update(config.origin).digest("hex"),
+        "dalo",
+        "node-events-v1",
+        "state.json",
+      );
+      const state = JSON.parse(await fs.readFile(path, "utf8"));
+      state.identity.consentedAt = Date.now() - 91 * 86400000;
+      state.identity.lastAcceptedAt = state.identity.consentedAt;
+      await fs.writeFile(path, JSON.stringify(state), { mode: 0o600 });
+      if (decline) {
+        await new Client({
+          origin: config.origin,
+          stateRoot: config.stateRoot,
+          tool: "dalo",
+          version: "1.4.2",
+          interaction: "never",
+          policy: { offline: true },
+        }).setOptIn(false);
+      } else {
+        await runTelemetryCommand(config, ["disable", "--json"]);
+      }
+      const status = await runTelemetryCommand(config, ["status", "--json"]);
+      assert.notEqual(JSON.parse(status.output).blocked_by, "expired");
+      await assert.rejects(runTelemetryCommand(config, ["enable", "--accept", "--json"]), {
+        message: expected,
+      });
+    }
+  });
+});
+
+test("Node enable-ci explains vetoes instead of a configuration error", async () => {
+  const { runTelemetryCommand } = require(installed);
+  const root = await fs.mkdtemp(join(fixture, "telemetry-enable-ci-"));
+  const ciRoot = join(root, "ci");
+  await fs.mkdir(ciRoot, { mode: 0o700 });
+  if (process.platform !== "win32") await fs.chmod(ciRoot, 0o700);
+  const expected = telemetryMessagesContract.enable_blocked.do_not_track
+    .replaceAll("{command}", "dalo telemetry")
+    .replaceAll("{action}", "enable-ci");
+  await withTelemetryEnv(
+    {
+      CI: "1",
+      DO_NOT_TRACK: "1",
+      APP_TRACKING_CI: "telemetry-v1",
+      DALO_TELEMETRY_CI_STATE: ciRoot,
+    },
+    () =>
+      assert.rejects(
+        runTelemetryCommand(
+          {
+            tool: "dalo",
+            version: "1.4.2",
+            commandName: "dalo telemetry",
+            purpose: "Help.",
+            origin: "http://127.0.0.1:1",
+            stateRoot: join(root, "state"),
+            ciStateDirEnvVar: "DALO_TELEMETRY_CI_STATE",
+            offline: true,
+            interactive: false,
+          },
+          ["enable-ci"],
+        ),
+        { message: expected },
+      ),
+  );
+  assert.ok(expected.includes("`dalo telemetry enable-ci`"));
+});
+
+test("Node CI and offline explanations win over a missing state root", async () => {
+  const { runTelemetryCommand } = require(installed);
+  const config = {
+    tool: "dalo",
+    version: "1.4.2",
+    commandName: "dalo telemetry",
+    purpose: "Help.",
+    origin: "http://127.0.0.1:1",
+    offline: true,
+    interactive: false,
+  };
+  const noRoot = Object.fromEntries(
+    ["HOME", "XDG_STATE_HOME", "LOCALAPPDATA", "APPDATA", "USERPROFILE"].map((key) => [
+      key,
+      undefined,
+    ]),
+  );
+  await withTelemetryEnv({ ...noRoot, CI: "1" }, async () => {
+    for (const key of Object.keys(noRoot)) delete process.env[key];
+    await assert.rejects(runTelemetryCommand(config, ["enable", "--accept"]), (error) => {
+      assert.ok(error.message.includes("`dalo telemetry enable-ci`"), error.message);
+      return true;
+    });
+    await assert.rejects(runTelemetryCommand(config, ["profile", "enable", "--accept"]), {
+      message: telemetryMessagesContract.messages.profile_ci,
+    });
+    await assert.rejects(runTelemetryCommand(config, ["status"]), {
+      message: telemetryMessagesContract.errors.state_root,
+    });
+    await assert.rejects(runTelemetryCommand(config, ["sync"]), {
+      message: telemetryMessagesContract.errors.offline,
+    });
+  });
+});
+
+test("Node profile commands report a shared reset queued by another personal state", async () => {
+  const { runTelemetryCommand } = require(installed);
+  const root = await fs.mkdtemp(join(fixture, "telemetry-shared-reset-"));
+  const config = (state) => ({
+    tool: "dalo",
+    version: "1.4.2",
+    commandName: "dalo telemetry",
+    purpose: "Help.",
+    origin: "http://127.0.0.1:1",
+    stateRoot: join(root, state),
+    sharedProfileRoot: join(root, "shared"),
+    offline: true,
+    interactive: false,
+  });
+  await withTelemetryEnv({}, async () => {
+    const first = config("first");
+    await runTelemetryCommand(first, ["enable", "--accept"]);
+    await runTelemetryCommand(first, ["profile", "enable", "--accept"]);
+    await runTelemetryCommand(first, ["profile", "reset", "--all-tools"]);
+    const fresh = config("fresh");
+    await runTelemetryCommand(fresh, ["enable", "--accept"]);
+    const profile = await runTelemetryCommand(fresh, ["profile", "status", "--json"]);
+    assert.equal(JSON.parse(profile.output).profile_reset_pending, true);
+    const status = await runTelemetryCommand(fresh, ["status", "--json"]);
+    assert.equal(JSON.parse(status.output).profile_reset_pending, true);
+    await assert.rejects(runTelemetryCommand(fresh, ["profile", "enable", "--accept"]), {
+      message: telemetryMessagesContract.messages.profile_reset_pending.replaceAll(
+        "{command}",
+        "dalo telemetry",
+      ),
+    });
+  });
+});
+
+test("Node profile enable reports a stale profile lock instead of suggesting --accept", async () => {
+  const { runTelemetryCommand } = require(installed);
+  const root = await fs.mkdtemp(join(fixture, "telemetry-profile-lock-"));
+  const config = {
+    tool: "dalo",
+    version: "1.4.2",
+    commandName: "dalo telemetry",
+    purpose: "Help.",
+    origin: "http://127.0.0.1:1",
+    stateRoot: join(root, "state"),
+    sharedProfileRoot: join(root, "shared"),
+    offline: true,
+    interactive: false,
+  };
+  await withTelemetryEnv({}, async () => {
+    await runTelemetryCommand(config, ["enable", "--accept"]);
+    await runTelemetryCommand(config, ["profile", "enable", "--accept"]);
+    const lock = join(
+      config.sharedProfileRoot,
+      "profiles-v2",
+      createHash("sha256").update(config.origin).digest("hex"),
+      "profile.lock",
+    );
+    await fs.mkdir(lock);
+    try {
+      await assert.rejects(runTelemetryCommand(config, ["profile", "enable"]), {
+        message: telemetryMessagesContract.errors.busy,
+      });
+    } finally {
+      await fs.rmdir(lock);
+    }
+  });
+});
+
+test("Node runTelemetryCommand never opens a consent dialog for JSON output", async () => {
+  const root = await fs.mkdtemp(join(fixture, "telemetry-json-tty-"));
+  const config = {
+    tool: "dalo",
+    version: "1.4.2",
+    commandName: "dalo telemetry",
+    purpose: "Help.",
+    origin: "http://127.0.0.1:1",
+    stateRoot: join(root, "state"),
+    sharedProfileRoot: join(root, "profile"),
+    offline: true,
+    interactive: true,
+  };
+  const { runTelemetryCommand } = require(installed);
+  const env = { ...process.env };
+  for (const key of telemetryCaseEnvKeys) delete env[key];
+  for (const argv of [
+    ["enable", "--json"],
+    ["history", "enable", "--json"],
+    ["publication", "enable", "--json"],
+    ["profile", "enable", "--json"],
+  ]) {
+    // Scopes need their prerequisites before they ask.
+    const prerequisites = { history: ["enable"], publication: ["enable", "history enable"] };
+    for (const step of prerequisites[argv[0]] ?? (argv[0] === "enable" ? [] : ["enable"]))
+      await withTelemetryEnv({}, () =>
+        runTelemetryCommand({ ...config, interactive: false }, [
+          ...step.split(" "),
+          "--accept",
+          "--json",
+        ]),
+      );
+    const script = `Object.defineProperty(process.stdin,'isTTY',{value:true});Object.defineProperty(process.stderr,'isTTY',{value:true});const {runTelemetryCommand}=require(${JSON.stringify(installed)});runTelemetryCommand(${JSON.stringify(config)},${JSON.stringify(argv)}).then(()=>{console.log('unexpected success');process.exitCode=1}).catch(e=>console.log(e.message.split('\\n')[0]));`;
+    const output = execFileSync(process.execPath, ["-e", script], {
+      env,
+      input: "y\n",
+      encoding: "utf8",
+    });
+    assert.match(output, /^Confirmation needs an interactive terminal\./, argv.join(" "));
   }
 });
 

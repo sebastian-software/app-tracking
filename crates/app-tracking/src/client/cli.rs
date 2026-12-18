@@ -3,6 +3,7 @@
 
 #[cfg(feature = "clap")]
 mod clap_args;
+mod messages;
 mod telemetry_command;
 
 use super::{
@@ -13,6 +14,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 use std::{env, fs, io};
 
+pub use super::UsageBlock;
 pub use super::hosted::{
     hosted_reporting_notice, hosted_reporting_origin, hosted_reporting_reminder_message,
     hosted_reporting_reminder_template,

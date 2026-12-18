@@ -90,8 +90,26 @@ Deleting an installation that the server never registered keeps tool,
 installation ID, credential hash, and deletion time for 14 days, so a delayed
 first upload cannot register it afterward. See the
 [retention table](telemetry-retention.md#data-lifetime) and
-[event deletion](event-batches.md#deletion-and-retention). This `telemetry-v1`
-disclosure text is unchanged.
+[event deletion](event-batches.md#deletion-and-retention). This record doesn't
+change what the `telemetry-v1` disclosure covers.
+
+The hosted in-tool notice (`contracts/hosted-reporting-notice.json`) is the
+shorter form that both SDKs show. It also explains the separate update-check
+statistics and their opt-outs, as required above.
+
+### Disclosure text changes and the consent revision
+
+`telemetry-v1` identifies what a grant covers: the reported fields, purposes,
+recipients, and retention. It isn't a hash of the notice text. A wording change
+that only clarifies or completes the description of processing the revision
+already covers keeps `telemetry-v1`, and existing grants stay valid. Examples
+are the explanation of independent update-check statistics, which don't depend
+on this grant, and naming the Linux distribution and kernel version in the
+generated prompt summary, which the hosted notice already listed as full system
+context. A change that adds fields, purposes, recipients, or longer retention
+needs a new revision. Clients then treat older grants as outdated, stop
+collection, and ask for a new affirmative grant, as described below. A new
+revision also needs a coordinated server, wire contract, and SDK release.
 
 ## Consent states and controls
 
