@@ -2539,6 +2539,59 @@ test("corrupt, unknown-schema, oversized caches and incomplete temporary files r
   }
 });
 
+test(
+  "unsafe update cache entries fail the check without blocking or following links",
+  { skip: process.platform === "win32" },
+  async () => {
+    const origin = "http://127.0.0.1:1";
+    const unsafe = {
+      fifo: (path) => execFileSync("mkfifo", [path]),
+      symlink: async (path, root) => {
+        await fs.writeFile(join(root, "target"), "unchanged", { mode: 0o600 });
+        await fs.symlink(join(root, "target"), path);
+      },
+      permissive: async (path) => {
+        await fs.writeFile(path, "{}", { mode: 0o600 });
+        await fs.chmod(path, 0o644);
+      },
+    };
+    for (const [name, plant] of Object.entries(unsafe)) {
+      const root = await fs.mkdtemp(join(fixture, `unsafe-update-${name}-`));
+      await fs.mkdir(join(root, "node-updates-v1"), { mode: 0o700 });
+      await plant(updatePath(root), root);
+      const check = new UpdateClient(updateOptions(origin, root)).check("enabled");
+      const timeout = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error(`${name} blocked`)), 5_000).unref(),
+      );
+      await assert.rejects(Promise.race([check, timeout]), { code: "Cache" }, name);
+      if (name === "symlink")
+        assert.equal(await fs.readFile(join(root, "target"), "utf8"), "unchanged");
+    }
+  },
+);
+
+test(
+  "update cache entries owned by another user are not trusted",
+  { skip: process.platform === "win32" || !process.geteuid },
+  async () => {
+    const origin = "http://127.0.0.1:1";
+    const root = await fs.mkdtemp(join(fixture, "foreign-update-"));
+    await writeUpdateState(root, origin, { next_check: Math.floor(Date.now() / 1000) + 600 });
+    const geteuid = process.geteuid;
+    const owner = geteuid();
+    // The entry is private but belongs to a different user from the client's view.
+    process.geteuid = () => owner + 1;
+    try {
+      await assert.rejects(new UpdateClient(updateOptions(origin, root)).check("enabled"), {
+        code: "Cache",
+      });
+    } finally {
+      process.geteuid = geteuid;
+    }
+    assert.equal(await new UpdateClient(updateOptions(origin, root)).check("enabled"), undefined);
+  },
+);
+
 test("stalled headers/body use the 200 ms total network budget and retain only the claim", async () => {
   for (const body of [false, true]) {
     let calls = 0;
