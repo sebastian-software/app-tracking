@@ -1187,6 +1187,37 @@ test("settings requests ask again after a saved refusal of an additional scope",
   assert.equal((await c.historyStatus()).decision, "granted");
 });
 
+test("profile settings requests don't ask while a shared reset is pending", async () => {
+  const root = await fs.mkdtemp(join(fixture, "prompt-profile-reset-"));
+  const options = {
+    origin: "http://127.0.0.1:1",
+    stateRoot: join(root, "private"),
+    sharedProfileRoot: join(root, "shared"),
+    tool: "ferriki",
+    version: "1.2.3",
+    interaction: "terminal",
+    policy: { offline: true },
+  };
+  const c = await client(options);
+  await c.setOptIn(true);
+  await c.setProfileLinking(true);
+  await c.setProfileLinking(false);
+  await c.requestProfileReset();
+  assert.equal(await c.profileResetPending(), true);
+  assert.equal((await c.profileStatus()).resetPending, false);
+  const script = `Object.defineProperty(process.stdin,'isTTY',{value:true});Object.defineProperty(process.stderr,'isTTY',{value:true});const {Client}=require(${JSON.stringify(installed)});new Client(${JSON.stringify(options)}).requestProfileLinkingInSettings('Settings').then(v=>console.log(v)).catch(e=>{console.error(e);process.exitCode=1});`;
+  const child = spawn(process.execPath, ["-e", script], { stdio: ["pipe", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk) => (stdout += chunk));
+  child.stderr.on("data", (chunk) => (stderr += chunk));
+  child.stdin.end("y\n");
+  const [code] = await once(child, "exit");
+  assert.equal(code, 0, stderr);
+  assert.equal(stdout.trim(), "unavailable");
+  assert.ok(!stderr.includes("Allow profile linking?"), stderr);
+});
+
 test("concurrent publication refusal wins over an interactive affirmative answer", async () => {
   const stateRoot = join(await fs.mkdtemp(join(fixture, "prompt-extra-")), "private");
   const options = {
@@ -3773,6 +3804,40 @@ test("Node CI and offline explanations win over a missing state root", async () 
     });
     await assert.rejects(runTelemetryCommand(config, ["sync"]), {
       message: telemetryMessagesContract.errors.offline,
+    });
+  });
+});
+
+test("Node profile commands report a shared reset queued by another personal state", async () => {
+  const { runTelemetryCommand } = require(installed);
+  const root = await fs.mkdtemp(join(fixture, "telemetry-shared-reset-"));
+  const config = (state) => ({
+    tool: "dalo",
+    version: "1.4.2",
+    commandName: "dalo telemetry",
+    purpose: "Help.",
+    origin: "http://127.0.0.1:1",
+    stateRoot: join(root, state),
+    sharedProfileRoot: join(root, "shared"),
+    offline: true,
+    interactive: false,
+  });
+  await withTelemetryEnv({}, async () => {
+    const first = config("first");
+    await runTelemetryCommand(first, ["enable", "--accept"]);
+    await runTelemetryCommand(first, ["profile", "enable", "--accept"]);
+    await runTelemetryCommand(first, ["profile", "reset", "--all-tools"]);
+    const fresh = config("fresh");
+    await runTelemetryCommand(fresh, ["enable", "--accept"]);
+    const profile = await runTelemetryCommand(fresh, ["profile", "status", "--json"]);
+    assert.equal(JSON.parse(profile.output).profile_reset_pending, true);
+    const status = await runTelemetryCommand(fresh, ["status", "--json"]);
+    assert.equal(JSON.parse(status.output).profile_reset_pending, true);
+    await assert.rejects(runTelemetryCommand(fresh, ["profile", "enable", "--accept"]), {
+      message: telemetryMessagesContract.messages.profile_reset_pending.replaceAll(
+        "{command}",
+        "dalo telemetry",
+      ),
     });
   });
 });

@@ -404,7 +404,12 @@ impl Client {
         if matches!(status.decision, super::OptInDecision::Granted) {
             return Ok(PermissionOutcome::Granted);
         }
-        if status.reset_pending || self.interaction != super::Interaction::Terminal || !interactive
+        // A shared reset blocks linking even when this tool's own choice is
+        // declined, so its status alone doesn't show it.
+        if status.reset_pending
+            || self.profile_reset_pending_v2()?
+            || self.interaction != super::Interaction::Terminal
+            || !interactive
         {
             return Ok(PermissionOutcome::Unavailable);
         }

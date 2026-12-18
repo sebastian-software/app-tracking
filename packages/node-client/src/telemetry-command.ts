@@ -370,6 +370,14 @@ async function checkEnableBlock(
   }
 }
 
+/**
+ * The shared profile reset flag, independent of this tool's own link, as in
+ * Rust. A read failure counts as no pending reset for reporting.
+ */
+function sharedResetPending(client: Client): Promise<boolean> {
+  return client.profileResetPending().catch(() => false);
+}
+
 const busyProfileLocks = new WeakSet<TelemetryStatusSnapshot>();
 
 async function buildSnapshot(
@@ -383,11 +391,13 @@ async function buildSnapshot(
   const publication = await client.publicUsageStatus();
   let profileLockBusy = false;
   let profile: ProfilePermissionStatus;
+  let profileResetPending = false;
   if (ci) {
     profile = { decision: "undecided", pending: false, resetPending: false };
   } else {
     try {
       profile = await client.profileStatus();
+      profileResetPending = await sharedResetPending(client);
     } catch (error) {
       if (error instanceof TrackingError && error.code === "Busy") {
         profileLockBusy = true;
@@ -405,7 +415,7 @@ async function buildSnapshot(
     history,
     publication,
     profile,
-    profileResetPending: profile.resetPending,
+    profileResetPending,
     blockedBy,
     serviceStatisticsAllowed: stats.serviceStatisticsAllowed,
     repositoryDeviceStatisticsAllowed: stats.repositoryDeviceStatisticsAllowed,
@@ -812,7 +822,7 @@ async function executeTelemetryCommand(
     if (!isCiEnvironment()) {
       const profileStatus = await client.profileStatus();
       if (profileStatus.pending) profileSynced = await client.syncProfileLinking();
-      if (profileStatus.resetPending) profileResetSynced = await client.syncProfileReset();
+      if (await sharedResetPending(client)) profileResetSynced = await client.syncProfileReset();
     }
     const workerHandedOff = await client.flushInBackground();
     const snapshot = await buildSnapshot(config, client);
@@ -936,15 +946,16 @@ async function executeTelemetryCommand(
     const client = personalClient(config);
     if (action === "status") {
       const status = await client.profileStatus();
+      const resetPending = await sharedResetPending(client);
       return render(
-        { profile: status, profileResetPending: status.resetPending },
+        { profile: status, profileResetPending: resetPending },
         message(config, "profile_status", {
           decision: status.decision,
           pending: status.pending,
-          reset_pending: status.resetPending,
+          reset_pending: resetPending,
         }),
         json,
-        { profile: profileJson(status), profile_reset_pending: status.resetPending },
+        { profile: profileJson(status), profile_reset_pending: resetPending },
       );
     }
     if (action === "enable") {
@@ -997,24 +1008,26 @@ async function executeTelemetryCommand(
     if (action === "sync") {
       if (config.offline) throw offline();
       const synced = await client.syncProfileLinking();
-      const before = await client.profileStatus();
-      const resetSynced = before.resetPending ? await client.syncProfileReset() : false;
+      const resetSynced = (await sharedResetPending(client))
+        ? await client.syncProfileReset()
+        : false;
       const status = await client.profileStatus();
+      const resetPending = await sharedResetPending(client);
       return render(
-        { synced, resetSynced, profile: status, profileResetPending: status.resetPending },
+        { synced, resetSynced, profile: status, profileResetPending: resetPending },
         message(config, "profile_sync", {
           synced,
           reset_synced: resetSynced,
           decision: status.decision,
           pending: status.pending,
-          reset_pending: status.resetPending,
+          reset_pending: resetPending,
         }),
         json,
         {
           synced,
           reset_synced: resetSynced,
           profile: profileJson(status),
-          profile_reset_pending: status.resetPending,
+          profile_reset_pending: resetPending,
         },
       );
     }
@@ -1029,15 +1042,15 @@ async function executeTelemetryCommand(
           resetSynced = false;
         }
       }
-      const status = await client.profileStatus();
+      const resetPending = await sharedResetPending(client);
       return render(
-        { resetSynced, profileResetPending: status.resetPending },
+        { resetSynced, profileResetPending: resetPending },
         message(config, "profile_reset", {
           synced: resetSynced,
-          reset_pending: status.resetPending,
+          reset_pending: resetPending,
         }),
         json,
-        { reset_synced: resetSynced, profile_reset_pending: status.resetPending },
+        { reset_synced: resetSynced, profile_reset_pending: resetPending },
       );
     }
     throw usage(`Unknown telemetry profile action: ${action}`);

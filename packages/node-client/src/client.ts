@@ -1137,6 +1137,7 @@ ${HOSTED_REPORTING_NOTICE}`);
       return status.decision;
     if (
       status.resetPending ||
+      (await this.profileResetPending()) ||
       this.#options.interaction === "never" ||
       !process.stdin.isTTY ||
       !process.stderr.isTTY

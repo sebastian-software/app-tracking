@@ -1977,6 +1977,68 @@ fn settings_actions_reconsider_declined_additional_scopes() {
         client.profile_status_v2().unwrap().decision,
         OptInDecision::Granted
     );
+
+    // A shared reset blocks the dialog even when this tool's own choice is a
+    // refusal, whose status doesn't show the reset.
+    client.set_profile_linking_v2(false).unwrap();
+    client.request_profile_reset_v2().unwrap();
+    assert!(client.profile_reset_pending_v2().unwrap());
+    assert!(!client.profile_status_v2().unwrap().reset_pending);
+    assert_eq!(
+        client
+            .request_profile_linking_v2_with("Help.", true, true, never)
+            .unwrap(),
+        PermissionOutcome::Unavailable
+    );
+}
+
+#[test]
+fn profile_commands_report_a_shared_reset_queued_by_another_personal_state() {
+    if !run_in_clean_local_env(
+        "APP_TRACKING_SHARED_RESET_TEST",
+        "client::cli::tests::profile_commands_report_a_shared_reset_queued_by_another_personal_state",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let config = |state: &str| {
+        HostedCliConfig::new("dalo", "1.4.2", "dalo telemetry", "Help.")
+            .with_origin("http://127.0.0.1:1")
+            .with_state_root(dir.path().join(state))
+            .with_shared_profile_root(dir.path().join("shared"))
+            .with_offline(true)
+            .with_interactive(false)
+    };
+    let enable = TelemetryAction::Enable { accept: true };
+    let profile_enable = TelemetryAction::Profile(ProfileAction::Enable { accept: true });
+    let first = config("first");
+    execute_telemetry(&first, enable, OutputMode::Json).unwrap();
+    execute_telemetry(&first, profile_enable, OutputMode::Json).unwrap();
+    execute_telemetry(
+        &first,
+        TelemetryAction::Profile(ProfileAction::Reset { all_tools: true }),
+        OutputMode::Json,
+    )
+    .unwrap();
+    let fresh = config("fresh");
+    execute_telemetry(&fresh, enable, OutputMode::Json).unwrap();
+    for action in [
+        TelemetryAction::Profile(ProfileAction::Status),
+        TelemetryAction::Status,
+    ] {
+        let json: serde_json::Value =
+            serde_json::from_str(&execute_telemetry(&fresh, action, OutputMode::Json).unwrap())
+                .unwrap();
+        assert_eq!(json["profile_reset_pending"], true, "{action:?}");
+    }
+    let error = execute_telemetry(&fresh, profile_enable, OutputMode::Json).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        super::messages::render(
+            super::messages::message("profile_reset_pending"),
+            &[("command", "dalo telemetry")]
+        )
+    );
 }
 
 #[test]
