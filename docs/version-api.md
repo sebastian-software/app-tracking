@@ -116,6 +116,8 @@ The [resolver](../src/resolver.ts) owns these limits:
 | Upstream attempts per refresh                   | At most two                                        |
 | Foreground timeout per attempt                  | 1,500 ms, including body streaming                 |
 | Background timeout per attempt                  | 45 seconds, no retry after a timeout               |
+| Longest wait of a request without a result      | 3,050 ms (two foreground attempts and the delay)   |
+| Lookup treated as abandoned                     | 150 seconds after it started                       |
 | Delay before the one retry                      | 50 ms                                              |
 | Maximum upstream body                           | 2 MiB of streamed bytes                            |
 
@@ -136,14 +138,21 @@ Once the fresh window ends, a retained result younger than 24 hours is served
 right away with `stale: true` while one refresh per catalog entry runs in the
 background (stale-while-revalidate). The response never waits for that
 upstream lookup. Background requests have time for a cold metrics collection.
-A foreground request joining that work waits at most its usual two-attempt
-budget (3,050 ms). The clients allow the network only 200 ms. The refresh is handed to Bunny's
+The clients allow the network only 200 ms. Every lookup is handed to Bunny's
 `Bunny.v1.waitUntil` so it survives the response; without that hook (for
 example in local development), the pending lookup stays on the in-memory state
 and the next request in the same instance picks up its result, but a runtime
-may suspend or discard it. Only a request without a usable result (a cold
-instance, eviction, or a result 24 hours or older) waits for the lookup, and
-concurrent waiting requests share it.
+may suspend or discard it. A route the instance has not answered yet uses the
+instance's retained metrics document like every other route. Only a request
+without a usable result (a cold instance, eviction, or a result 24 hours or
+older) waits for the lookup, concurrent waiting requests share it, and each
+waits at most the two-attempt foreground budget (3,050 ms). If the budget
+runs out, that request returns `503`, but the lookup keeps the background
+timeout: a metrics CDN miss can take about half a minute, and aborting it at
+the foreground deadline would leave a cold instance failing on every retry.
+Its result updates the instance and the stored result. A lookup the runtime
+ended without settling counts as abandoned after 150 seconds, so the next
+request starts a new one.
 
 On refresh failure, a retained result younger than 24 hours keeps returning
 `200` with `stale: true`, its original `checked_at`, and `Cache-Control:

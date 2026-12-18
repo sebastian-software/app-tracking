@@ -1,6 +1,7 @@
 import { versionPath, type Distribution } from "./catalog.ts";
 import type { Release } from "./contract.ts";
 import {
+  BACKGROUND_TIMEOUT_MS,
   deriveRelease,
   fetchMetricsDocument,
   FRESH_SECONDS,
@@ -28,6 +29,8 @@ export interface ResolverOptions extends UpstreamOptions {
 interface State {
   cached?: CheckedRelease;
   pending?: Promise<CheckedRelease | undefined>;
+  // When `pending` started; a lookup past its deadline counts as abandoned.
+  pendingSince?: number;
   retryAt: number;
   attemptedDocCheckedAt?: number;
 }
@@ -35,6 +38,7 @@ interface State {
 interface DocumentState {
   cached?: MetricsDocument;
   pending?: Promise<MetricsDocument | undefined>;
+  pendingSince?: number;
   retryAt: number;
 }
 
@@ -43,6 +47,17 @@ export function createResolver(options: ResolverOptions) {
   // hosts nor request fields grow them.
   const states = new Map<string, State>();
   const documents = new Map<string, DocumentState>();
+  const foregroundBudget =
+    2 * (options.timeoutMs ?? UPSTREAM_TIMEOUT_MS) +
+    (options.retryDelayMs ?? UPSTREAM_RETRY_DELAY_MS);
+  // Every lookup settles by its background deadline unless the runtime ended
+  // it without settling it. Past this bound a new lookup replaces it, so one
+  // lost promise cannot block an instance until it restarts.
+  const abandonAfter =
+    2 * Math.max(options.backgroundTimeoutMs ?? BACKGROUND_TIMEOUT_MS, foregroundBudget) +
+    FAILURE_BACKOFF_SECONDS * 1_000;
+  const inFlight = (pending: { pending?: unknown; pendingSince?: number }) =>
+    pending.pending !== undefined && options.now() - (pending.pendingSince ?? 0) < abandonAfter;
   const usable = <T extends { checkedAt: number }>(cached: T | undefined, maxAge: number) => {
     if (!cached) return undefined;
     const age = options.now() - cached.checkedAt;
@@ -66,16 +81,14 @@ export function createResolver(options: ResolverOptions) {
     options.onDiagnostic?.(event);
   };
 
-  const refreshDocument = (
-    sourceUrl: string,
-    docState: DocumentState,
-    isBackground: () => boolean,
-  ) =>
-    (async () => {
+  const refreshDocument = (sourceUrl: string, docState: DocumentState, keepAlive: boolean) => {
+    // Assigned before the lookup can settle: the body awaits the fetch first.
+    let work!: Promise<MetricsDocument | undefined>;
+    work = (async () => {
       try {
         const prior = usable(docState.cached, MAX_AGE_SECONDS);
         const fetched = await fetchMetricsDocument(
-          { ...options, url: sourceUrl, onDiagnostic, isBackground },
+          { ...options, url: sourceUrl, onDiagnostic, isBackground: () => keepAlive },
           prior,
         );
         if (!docState.cached || fetched.checkedAt >= docState.cached.checkedAt)
@@ -90,20 +103,24 @@ export function createResolver(options: ResolverOptions) {
         docState.retryAt = options.now() + FAILURE_BACKOFF_SECONDS * 1_000;
         return usable(docState.cached, MAX_AGE_SECONDS);
       } finally {
-        docState.pending = undefined;
+        // An abandoned lookup that settles late must not end its replacement.
+        if (docState.pending === work) docState.pending = undefined;
       }
     })();
+    return work;
+  };
 
   const resolveDocument = async (
     sourceUrl: string,
-    isBackground: () => boolean,
+    keepAlive: boolean,
   ): Promise<MetricsDocument | undefined> => {
     const docState = getDocumentState(sourceUrl);
     const fresh = usable(docState.cached, FRESH_SECONDS);
     if (fresh) return fresh;
-    if (docState.pending) return docState.pending;
+    if (docState.pending && inFlight(docState)) return docState.pending;
     if (options.now() >= docState.retryAt) {
-      docState.pending = refreshDocument(sourceUrl, docState, isBackground);
+      docState.pendingSince = options.now();
+      docState.pending = refreshDocument(sourceUrl, docState, keepAlive);
       return docState.pending;
     }
     return usable(docState.cached, MAX_AGE_SECONDS);
@@ -125,15 +142,11 @@ export function createResolver(options: ResolverOptions) {
     return usable(current.cached, MAX_AGE_SECONDS);
   };
 
-  const refresh = (
-    entry: Distribution,
-    current: State,
-    sourceUrl: string,
-    isBackground: () => boolean,
-  ) =>
-    (async () => {
+  const refresh = (entry: Distribution, current: State, sourceUrl: string, keepAlive: boolean) => {
+    let work!: Promise<CheckedRelease | undefined>;
+    work = (async () => {
       try {
-        const doc = await resolveDocument(sourceUrl, isBackground);
+        const doc = await resolveDocument(sourceUrl, keepAlive);
         if (!doc) {
           current.retryAt = options.now() + FAILURE_BACKOFF_SECONDS * 1_000;
           return usable(current.cached, MAX_AGE_SECONDS);
@@ -143,14 +156,13 @@ export function createResolver(options: ResolverOptions) {
         current.retryAt = options.now() + FAILURE_BACKOFF_SECONDS * 1_000;
         return usable(current.cached, MAX_AGE_SECONDS);
       } finally {
-        current.pending = undefined;
+        if (current.pending === work) current.pending = undefined;
       }
     })();
+    return work;
+  };
 
-  return async function resolve(
-    entry: Distribution,
-    isBackground = () => false,
-  ): Promise<CheckedRelease | undefined> {
+  return async function resolve(entry: Distribution): Promise<CheckedRelease | undefined> {
     const sourceUrl = options.url ?? METRICS_URL;
     const key = `${sourceUrl}\0${versionPath(entry)}`;
     let state = states.get(key);
@@ -174,37 +186,46 @@ export function createResolver(options: ResolverOptions) {
         return usable(state.cached, MAX_AGE_SECONDS);
       }
     }
-    const stale = usable(state.cached, MAX_AGE_SECONDS);
-    const joining = Boolean(state.pending || docState.pending);
-    if (!state.pending && options.now() >= state.retryAt) {
-      state.pending = refresh(entry, state, sourceUrl, stale ? () => true : isBackground);
-      // Stale-while-revalidate: a usable snapshot answers now, so the upstream
-      // lookup must outlive this response. Without a runtime hook, the pending
-      // promise stays on the shared state and later requests observe its result.
-      if (stale) {
-        try {
-          options.waitUntil?.(state.pending);
-        } catch {
-          // Background scheduling cannot change an update response.
-        }
+    let stale = usable(state.cached, MAX_AGE_SECONDS);
+    // A route this instance has not answered yet uses the instance's usable
+    // document, like every other route, instead of waiting for its refresh.
+    const staleDoc = stale ? undefined : usable(docState.cached, MAX_AGE_SECONDS);
+    if (staleDoc) {
+      try {
+        state.cached = deriveRelease(entry, staleDoc, options.now());
+        stale = usable(state.cached, MAX_AGE_SECONDS);
+      } catch {
+        // An ineligible release keeps the route waiting for a newer document.
       }
     }
-    // A cold route may join another route's longer background refresh.
-    // Stop waiting at the ordinary two-attempt budget without canceling it.
-    if (stale || !joining || !state.pending) return stale ?? state.pending;
-    const budget =
-      2 * (options.timeoutMs ?? UPSTREAM_TIMEOUT_MS) +
-      (options.retryDelayMs ?? UPSTREAM_RETRY_DELAY_MS);
+    const joining = inFlight(state) || inFlight(docState);
+    // With a runtime hook, every lookup may outlive the request that started
+    // it. A metrics CDN miss can take about half a minute; aborting it at the
+    // foreground deadline would leave a cold instance unable to recover.
+    const keepAlive = stale !== undefined || options.waitUntil !== undefined;
+    if (!inFlight(state) && options.now() >= state.retryAt) {
+      state.pendingSince = options.now();
+      state.pending = refresh(entry, state, sourceUrl, keepAlive);
+      // Stale-while-revalidate: the lookup continues after this response.
+      // Without a runtime hook, the pending promise stays on the shared state
+      // and later requests observe its result.
+      try {
+        options.waitUntil?.(state.pending);
+      } catch {
+        // Background scheduling cannot change an update response.
+      }
+    }
+    if (stale || !state.pending) return stale;
+    // Without a runtime hook, an own lookup ends at the foreground deadline.
+    if (!options.waitUntil && !joining) return state.pending;
+    // Stop waiting at the ordinary two-attempt budget without canceling the
+    // lookup; it still updates this instance and the edge cache.
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
         state.pending,
         new Promise<undefined>((done) => {
-          timer = setTimeout(() => {
-            // The edge cache may have supplied a fallback since this call
-            // joined. Its waitUntil task still needs the eventual result.
-            if (!isBackground()) done(undefined);
-          }, budget);
+          timer = setTimeout(() => done(undefined), foregroundBudget);
         }),
       ]);
     } finally {
