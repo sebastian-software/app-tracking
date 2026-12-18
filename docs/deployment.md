@@ -135,6 +135,28 @@ intervals add their own delay. Version delivery has no database dependency and
 never directly queries private usage analytics. The [version API
 contract](version-api.md) owns the exact response and retry limits.
 
+## Version monitoring
+
+The hourly `versions` job in `operations.yml` runs even when telemetry is
+disabled. Run `node scripts/check-versions.ts` to repeat it locally. It opts
+out of service statistics and checks all catalog routes before failing the job
+on a non-200, a malformed or mismatched response, a stale flag, or a check time
+more than two hours old. Deployment verification still accepts bounded fallback.
+
+When a route is stale, compare `checked_at` with `generatedAt` on
+`https://metrics.sebastian-software.com/v1/metrics.json` using each of
+`br`, `gzip`, and `identity` as the sole accepted encoding. A cache hit or
+a new cache insertion time does not establish freshness. Check the
+`sebastian-oss-metrics` zone for a fixed TTL override or stale delivery while
+updating. After correcting the cache policy, purge only the metrics URL,
+verify each variant, then repeat the version probe after the 60-second backoff.
+
+The edge emits at most one `version_upstream` warning per minute per isolate
+for failed lookups or old snapshots, including revalidated ones. It records
+a fixed category, final attempt duration, HTTP status, normalized snapshot
+time when available, and allowlisted encoding and CDN cache labels. An
+unknown encoding can mean the runtime removed the header.
+
 ## Logging and evidence
 
 Application code logs no request payloads, URLs, credentials, or identifiers.

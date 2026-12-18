@@ -19,6 +19,7 @@ export interface ServiceRequestResult {
     distribution: string;
     channel: string;
     status: number;
+    stale_count?: string;
     count: string;
   }[];
   versions?: { tool_id: string; version: string; count: string }[];
@@ -91,7 +92,12 @@ export function checkedServiceRequests(value: unknown, query: ServiceQuery): Ser
       typeof row.status !== "number" ||
       typeof row.count !== "string" ||
       !/^[1-9][0-9]{0,12}$/.test(row.count) ||
-      BigInt(row.count) > 1000000000000n
+      BigInt(row.count) > 1000000000000n ||
+      (row.stale_count !== undefined &&
+        (typeof row.stale_count !== "string" ||
+          !/^(0|[1-9][0-9]{0,12})$/.test(row.stale_count) ||
+          BigInt(row.stale_count) > BigInt(row.count) ||
+          (row.status === 503 && row.stale_count !== "0")))
     )
       throw invalid();
     const key = JSON.stringify([row.day, row.tool_id, row.distribution, row.channel, row.status]);
@@ -103,6 +109,7 @@ export function checkedServiceRequests(value: unknown, query: ServiceQuery): Ser
       distribution: String(row.distribution),
       channel: String(row.channel),
       status: row.status,
+      ...(row.stale_count === undefined ? {} : { stale_count: row.stale_count }),
       count: row.count,
     };
   });

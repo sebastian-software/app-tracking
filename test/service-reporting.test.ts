@@ -35,6 +35,7 @@ const fixture = (): ServiceRequestResult => ({
       channel: "stable",
       status: 200,
       count: "42",
+      stale_count: "7",
     },
   ],
 });
@@ -82,6 +83,9 @@ test("service statistics reject unbounded queries, wrong scope, private labels, 
     { ...fixture().rows[0], count: "-1" },
     { ...fixture().rows[0], count: "1000000000001" },
     { ...fixture().rows[0], status: 201 },
+    { ...fixture().rows[0], stale_count: "43" },
+    { ...fixture().rows[0], stale_count: "-1" },
+    { ...fixture().rows[0], status: 503, stale_count: "1" },
   ])
     assert.throws(() => checkedServiceRequests({ ...fixture(), rows: [row] }, query));
   assert.throws(() =>

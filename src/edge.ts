@@ -92,7 +92,10 @@ const serviceMetrics = createServiceMetrics(
 );
 const handle = createService(
   () => (env("APP_TRACKING_TELEMETRY_ENABLED") === "1" ? telemetry : undefined),
-  { waitUntil: (work) => runtime?.v1?.waitUntil?.(work) },
+  {
+    waitUntil: (work) => runtime?.v1?.waitUntil?.(work),
+    onDiagnostic: (event) => console.warn("version_upstream " + JSON.stringify(event)),
+  },
   () => (env("APP_TRACKING_REPORTING_ENABLED") === "1" ? reporting : undefined),
   (observation) => {
     if (env("APP_TRACKING_SERVICE_METRICS_ENABLED") === "1" && runtime?.v1?.waitUntil)

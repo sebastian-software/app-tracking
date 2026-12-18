@@ -89,9 +89,10 @@ export function createHandler(
       ? (checked: CheckedRelease) => store.write(origin, entry, checked, now())
       : undefined;
     let pending: Promise<CheckedRelease | undefined>;
+    let backgrounded = false;
     refreshTarget = persist;
     try {
-      pending = resolve(entry);
+      pending = resolve(entry, () => backgrounded);
     } finally {
       refreshTarget = undefined;
     }
@@ -104,6 +105,7 @@ export function createHandler(
       if (!stored) return { checked: await pending, hit: false };
       memory = await settledNow(pending);
       if (memory === PENDING) {
+        backgrounded = true;
         background(persistAfter(pending, persist));
         return { checked: stored, stored, hit: true };
       }
@@ -180,10 +182,10 @@ export function createHandler(
       ?.split(",")
       .map((value) => value.trim());
     if (validators?.some((value) => value === "*" || value.replace(/^W\//, "") === etag)) {
-      observeVersion(request, entry, 304, observer);
+      observeVersion(request, entry, 304, observer, stale);
       return new Response(null, { status: 304, headers });
     }
-    observeVersion(request, entry, 200, observer);
+    observeVersion(request, entry, 200, observer, stale);
     return new Response(body, { headers });
   };
 }

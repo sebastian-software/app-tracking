@@ -31,7 +31,7 @@ export const adminHTML = `<!doctype html>
 <p class="muted table-note">Counts cover requests handled by the version service. Local cache hits skip the request.</p>
 <p id="service-empty" class="empty" hidden>No version request counts are available for this period.</p>
 <div id="service-table" class="table-scroll" tabindex="0" role="region" aria-label="Version request counts"><table>
-<thead><tr><th scope="col">UTC day</th><th scope="col">Tool / route</th><th scope="col">HTTP status</th><th scope="col" class="number">Requests</th></tr></thead>
+<thead><tr><th scope="col">UTC day</th><th scope="col">Tool / route</th><th scope="col">HTTP status</th><th scope="col" class="number">Stale requests</th><th scope="col" class="number">Total requests</th></tr></thead>
 <tbody id="service-rows"></tbody></table></div></div>
 <section id="service-versions-panel" class="panel system-panel" aria-labelledby="service-versions-title" hidden>
 <div class="panel-heading"><h3 id="service-versions-title">Running versions</h3></div>
@@ -209,7 +209,7 @@ export const adminJS = String.raw`
     }
     for(const row of result.rows) {
       const tr=document.createElement('tr');
-      for(const value of [row.day,row.tool_id+' / '+row.distribution+' / '+row.channel,row.status,format(row.count)]) {
+      for(const value of [row.day,row.tool_id+' / '+row.distribution+' / '+row.channel,row.status,row.stale_count===undefined?'—':format(row.stale_count),format(row.count)]) {
         const cell=document.createElement('td');
         cell.textContent=value;
         tr.append(cell);

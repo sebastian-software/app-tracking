@@ -4,6 +4,7 @@ export type GrantQuery = (url: string, sql: string) => Promise<string>;
 
 export const RUNTIME_FUNCTIONS = [
   "app_tracking.count_version_request_v1(text,text,text,integer)",
+  "app_tracking.count_stale_version_request_v1(text,text,text,integer,text,text,boolean,integer,text)",
   "app_tracking.count_tool_service_request_v1(text,text,text,integer,text,text,boolean,integer,text)",
   "app_tracking.count_palamedes_version_request_v1(text,text,integer,text)",
   "app_tracking.count_palamedes_platform_request_v1(text,text,integer,text,text)",

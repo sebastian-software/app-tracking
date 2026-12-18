@@ -3,12 +3,15 @@ import type { Release } from "./contract.ts";
 import {
   deriveRelease,
   fetchMetricsDocument,
+  FRESH_SECONDS,
   METRICS_URL,
+  UPSTREAM_TIMEOUT_MS,
+  UPSTREAM_RETRY_DELAY_MS,
   type MetricsDocument,
   type UpstreamOptions,
 } from "./upstream.ts";
 
-export const FRESH_SECONDS = 3_600;
+export { FRESH_SECONDS };
 export const MAX_AGE_SECONDS = 86_400;
 export const FAILURE_BACKOFF_SECONDS = 60;
 
@@ -55,11 +58,26 @@ export function createResolver(options: ResolverOptions) {
     return docState;
   };
 
-  const refreshDocument = (sourceUrl: string, docState: DocumentState) =>
+  let nextNotice = 0;
+  const onDiagnostic: UpstreamOptions["onDiagnostic"] = (event) => {
+    const now = options.now();
+    if (now < nextNotice) return;
+    nextNotice = now + FAILURE_BACKOFF_SECONDS * 1000;
+    options.onDiagnostic?.(event);
+  };
+
+  const refreshDocument = (
+    sourceUrl: string,
+    docState: DocumentState,
+    isBackground: () => boolean,
+  ) =>
     (async () => {
       try {
         const prior = usable(docState.cached, MAX_AGE_SECONDS);
-        const fetched = await fetchMetricsDocument({ ...options, url: sourceUrl }, prior);
+        const fetched = await fetchMetricsDocument(
+          { ...options, url: sourceUrl, onDiagnostic, isBackground },
+          prior,
+        );
         if (!docState.cached || fetched.checkedAt >= docState.cached.checkedAt)
           docState.cached = fetched;
         // A stale upstream CDN hit is still stale; avoid fetching it on every
@@ -76,13 +94,16 @@ export function createResolver(options: ResolverOptions) {
       }
     })();
 
-  const resolveDocument = async (sourceUrl: string): Promise<MetricsDocument | undefined> => {
+  const resolveDocument = async (
+    sourceUrl: string,
+    isBackground: () => boolean,
+  ): Promise<MetricsDocument | undefined> => {
     const docState = getDocumentState(sourceUrl);
     const fresh = usable(docState.cached, FRESH_SECONDS);
     if (fresh) return fresh;
     if (docState.pending) return docState.pending;
     if (options.now() >= docState.retryAt) {
-      docState.pending = refreshDocument(sourceUrl, docState);
+      docState.pending = refreshDocument(sourceUrl, docState, isBackground);
       return docState.pending;
     }
     return usable(docState.cached, MAX_AGE_SECONDS);
@@ -104,10 +125,15 @@ export function createResolver(options: ResolverOptions) {
     return usable(current.cached, MAX_AGE_SECONDS);
   };
 
-  const refresh = (entry: Distribution, current: State, sourceUrl: string) =>
+  const refresh = (
+    entry: Distribution,
+    current: State,
+    sourceUrl: string,
+    isBackground: () => boolean,
+  ) =>
     (async () => {
       try {
-        const doc = await resolveDocument(sourceUrl);
+        const doc = await resolveDocument(sourceUrl, isBackground);
         if (!doc) {
           current.retryAt = options.now() + FAILURE_BACKOFF_SECONDS * 1_000;
           return usable(current.cached, MAX_AGE_SECONDS);
@@ -121,7 +147,10 @@ export function createResolver(options: ResolverOptions) {
       }
     })();
 
-  return async function resolve(entry: Distribution): Promise<CheckedRelease | undefined> {
+  return async function resolve(
+    entry: Distribution,
+    isBackground = () => false,
+  ): Promise<CheckedRelease | undefined> {
     const sourceUrl = options.url ?? METRICS_URL;
     const key = `${sourceUrl}\0${versionPath(entry)}`;
     let state = states.get(key);
@@ -146,8 +175,9 @@ export function createResolver(options: ResolverOptions) {
       }
     }
     const stale = usable(state.cached, MAX_AGE_SECONDS);
+    const joining = Boolean(state.pending || docState.pending);
     if (!state.pending && options.now() >= state.retryAt) {
-      state.pending = refresh(entry, state, sourceUrl);
+      state.pending = refresh(entry, state, sourceUrl, stale ? () => true : isBackground);
       // Stale-while-revalidate: a usable snapshot answers now, so the upstream
       // lookup must outlive this response. Without a runtime hook, the pending
       // promise stays on the shared state and later requests observe its result.
@@ -159,7 +189,26 @@ export function createResolver(options: ResolverOptions) {
         }
       }
     }
-    // Only requests without a usable snapshot wait for the shared lookup.
-    return stale ?? state.pending;
+    // A cold route may join another route's longer background refresh.
+    // Stop waiting at the ordinary two-attempt budget without canceling it.
+    if (stale || !joining || !state.pending) return stale ?? state.pending;
+    const budget =
+      2 * (options.timeoutMs ?? UPSTREAM_TIMEOUT_MS) +
+      (options.retryDelayMs ?? UPSTREAM_RETRY_DELAY_MS);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        state.pending,
+        new Promise<undefined>((done) => {
+          timer = setTimeout(() => {
+            // The edge cache may have supplied a fallback since this call
+            // joined. Its waitUntil task still needs the eventual result.
+            if (!isBackground()) done(undefined);
+          }, budget);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   };
 }
