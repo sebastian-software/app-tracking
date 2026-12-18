@@ -70,7 +70,9 @@ Both SDKs now share:
 - OS-idiomatic default roots (`default_state_root` / `defaultReportingStateRoot`, `default_shared_profile_root` / `defaultSharedProfileRoot`, `default_cache_root` / `defaultCacheRoot`) honoring `APP_TRACKING_STATE_DIR`, `XDG_STATE_HOME`, and `XDG_CACHE_HOME` overrides.
 - Unified CI environment detection across `UpdateClient`, environment policy resolution, and hosts (`is_ci_environment` / `isCiEnvironment`), covering `CI`, `CONTINUOUS_INTEGRATION`, `GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `JENKINS_URL`, and `TF_BUILD`.
 - Centralized service-statistics eligibility (`ServiceStatisticsPolicy` / `serviceStatisticsPolicy`), ensuring a personal `disabled` veto also suppresses CI service statistics.
-- Delegated `telemetry` subcommand execution (`cli::execute_telemetry` plus optional `clap` feature `cli::TelemetryCommand` in Rust; `runTelemetryCommand` in Node) and hosted opt-in reminder helpers (`offer_hosted_opt_in_reminder` / `offerHostedOptInReminder`). Both print the same snake_case `--json` keys for every action, verified against `contracts/telemetry-command.json`.
+- Delegated `telemetry` subcommand execution (`cli::execute_telemetry` plus optional `clap` feature `cli::TelemetryCommand` in Rust; `runTelemetryCommand` in Node) and hosted opt-in reminder helpers (`offer_hosted_opt_in_reminder` / `offerHostedOptInReminder`). Both print the same snake_case `--json` keys for every action, verified against `contracts/telemetry-command.json`, including `blocked_by` (`UsageBlock`), which explains why usage reporting is not collecting.
+- Identical human-readable `telemetry` output and error messages. Both SDKs render the templates in `contracts/telemetry-command-messages.json` and run its `cases` (status, enable/disable/delete, vetoes, offline sync, and scope prerequisites) as exact-output tests. `enable` checks blocks that agreeing can't lift (pending deletion, `DO_NOT_TRACK`, `APP_TRACKING_TELEMETRY`, host settings, expired grants) before prompting, suggests `--accept` only when no terminal is available, and echoes the disclosure only with `--accept`.
+- Settings-mode requests for additional scopes that reconsider an earlier refusal (`request_history_opt_in_in_settings` / `requestHistoryOptInInSettings`, `request_public_usage_opt_in_in_settings` / `requestPublicUsageOptInInSettings`, `request_profile_linking_v2_in_settings` / `requestProfileLinkingInSettings`), used by `telemetry history|publication|profile enable`.
 
 Intentional runtime difference: Rust provides a dedicated detached silent CI update worker (`cli::UPDATE_WORKER_ARGUMENT`, `UpdateClient::for_ci`, `UpdateClient::spawn_ci_background_check`, `cli::handle_internal_workers`) because Rust CLI commands are synchronous and do not have a package-owned async runtime worker; Node retains its async `UpdateClient.check` with `AbortSignal`. Existing consent, identity, reporting, persistence, and server contracts continue to apply.
 
@@ -211,7 +213,8 @@ short local reads and writes, never across 5-second HTTP sync or reset requests:
   profile-linking disclosures (including the repository-hash guessability caveat,
   sorted metric and category lists, and scope-specific confirmation prompts) and
   apply the same invalid-answer re-prompting and >256-byte `Interaction` error
-  handling.
+  handling. The reminder accepts `yes`, `later`, and `never`; because `no` could
+  mean either `later` or `never`, both clients ask again instead of guessing.
 - **Unified 200 ms update budget:** Both clients cache the machine ID per
   process (avoiding repeated subprocess calls such as `ioreg` on macOS) and apply
   one 200 ms deadline across local metadata helpers (including Node's
@@ -312,8 +315,16 @@ released v1 behavior.
   `Result`.
 - **Telemetry command error types:** Rust's `execute_telemetry` /
   `run_telemetry` returns `TelemetryCommandError` (`Usage`, `Offline`, `Client`,
-  `Serialization`); Node's `runTelemetryCommand` throws `Error` for CLI usage
-  errors and `TrackingError` for client/offline errors.
+  `Serialization`); Node's `runTelemetryCommand` throws `TelemetryCommandError`
+  with `code` (`"Usage"` or the wrapped `TrackingError` code) and the original
+  error as `cause`. The messages are identical.
+- **Telemetry command help:** Rust hosts get help from `clap`
+  (`<tool> telemetry --help`); its command descriptions match the `commands`
+  list in `contracts/telemetry-command-messages.json`
+  (`clap_help_descriptions_match_shared_command_list`). Node has no argument
+  parser dependency, so `runTelemetryCommand` prints the contract's `help` text
+  for `help`, `--help`, and `-h`. The layouts differ; the commands and their
+  descriptions don't.
 - **Relative state and cache roots:** Node's `Client` and `UpdateClient`
   constructors require absolute `stateRoot`, `sharedProfileRoot`, and
   `cacheRoot` paths. Rust enforces absolute paths in `Client::hosted`,

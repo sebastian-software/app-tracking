@@ -7,14 +7,14 @@
       "kind": "usage",
       "tool": "dalo",
       "reason": "Help prioritize commands.",
-      "expected": "\nOptional usage reporting for dalo\n\nHelp prioritize commands.\n\nData: usage counts, tool version, and a random reporting ID for this tool/profile.\n  cli.invocation (categories: command)\nAlso: OS family/version, executable architecture, and CPU family/generation.\nWhen supplied: SHA-256 of the normalized repository URL, which can be guessed from a known URL.\nYour answer is saved for this tool/profile. You can change it in the tool's settings.\n\nAllow optional usage reporting? [y/N] "
+      "expected": "\nOptional usage reporting for dalo\n\nHelp prioritize commands.\n\nData: usage counts, tool version, and a random reporting ID for this tool/profile.\n  cli.invocation (categories: command)\nAlso: OS family/version, executable architecture, CPU family/generation, and on Linux the distribution and kernel version.\nWhen supplied: SHA-256 of the normalized repository URL, which can be guessed from a known URL.\nYour answer is saved for this tool/profile. You can change it in the tool's settings.\n\nAllow optional usage reporting? [y/N] "
     },
     {
       "name": "ferriki usage reporting prompt has sorted metrics and dimensions",
       "kind": "usage",
       "tool": "ferriki",
       "reason": "Help improve language support.",
-      "expected": "\nOptional usage reporting for ferriki\n\nHelp improve language support.\n\nData: usage counts, tool version, and a random reporting ID for this tool/profile.\n  language.use (categories: language, source)\n  resource.download (categories: kind)\nAlso: OS family/version, executable architecture, and CPU family/generation.\nWhen supplied: SHA-256 of the normalized repository URL, which can be guessed from a known URL.\nYour answer is saved for this tool/profile. You can change it in the tool's settings.\n\nAllow optional usage reporting? [y/N] "
+      "expected": "\nOptional usage reporting for ferriki\n\nHelp improve language support.\n\nData: usage counts, tool version, and a random reporting ID for this tool/profile.\n  language.use (categories: language, source)\n  resource.download (categories: kind)\nAlso: OS family/version, executable architecture, CPU family/generation, and on Linux the distribution and kernel version.\nWhen supplied: SHA-256 of the normalized repository URL, which can be guessed from a known URL.\nYour answer is saved for this tool/profile. You can change it in the tool's settings.\n\nAllow optional usage reporting? [y/N] "
     },
     {
       "name": "dalo 14-day reminder prompt",
@@ -22,7 +22,7 @@
       "tool": "dalo",
       "reason": "Help prioritize commands.",
       "delay_days": 14,
-      "expected": "\nIs dalo working well for you?\nYou can help shape its next improvements by sharing optional usage statistics.\n\nOptional usage reporting for dalo\n\nHelp prioritize commands.\n\nData: usage counts, tool version, and a random reporting ID for this tool/profile.\n  cli.invocation (categories: command)\nAlso: OS family/version, executable architecture, and CPU family/generation.\nWhen supplied: SHA-256 of the normalized repository URL, which can be guessed from a known URL.\nYour choice does not affect how you use the tool. You can change it in the tool's settings.\n\nWould you like to share optional usage statistics?\n\n  yes    Allow optional usage reporting\n  later  Ask again in 14 days (default)\n  never  Do not ask again\n\nYour choice [later]: "
+      "expected": "\nIs dalo working well for you?\nYou can help shape its next improvements by sharing optional usage statistics.\n\nOptional usage reporting for dalo\n\nHelp prioritize commands.\n\nData: usage counts, tool version, and a random reporting ID for this tool/profile.\n  cli.invocation (categories: command)\nAlso: OS family/version, executable architecture, CPU family/generation, and on Linux the distribution and kernel version.\nWhen supplied: SHA-256 of the normalized repository URL, which can be guessed from a known URL.\nYour choice does not affect how you use the tool. You can change it in the tool's settings.\n\nWould you like to share optional usage statistics?\n\n  yes    Allow optional usage reporting\n  later  Ask again in 14 days (default)\n  never  Do not ask again\n\nYour choice [later]: "
     },
     {
       "name": "dalo 1-day singular reminder prompt",
@@ -30,7 +30,7 @@
       "tool": "dalo",
       "reason": "Help prioritize commands.",
       "delay_days": 1,
-      "expected": "\nIs dalo working well for you?\nYou can help shape its next improvements by sharing optional usage statistics.\n\nOptional usage reporting for dalo\n\nHelp prioritize commands.\n\nData: usage counts, tool version, and a random reporting ID for this tool/profile.\n  cli.invocation (categories: command)\nAlso: OS family/version, executable architecture, and CPU family/generation.\nWhen supplied: SHA-256 of the normalized repository URL, which can be guessed from a known URL.\nYour choice does not affect how you use the tool. You can change it in the tool's settings.\n\nWould you like to share optional usage statistics?\n\n  yes    Allow optional usage reporting\n  later  Ask again in 1 day (default)\n  never  Do not ask again\n\nYour choice [later]: "
+      "expected": "\nIs dalo working well for you?\nYou can help shape its next improvements by sharing optional usage statistics.\n\nOptional usage reporting for dalo\n\nHelp prioritize commands.\n\nData: usage counts, tool version, and a random reporting ID for this tool/profile.\n  cli.invocation (categories: command)\nAlso: OS family/version, executable architecture, CPU family/generation, and on Linux the distribution and kernel version.\nWhen supplied: SHA-256 of the normalized repository URL, which can be guessed from a known URL.\nYour choice does not affect how you use the tool. You can change it in the tool's settings.\n\nWould you like to share optional usage statistics?\n\n  yes    Allow optional usage reporting\n  later  Ask again in 1 day (default)\n  never  Do not ask again\n\nYour choice [later]: "
     },
     {
       "name": "monthly history prompt",
@@ -69,6 +69,8 @@
     { "mode": "reminder", "input": "later\n", "outcome": "later", "reprompts": 0 },
     { "mode": "reminder", "input": "\n", "outcome": "later", "reprompts": 0 },
     { "mode": "reminder", "input": "huh\nnever\n", "outcome": "no", "reprompts": 1 },
+    { "mode": "reminder", "input": "no\nnever\n", "outcome": "no", "reprompts": 1 },
+    { "mode": "reminder", "input": "n\nlater\n", "outcome": "later", "reprompts": 1 },
     { "mode": "reminder", "input": "yes", "outcome": "eof", "reprompts": 0 }
   ]
 }

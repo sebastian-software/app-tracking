@@ -486,6 +486,10 @@ const historyStatus = await client.historyStatus();
 const publicationStatus = await client.publicUsageStatus();
 ```
 
+The plain requests reuse a saved refusal without asking again. From an explicit
+settings command, `request_history_opt_in_in_settings` /
+`requestHistoryOptInInSettings` and `request_public_usage_opt_in_in_settings` /
+`requestPublicUsageOptInInSettings` ask again after a refusal or withdrawal.
 Both retain pending changes offline or without an exact acknowledgement.
 Acknowledgement starts eligibility on the following UTC date; it does not mean
 a monthly summary or public export exists. For notice-only host settings, use
@@ -524,6 +528,11 @@ const profile = await client.profileStatus();
 await client.requestProfileReset();
 const resetConfirmed = await client.syncProfileReset();
 ```
+
+As with history, `request_profile_linking_v2_in_settings` /
+`requestProfileLinkingInSettings` asks again after this tool was unlinked or
+declined; the plain request reuses that refusal. A pending shared reset blocks
+both until it is acknowledged.
 
 Only the shared v2 profile format interoperates. Ordinary reporting decisions,
 credentials, queues, and update caches remain separate between runtimes. Rust
@@ -645,6 +654,16 @@ way whichever SDK a tool uses. In Node, `result.json` keeps the camelCase
 TypeScript field names for programmatic use; parse `result.output` when you
 need the CLI contract.
 
+`blocked_by` (`UsageBlock` in both SDKs) is `null` while usage reporting
+collects. Otherwise it names the first reason it doesn't, for example
+`do_not_track`, `disabled`, or `expired`, so a saved `granted` decision
+overridden by an environment veto or a later `disable` is visible. Human output
+and error messages come from the shared
+[`telemetry-command-messages.json`](../contracts/telemetry-command-messages.json)
+templates in both SDKs, so wording changes land in one place. Rust help comes
+from `clap`; Node prints the same commands and descriptions for `help`,
+`--help`, or `-h`.
+
 #### Delegated `telemetry` command reference
 
 Both SDKs share the same action tree and shared flags:
@@ -659,15 +678,20 @@ Both SDKs share the same action tree and shared flags:
   `{ "dry_run": true, "tool": "<tool>", "action": "<action>" }`).
 - `--accept`: confirms informed consent non-interactively on `enable`,
   `history enable`, `publication enable`, and `profile enable` after the caller
-  has reviewed the disclosure. Without `--accept`, the command opens a terminal
-  dialog and fails with the disclosure text when interactive confirmation is
-  unavailable.
+  has reviewed the disclosure, and echoes that disclosure once. Without
+  `--accept`, the command opens a terminal dialog, which also reconsiders an
+  earlier refusal. When no terminal is available, it fails with the disclosure
+  and suggests `--accept`. Blocks that agreeing can't lift fail with a specific
+  message instead, with or without `--accept`: a pending deletion,
+  `DO_NOT_TRACK`, `APP_TRACKING_TELEMETRY` values other than `on`, a host
+  setting, an expired grant, a pending shared profile reset, or a missing
+  prerequisite scope.
 - `--all-tools`: required on `profile reset` to confirm that resetting the
   shared local v2 profile affects every linked tool on the machine.
 
 | Command                                   | Effect                                                                                                                                      | Local and network behavior                                                                                                                                      | `--json` shape                                                                |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `telemetry` / `telemetry status`          | Inspect usage reporting, local queue, history, publication, cross-tool profile, and service-statistics policy (default when omitted).       | Local only; no network I/O. Uses isolated CI state when configured, otherwise personal state.                                                                   | `status`                                                                      |
+| `telemetry` / `telemetry status`          | Inspect effective usage reporting and its `blocked_by` reason, local queue, history, publication, profile, and update-check statistics.     | Local only; no network I/O. Uses isolated CI state when configured, otherwise personal state.                                                                   | `status`                                                                      |
 | `telemetry preview`                       | Render locally queued unsent rows and closed batches (credentials omitted).                                                                 | Local only; no network I/O.                                                                                                                                     | Wire preview (`open`, `batches`)                                              |
 | `telemetry enable [--accept]`             | Show the hosted disclosure and enable personal usage reporting (clears a saved disable when `--accept` is used). Rejected in CI.            | Local only; writes personal consent state. No network I/O (registration runs later via `sync` or background flush).                                             | `status`                                                                      |
 | `telemetry enable-ci`                     | Enable CI usage reporting in an existing isolated per-job CI directory (requires CI env, `APP_TRACKING_CI=telemetry-v1`, and private root). | Local only; writes isolated CI consent state. No network I/O.                                                                                                   | `status`                                                                      |
@@ -730,6 +754,7 @@ for an independently supplied package fallback.
 | Shared profile             | v2 interoperates; legacy v1 remains Rust-only                                             | v2 only; no legacy grant migration                                                  |
 | System context             | Native collectors; macOS product version from `kern.osproductversion`                     | macOS product version from `SystemVersion.plist`, with a bounded `sw_vers` fallback |
 | Convenience layer          | Optional synchronous `cli::CliClient`                                                     | Optional `CliClient`                                                                |
+| `telemetry` command help   | Generated by `clap` (`--help`) from the shared command descriptions                       | `help`, `--help`, or `-h` prints the shared help text                               |
 
 The common integration uses the centrally maintained event catalog in both
 languages. Rust's additional metric-definition API does not register a tool or

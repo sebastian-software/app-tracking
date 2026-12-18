@@ -18,7 +18,11 @@ export {
 } from "./cli.ts";
 export { discoverGitOrigin, discoverRepositoryContext, gitOrigin } from "./context.ts";
 export { isCiEnvironment, resolvePolicy as policyFromEnvironment } from "./policy.ts";
-export { offerHostedOptInReminder, runTelemetryCommand } from "./telemetry-command.ts";
+export {
+  offerHostedOptInReminder,
+  runTelemetryCommand,
+  TelemetryCommandError,
+} from "./telemetry-command.ts";
 export type {
   CliClientOptions,
   CliStatus,
@@ -31,6 +35,7 @@ export type {
 } from "./cli.ts";
 export type {
   HostedCliConfig,
+  TelemetryCommandErrorCode,
   TelemetryCommandOptions,
   TelemetryCommandResult,
   TelemetryStatusSnapshot,

@@ -52,7 +52,8 @@ function usageDisclosure(
     text += dims.length ? `  ${id} (categories: ${dims.join(", ")})\n` : `  ${id}\n`;
   }
   if (optInMetrics.some(([, def]) => def.system === "full")) {
-    text += "Also: OS family/version, executable architecture, and CPU family/generation.\n";
+    text +=
+      "Also: OS family/version, executable architecture, CPU family/generation, and on Linux the distribution and kernel version.\n";
   } else if (optInMetrics.some(([, def]) => def.system === "platform")) {
     text += "Also: OS family and executable architecture.\n";
   }
@@ -151,7 +152,7 @@ export function promptTerminalAnswer(
         buffer = buffer.subarray(newline + 1);
         if (value === "y" || value === "yes") return finish(true);
         if (mode === "reminder") {
-          if (value === "n" || value === "no" || value === "never") return finish(false);
+          if (value === "never") return finish(false);
           if (value === "" || value === "l" || value === "later") return finish(undefined);
           output.write("Please choose yes, later, or never: ");
         } else {

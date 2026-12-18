@@ -4,7 +4,7 @@
 use super::{
     HostedCliConfig, OutputMode, ProfileAction, ScopeAction, TelemetryAction,
     TelemetryCommandError,
-    telemetry_command::{dry_run_json, execute_telemetry_with_dry_run, format_json},
+    telemetry_command::{dry_run_human, dry_run_json, execute_telemetry_with_dry_run, format_json},
 };
 use clap::{Args, Subcommand};
 
@@ -16,10 +16,11 @@ pub struct TelemetryCommand {
     pub action: Option<TelemetrySubcommand>,
 }
 
-/// Top-level `telemetry` subcommands.
+/// Top-level `telemetry` subcommands. Their descriptions match the `commands`
+/// list in `contracts/telemetry-command-messages.json`, which the Node.js help uses.
 #[derive(Debug, Clone, Subcommand)]
 pub enum TelemetrySubcommand {
-    /// Inspect current usage reporting, additional permissions, and service statistics.
+    /// Inspect usage reporting, optional permissions, and update-check statistics.
     Status,
     /// Preview locally queued unsent usage data (credentials omitted).
     Preview,
@@ -31,7 +32,7 @@ pub enum TelemetrySubcommand {
     },
     /// Enable CI usage reporting for an isolated per-job CI state directory.
     EnableCi,
-    /// Disable usage reporting, optional scopes, and service statistics.
+    /// Disable usage reporting, optional scopes, and update-check statistics.
     Disable,
     /// Stop collection and request authenticated deletion of retained server data.
     Delete,
@@ -217,10 +218,7 @@ pub fn run_telemetry(
         if json {
             return format_json(&dry_run_json(&config.tool, name));
         }
-        return Ok(format!(
-            "Dry run: would execute `{} {name}` for {} (no state or network changes made).",
-            config.command_name, config.tool
-        ));
+        return Ok(dry_run_human(config, name));
     }
     execute_telemetry_with_dry_run(config, action, mode, dry_run)
 }

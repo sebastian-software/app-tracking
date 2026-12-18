@@ -44,6 +44,36 @@ impl From<Option<bool>> for OptInDecision {
     }
 }
 
+/// Why opt-in usage reporting is not collecting, in reporting precedence.
+///
+/// [`Client`] status shows the saved decision; this explains the effective
+/// state, for example a saved grant overridden by `DO_NOT_TRACK`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum UsageBlock {
+    /// Authenticated deletion is queued and awaiting server confirmation.
+    DeletionPending,
+    /// `DO_NOT_TRACK` is set in the environment.
+    DoNotTrack,
+    /// `APP_TRACKING_TELEMETRY` is set to a value other than `on`.
+    Environment,
+    /// The host's own telemetry setting or environment variable turned reporting off.
+    HostSetting,
+    /// CI was detected without an isolated CI state root and `APP_TRACKING_CI=telemetry-v1`.
+    CiAuthorization,
+    /// Reporting was turned off with a saved `disabled` setting.
+    Disabled,
+    /// The saved decision is a refusal or withdrawal.
+    Declined,
+    /// No decision has been saved yet.
+    Undecided,
+    /// The grant expired after 90 days without accepted reports.
+    Expired,
+    /// The saved grant covers a different set of opt-in metrics and needs a new confirmation.
+    ConsentOutdated,
+}
+
 /// An effective answer to an explicit permission request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionOutcome {
@@ -104,7 +134,8 @@ impl Client {
     /// Deferrals wait 1, 3, 7, 14, 30, and 90 days, then repeat the schedule.
     ///
     /// Reuses existing grants and refusals. A blank answer chooses "later";
-    /// "no" or "never" permanently declines further reminders. Only a later
+    /// "never" permanently declines further reminders. Because "no" could mean
+    /// either "later" or "never", the dialog asks again instead of guessing. Only a later
     /// eligible host call can show a due reminder; no timer or network is used.
     /// Minimal local prompt timing is saved before display, including on EOF.
     /// CI, workers, nonterminals, and `Interaction::Never` never open a dialog.
@@ -342,7 +373,7 @@ impl Client {
         }
         if metrics.iter().any(|m| m.system == SystemContext::Full) {
             text.push_str(
-                "Also: OS family/version, executable architecture, and CPU family/generation.\n",
+                "Also: OS family/version, executable architecture, CPU family/generation, and on Linux the distribution and kernel version.\n",
             );
         } else if metrics.iter().any(|m| m.system == SystemContext::Platform) {
             text.push_str("Also: OS family and executable architecture.\n");
@@ -403,12 +434,18 @@ fn ask_reminder(
         match answer.as_str() {
             "y" | "yes" => return Ok(Some(ReminderAnswer::Allow)),
             "" | "l" | "later" => return Ok(Some(ReminderAnswer::Later)),
-            "n" | "no" | "never" => return Ok(Some(ReminderAnswer::Never)),
+            // "no" is ambiguous between "later" and "never", so ask again.
+            "never" => return Ok(Some(ReminderAnswer::Never)),
             _ => output
                 .write_all(b"Please choose yes, later, or never: ")
                 .map_err(|_| Error::Interaction)?,
         }
     }
+}
+
+/// Whether stdin and stderr are both terminals, so a dialog can be shown.
+pub(super) fn terminal() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
 pub(super) fn ask(
@@ -743,7 +780,10 @@ mod tests {
             ("\n", Some(ReminderAnswer::Later)),
             ("later\n", Some(ReminderAnswer::Later)),
             ("yes\n", Some(ReminderAnswer::Allow)),
-            ("no\n", Some(ReminderAnswer::Never)),
+            // "no" is ambiguous, so the dialog asks again instead of choosing.
+            ("no\n", None),
+            ("n\nlater\n", Some(ReminderAnswer::Later)),
+            ("no\nnever\n", Some(ReminderAnswer::Never)),
             ("never\n", Some(ReminderAnswer::Never)),
             ("", None),
             ("yes", None),
