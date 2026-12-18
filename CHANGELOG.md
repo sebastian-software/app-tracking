@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.13.0](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.12.1...app-tracking-v0.13.0) (2026-12-18)
+
+
+### Features
+
+* **cli:** expose --dry-run without clap; add integrator quick start and parity gaps ([#286](https://github.com/sebastian-software/app-tracking/issues/286)) ([aa06b98](https://github.com/sebastian-software/app-tracking/commit/aa06b98c3fc6fa7529478e27af8634856bfe49db))
+
+
+### Bug Fixes
+
+* **clients:** apply private-file checks to the update cache ([#287](https://github.com/sebastian-software/app-tracking/issues/287)) ([bba3ed4](https://github.com/sebastian-software/app-tracking/commit/bba3ed4a857ba9f27e1af45f56e0caf792074aaa))
+* **clients:** explain telemetry blocks and update-check statistics in the telemetry command ([#289](https://github.com/sebastian-software/app-tracking/issues/289)) ([0ebdd37](https://github.com/sebastian-software/app-tracking/commit/0ebdd3773b5908a90ffccfe9c62cc5d189cbc02b))
+* **deps:** update actions/upload-pages-artifact action to v5.0.1 ([#294](https://github.com/sebastian-software/app-tracking/issues/294)) ([cf04aef](https://github.com/sebastian-software/app-tracking/commit/cf04aef3a77c26b598f6acd6bdcb5609e2fb415b))
+* **deps:** update dependency @workos-inc/node to v12.6.0 ([db38959](https://github.com/sebastian-software/app-tracking/commit/db38959073e7408bba6a41131f07f5fe58034f85))
+* **deps:** update dependency oxfmt to v0.83.0 ([#296](https://github.com/sebastian-software/app-tracking/issues/296)) ([9b1239a](https://github.com/sebastian-software/app-tracking/commit/9b1239a5a731a93f61b0c316564ea0338039a3ac))
+* **deps:** update googleapis/release-please-action action to v5.0.3 ([07a7c30](https://github.com/sebastian-software/app-tracking/commit/07a7c304e9bf8046b8326053bbeb3b5521a8569a))
+* **deps:** update postgres:19.0-alpine docker digest to 6b82e2d ([#293](https://github.com/sebastian-software/app-tracking/issues/293)) ([b858a95](https://github.com/sebastian-software/app-tracking/commit/b858a95e536f11d7f01396a7c8c7847e3c55c174))
+* **deps:** update taiki-e/install-action action to v2.91.3 ([#295](https://github.com/sebastian-software/app-tracking/issues/295)) ([4c92c9c](https://github.com/sebastian-software/app-tracking/commit/4c92c9c8c54fb1078f87a7b7e45b69cebd99fe9f))
+* **node-client:** align reset, update-check, settings, and veto behavior with Rust ([#290](https://github.com/sebastian-software/app-tracking/issues/290)) ([3dd887b](https://github.com/sebastian-software/app-tracking/commit/3dd887bddac4e73e2a37748a08a64febbb5e0f21))
+* **reporting:** harden dashboard month range and error states ([#284](https://github.com/sebastian-software/app-tracking/issues/284)) ([42d2fa0](https://github.com/sebastian-software/app-tracking/commit/42d2fa0be064cce42b7d65dc42b6149593946722))
+* **reporting:** restore no-store on public usage; correct retention, limits, and activation docs ([#283](https://github.com/sebastian-software/app-tracking/issues/283)) ([cfafd4d](https://github.com/sebastian-software/app-tracking/commit/cfafd4d7a6e915dfd09852ceb22bf420e845c777))
+* **service:** alert on stale version responses and extend background refreshes ([#292](https://github.com/sebastian-software/app-tracking/issues/292)) ([db49135](https://github.com/sebastian-software/app-tracking/commit/db49135378c64adab8d0f2e5b1b401929a6513e5))
+* **service:** persist the version fallback, slim the edge bundle, and harden statistics ([#282](https://github.com/sebastian-software/app-tracking/issues/282)) ([ebd30ed](https://github.com/sebastian-software/app-tracking/commit/ebd30edb87cd761a83349075b6ff5050bf56ec28))
+* **storage:** harden migrations, retention budgets, and history finalization ([#285](https://github.com/sebastian-software/app-tracking/issues/285)) ([bb62ecf](https://github.com/sebastian-software/app-tracking/commit/bb62ecf3972d1a247d28a226d220da24da2f82c3))
+* **storage:** require the maintenance login for retention and operations ([#297](https://github.com/sebastian-software/app-tracking/issues/297)) ([ffd1c95](https://github.com/sebastian-software/app-tracking/commit/ffd1c95a2a1b36ddcfb402ee7dfb9d90ade0f7b7))
+
 ## [0.12.1](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.12.0...app-tracking-v0.12.1) (2026-12-15)
 
 
