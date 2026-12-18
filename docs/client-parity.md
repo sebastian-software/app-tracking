@@ -70,7 +70,7 @@ Both SDKs now share:
 - OS-idiomatic default roots (`default_state_root` / `defaultReportingStateRoot`, `default_shared_profile_root` / `defaultSharedProfileRoot`, `default_cache_root` / `defaultCacheRoot`) honoring `APP_TRACKING_STATE_DIR`, `XDG_STATE_HOME`, and `XDG_CACHE_HOME` overrides.
 - Unified CI environment detection across `UpdateClient`, environment policy resolution, and hosts (`is_ci_environment` / `isCiEnvironment`), covering `CI`, `CONTINUOUS_INTEGRATION`, `GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `JENKINS_URL`, and `TF_BUILD`.
 - Centralized service-statistics eligibility (`ServiceStatisticsPolicy` / `serviceStatisticsPolicy`), ensuring a personal `disabled` veto also suppresses CI service statistics.
-- Delegated `telemetry` subcommand execution (`cli::execute_telemetry` plus optional `clap` feature `cli::TelemetryCommand` in Rust; `runTelemetryCommand` in Node) and hosted opt-in reminder helpers (`offer_hosted_opt_in_reminder` / `offerHostedOptInReminder`). Both print the same snake_case `--json` keys for every action, verified against `contracts/telemetry-command.json`, including `blocked_by` (`UsageBlock`), which explains why usage reporting is not collecting.
+- Delegated `telemetry` subcommand execution (`cli::execute_telemetry` / `cli::execute_telemetry_with_dry_run` plus optional `clap` feature `cli::TelemetryCommand` in Rust; `runTelemetryCommand` in Node) and hosted opt-in reminder helpers (`offer_hosted_opt_in_reminder` / `offerHostedOptInReminder`). Both print the same snake_case `--json` keys for every action, verified against `contracts/telemetry-command.json`, including `blocked_by` (`UsageBlock`), which explains why usage reporting is not collecting.
 - Identical human-readable `telemetry` output and error messages. Both SDKs render the templates in `contracts/telemetry-command-messages.json` and run its `cases` (status, enable/disable/delete, vetoes, offline sync, and scope prerequisites) as exact-output tests. `enable` checks blocks that agreeing can't lift (pending deletion, `DO_NOT_TRACK`, `APP_TRACKING_TELEMETRY`, host settings, expired grants) before prompting, suggests `--accept` only when no terminal is available, and echoes the disclosure only with `--accept`.
 - Settings-mode requests for additional scopes that reconsider an earlier refusal (`request_history_opt_in_in_settings` / `requestHistoryOptInInSettings`, `request_public_usage_opt_in_in_settings` / `requestPublicUsageOptInInSettings`, `request_profile_linking_v2_in_settings` / `requestProfileLinkingInSettings`), used by `telemetry history|publication|profile enable`.
 
@@ -233,7 +233,9 @@ released v1 behavior.
 
 - **Read-only `--dry-run` and policy probes:** Both clients use read-only state
   inspection for `service_statistics_policy` / `evaluateServiceStatistics` and
-  for `--dry-run status` / `--dry-run preview`. Dry-run invocations and
+  for `--dry-run status` / `--dry-run preview`. In Rust, `--dry-run` is available
+  without the `clap` feature through `cli::execute_telemetry_with_dry_run`;
+  `cli::run_telemetry` delegates to it, so both paths print the same output. Dry-run invocations and
   update-check policy probes never write, prune, or discard `state.json`,
   `queue.json`, or `project-cache.json` on disk, even under an active veto
   (`DO_NOT_TRACK=1`, disabled) or expired rows.
@@ -299,6 +301,12 @@ released v1 behavior.
 - **Download User-Agent headers:** Rust sends `app-tracking-resource-client` on
   resource download requests; Node sends `app-tracking-node` on artifact
   transfers.
+- **`CliClient` surface:** Node's `CliClient` wraps `requestReportingOptIn`,
+  `enableReporting`, and `checkForUpdates`. Rust's `CliClient` has no
+  equivalents: Rust hosts ask and enable on `Client` before wrapping it (or use
+  the delegated `telemetry enable`) and run the synchronous `UpdateClient`, or
+  `HostedCliConfig::update_client`, independently. The underlying consent and
+  update behavior is the same.
 - **`CliClient` withdrawal return types:** Rust's `CliClient::withdraw_reporting`
   and `disable_reporting` return `Result<Status, Error>`; Node's
   `CliClient.withdrawReporting` and `disableReporting` return
@@ -335,6 +343,36 @@ released v1 behavior.
   unsafe_code = "deny"`. Standard Rust descriptors already set `O_CLOEXEC`,
   stdio is redirected to `Stdio::null()`, and detached workers are bounded to
   5 seconds.
+
+## Known gaps
+
+Each entry names the affected behavior, why it exists, what closes it, and the
+issue that tracks it. Remove an entry in the PR that closes its issue.
+
+### Implicit `DO_NOT_TRACK` reads in low-level clients (intentional)
+
+- **Affected behavior:** Node's `Client` and `CliClient` apply `DO_NOT_TRACK`
+  and the other policy variables on their own, and Node's `UpdateClient` reads
+  `DO_NOT_TRACK` and the CI flags. Rust's low-level
+  `UpdateClient` and `Client::registered` read no policy variables. A host that
+  builds them directly must map `DO_NOT_TRACK` itself, for example with
+  `UpdateClient::with_service_metrics(false)` and
+  `cli::policy_from_environment`. Rust's `HostedCliConfig`, `Client::hosted`,
+  and `ServiceStatisticsPolicy::from_environment` read it automatically.
+- **Reason:** Rust's low-level constructors take explicit host policy so that
+  embedding the crate never changes behavior through ambient process state.
+  Changing that now would alter released Rust behavior for existing hosts.
+- **Acceptance criteria:** none planned. The high-level Rust paths
+  (`HostedCliConfig` and `Client::hosted`) are the recommended way to get the
+  same automatic behavior as Node. Revisit if a low-level Rust host needs
+  implicit environment handling.
+- **Tracking issue:** recorded in [#264](https://github.com/sebastian-software/app-tracking/issues/264);
+  see also [Intentional runtime differences](#intentional-runtime-differences).
+
+### Legacy v1 profiles (intentional)
+
+See [Intentional legacy v1 exception](#intentional-legacy-v1-exception). New
+Rust integrations use the `*_v2` profile methods.
 
 ## Maintaining the baseline
 

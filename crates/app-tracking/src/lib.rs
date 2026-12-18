@@ -15,10 +15,10 @@
 //! use app_tracking::{Mode, Tool, UpdateClient};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let tool = Tool::new("dalo", "1.0.0", "npm", "stable")?;
+//! let tool = Tool::new("dalo", "1.0.0", "github", "stable")?;
 //! let client = UpdateClient::new("https://updates.example.com", "/my/cache/updates", tool)?;
 //! if let Ok(Some(update)) = client.check(Mode::Enabled) {
-//!     eprintln!("Update available: {}. Run: npm install -g getdalo", update.latest_version);
+//!     eprintln!("Update available: {}. See {}", update.latest_version, update.release_url);
 //! }
 //! # Ok(())
 //! # }

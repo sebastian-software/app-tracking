@@ -17,6 +17,158 @@ linking. Ferriki adoption and separately registered runtime/host version fields
 still need their own delivery evidence. The package supports Node.js 22, 24,
 and 26, in both ESM and CommonJS consumers.
 
+## Install
+
+```sh
+npm install @sebastian-software/app-tracking
+```
+
+The package has no runtime dependencies and no install script.
+
+## Quick start for a new CLI
+
+A new tool must be registered with the service first. Otherwise reporting
+clients reject its ID with a configuration error, and update checks get
+`404 unknown_tool` from the service. See
+[add a new tool](https://github.com/sebastian-software/app-tracking/blob/main/docs/add-a-tool.md).
+Then `runTelemetryCommand` and `CliClient` wire a CLI to the hosted service:
+
+```ts
+import {
+  CliClient,
+  HOSTED_REPORTING_ORIGIN,
+  defaultCacheRoot,
+  defaultReportingStateRoot,
+  defaultSharedProfileRoot,
+  isCiEnvironment,
+  runTelemetryCommand,
+  validateCiStateRoot,
+  type HostedCliConfig,
+} from "@sebastian-software/app-tracking";
+
+const args = process.argv.slice(2);
+const json = args.includes("--json");
+const offline = args.includes("--offline");
+const noAnalytics = args.includes("--no-analytics");
+const [command, ...rest] = args.filter(
+  (arg) => !["--json", "--offline", "--no-analytics"].includes(arg),
+);
+
+// 1. Map the host's own flags onto the shared configuration.
+const config: HostedCliConfig = {
+  tool: "example-tool",
+  version: "1.0.0",
+  commandName: "example-tool telemetry",
+  purpose: "Help prioritize Example Tool commands and platform support.",
+  offline,
+  hostTelemetryDisabled: noAnalytics,
+  interactive: !json,
+};
+
+if (command === "telemetry") {
+  // 2. Delegate the whole `telemetry` subcommand to the SDK.
+  const result = await runTelemetryCommand(config, rest, { json });
+  console.log(result.output);
+} else if (command === "build") {
+  // Reporting and update checks are advisory: an error never stops the command.
+  const services = await commandServices();
+  try {
+    // 3. One command, one observation; the package owns its background worker.
+    await services?.recordInvocation("build");
+    // ... run the actual command here ...
+    // 4. Check for updates where a notice fits the command's output.
+    const update = await services?.checkForUpdates();
+    if (update?.ok && update.value) {
+      console.error(`Update ${update.value.latestVersion} available: ${update.value.releaseUrl}`);
+    }
+  } finally {
+    // 5. Join local work and hand off due delivery; never waits for it.
+    await services?.complete();
+  }
+}
+
+async function commandServices(): Promise<CliClient | undefined> {
+  const stateRoot = defaultReportingStateRoot(config.tool);
+  const cacheRoot = defaultCacheRoot(config.tool);
+  if (!stateRoot || !cacheRoot) return undefined;
+  // On CI, count only in a validated per-job directory (see `telemetry enable-ci`).
+  const ciRoot = process.env.APP_TRACKING_CI_STATE_DIR;
+  const ciStateRoot =
+    isCiEnvironment() && ciRoot
+      ? await validateCiStateRoot(ciRoot, stateRoot).catch(() => undefined)
+      : undefined;
+  try {
+    return new CliClient({
+      origin: HOSTED_REPORTING_ORIGIN,
+      tool: config.tool,
+      version: config.version,
+      stateRoot: ciStateRoot ?? stateRoot,
+      sharedProfileRoot: defaultSharedProfileRoot(),
+      interaction: json ? "never" : "terminal",
+      policy: { offline, hostDisabled: noAnalytics, isolatedCiState: ciStateRoot !== undefined },
+      invocation: { metric: "cli.invocation", categories: { build: { command: "build" } } },
+      updates: {
+        cacheRoot,
+        distribution: "github",
+        mode: json || isCiEnvironment() ? "disabled" : "enabled",
+      },
+    });
+  } catch {
+    return undefined;
+  }
+}
+```
+
+- **Telemetry command.** `runTelemetryCommand` implements `status`, `preview`,
+  `enable`, `enable-ci`, `disable`, `delete`, `sync`, and the `history`,
+  `publication`, and `profile` actions, with `--json`, `--dry-run`, `--accept`,
+  and `--all-tools` (or `{ json, dryRun }` options). See the
+  [command reference](https://github.com/sebastian-software/app-tracking/blob/main/docs/client-comparison.md#delegated-telemetry-command-reference).
+- **Workers.** The package owns its background worker, so the host has no
+  worker arguments to handle.
+- **CI reporting.** On CI, the example counts only in a validated
+  `APP_TRACKING_CI_STATE_DIR` (`isolatedCiState: true`), and only after an
+  operator has run `telemetry enable-ci`. Otherwise CI runs count nothing.
+- **Asking for permission.** Nothing above asks. At a suitable interactive
+  point, call `offerHostedOptInReminder(config)` or let users run
+  `example-tool telemetry enable`.
+- **Updates.** `checkForUpdates` applies the saved personal `disabled` choice,
+  `DO_NOT_TRACK`, and the service-statistics opt-outs before a request.
+  `complete()` cancels an unfinished check.
+
+### Map host settings
+
+`HostedCliConfig` configures `runTelemetryCommand` and
+`offerHostedOptInReminder`. Pass the same settings to `CliClient` so both
+agree:
+
+| Host setting                              | `HostedCliConfig`                         | `CliClient` options                                                                                                                 |
+| ----------------------------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `--offline` or an offline config value    | `offline: true`                           | `policy: { offline: true }`                                                                                                         |
+| An analytics opt-out flag or config value | `hostTelemetryDisabled: true`             | `policy: { hostDisabled: true }`                                                                                                    |
+| A separate service-statistics opt-out     | `hostServiceMetricsDisabled: true`        | `updates: { serviceMetrics: false, ... }`                                                                                           |
+| A host environment variable for either    | `telemetryEnvVar`, `serviceMetricsEnvVar` | Read it yourself and set the options above                                                                                          |
+| JSON, editor, or agent output             | `interactive: false`                      | `interaction: "never"`                                                                                                              |
+| An existing state directory to keep       | `stateRoot`                               | `stateRoot`                                                                                                                         |
+| A custom shared profile root              | `sharedProfileRoot`                       | `sharedProfileRoot`                                                                                                                 |
+| A host-named CI state directory variable  | `ciStateDirEnvVar`                        | Read the variable, check it with `validateCiStateRoot`, and pass the result as `stateRoot` with `policy: { isolatedCiState: true }` |
+| How the tool was installed                | Not used                                  | `updates: { distribution: "github", ... }`                                                                                          |
+| A test or staging service                 | `origin`                                  | `origin`                                                                                                                            |
+
+`runTelemetryCommand` falls back to `defaultReportingStateRoot` and
+`defaultSharedProfileRoot` for unset roots. `CliClient` has no such defaults:
+it requires `stateRoot`, and `updates.cacheRoot` when updates are configured,
+and it links no shared profile without `sharedProfileRoot`. Resolve them with
+`defaultReportingStateRoot`, `defaultSharedProfileRoot`, and `defaultCacheRoot`
+and pass them in, as the quick start does. Rust's `HostedCliConfig` builds the
+reporting and update clients itself.
+
+With isolated CI state, `CliClient` looks for the saved personal `disabled`
+choice under `defaultReportingStateRoot`, while `runTelemetryCommand` uses
+`stateRoot`. A host with a custom personal root that enables update checks on
+CI should also set `APP_TRACKING_STATE_DIR` to that root, or pass
+`updates.serviceMetrics: false` there. The quick start disables updates on CI.
+
 ## Build and verify
 
 From the repository root, using its pinned pnpm and Node.js versions:
@@ -458,7 +610,7 @@ Offline policy overrides an enabled update mode and blocks all network work.
 Reporting refusal/disable does not disable updates. CI retains its separate
 state, revision/isolation prerequisites, and explicit grant. The low-level
 `reporting` and `updates` clients remain available for advanced integrations.
-Actual Ardo adoption and deletion of its temporary implementation remain in
+Ardo adopted this composition in
 [Ardo PR #440](https://github.com/sebastian-software/ardo/pull/440).
 
 ## Public API index

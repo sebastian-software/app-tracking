@@ -50,16 +50,22 @@ ordinary usage without project fields. No raw repository metadata is stored.
 
 ### Policy mapping
 
-| Host input                        | `Policy` field                            | Effect                                                             |
-| --------------------------------- | ----------------------------------------- | ------------------------------------------------------------------ |
-| `DO_NOT_TRACK=1`                  | `do_not_track`                            | Hard collection/upload veto; discard unsent usage                  |
-| Host telemetry disabled           | `host_disabled`                           | Same veto; does not change the stored decision                     |
-| `APP_TRACKING_TELEMETRY`          | `telemetry`                               | Absent/`on` evaluates consent; `off` or invalid values veto        |
-| `APP_TRACKING_CONSENT`            | `environment_consent`                     | Exact `telemetry-v1` is an informed process/deployment grant       |
-| Host CI detection                 | `ci`                                      | CI cannot inherit local state or consent                           |
-| `APP_TRACKING_CI`                 | `ci_revision`                             | CI additionally requires exact `telemetry-v1`                      |
-| Isolated `APP_TRACKING_STATE_DIR` | constructor root plus `isolated_ci_state` | Host attests a private root unique to this CI run                  |
-| Host offline setting              | `offline`                                 | No networking, including deletion; permitted local counts continue |
+| Host input                                     | `Policy` field                            | Effect                                                                             |
+| ---------------------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------- |
+| `DO_NOT_TRACK=1`                               | `do_not_track`                            | Hard collection/upload veto; discard unsent usage                                  |
+| Host telemetry disabled                        | `host_disabled`                           | Same veto; does not change the stored decision                                     |
+| `APP_TRACKING_TELEMETRY`                       | `telemetry`                               | Absent/`on` evaluates consent; `off` or invalid values veto                        |
+| `APP_TRACKING_CONSENT`                         | `environment_consent`                     | Exact `telemetry-v1` is an informed process/deployment grant                       |
+| Host CI detection                              | `ci`                                      | CI cannot inherit local state or consent                                           |
+| `APP_TRACKING_CI`                              | `ci_revision`                             | CI additionally requires exact `telemetry-v1`                                      |
+| Isolated CI root (`APP_TRACKING_CI_STATE_DIR`) | constructor root plus `isolated_ci_state` | Host attests a private root unique to this CI run, separate from the personal root |
+| Host offline setting                           | `offline`                                 | No networking, including deletion; permitted local counts continue                 |
+
+`APP_TRACKING_STATE_DIR` names the personal state root, not a CI root. Pass the
+CI root from `APP_TRACKING_CI_STATE_DIR` (or a host-named variable) through
+`cli::validate_ci_state_root(root, personal)`, which rejects a root that
+overlaps the personal state tree. See the
+[environment variable reference](environment-variables.md).
 
 Persisted decline/withdrawal beats an environment grant. A stored explicit
 grant survives absence of the environment value. An environment grant stores

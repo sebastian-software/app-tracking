@@ -158,8 +158,8 @@ budget yet. Published minimum prices are not a service cost estimate.
 
 ## Delivery sequence and acceptance
 
-The [implementation tracker](https://github.com/sebastian-software/app-tracking/issues/17)
-breaks these outcomes into issues with explicit prerequisites. Start with the
+The [historical delivery roadmap](https://github.com/sebastian-software/app-tracking/issues/17),
+now retired, broke these outcomes into issues with explicit prerequisites. Start with the
 [version endpoint](https://github.com/sebastian-software/app-tracking/issues/1).
 The shared update client and Dalo's version-only migration can ship before
 telemetry is ready.

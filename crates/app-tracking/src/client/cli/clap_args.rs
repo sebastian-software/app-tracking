@@ -3,8 +3,7 @@
 
 use super::{
     HostedCliConfig, OutputMode, ProfileAction, ScopeAction, TelemetryAction,
-    TelemetryCommandError,
-    telemetry_command::{dry_run_human, dry_run_json, execute_telemetry_with_dry_run, format_json},
+    TelemetryCommandError, execute_telemetry_with_dry_run,
 };
 use clap::{Args, Subcommand};
 
@@ -162,43 +161,7 @@ impl TelemetryCommand {
     }
 }
 
-fn is_mutating(action: TelemetryAction) -> bool {
-    !matches!(
-        action,
-        TelemetryAction::Status
-            | TelemetryAction::Preview
-            | TelemetryAction::History(ScopeAction::Status)
-            | TelemetryAction::Publication(ScopeAction::Status)
-            | TelemetryAction::Profile(ProfileAction::Status)
-    )
-}
-
-fn action_label(action: TelemetryAction) -> &'static str {
-    match action {
-        TelemetryAction::Status => "status",
-        TelemetryAction::Preview => "preview",
-        TelemetryAction::Enable { .. } => "enable",
-        TelemetryAction::EnableCi => "enable-ci",
-        TelemetryAction::Disable => "disable",
-        TelemetryAction::Delete => "delete",
-        TelemetryAction::Sync => "sync",
-        TelemetryAction::History(ScopeAction::Enable { .. }) => "history enable",
-        TelemetryAction::History(ScopeAction::Disable) => "history disable",
-        TelemetryAction::History(ScopeAction::Status) => "history status",
-        TelemetryAction::History(ScopeAction::Sync) => "history sync",
-        TelemetryAction::Publication(ScopeAction::Enable { .. }) => "publication enable",
-        TelemetryAction::Publication(ScopeAction::Disable) => "publication disable",
-        TelemetryAction::Publication(ScopeAction::Status) => "publication status",
-        TelemetryAction::Publication(ScopeAction::Sync) => "publication sync",
-        TelemetryAction::Profile(ProfileAction::Enable { .. }) => "profile enable",
-        TelemetryAction::Profile(ProfileAction::Disable) => "profile disable",
-        TelemetryAction::Profile(ProfileAction::Status) => "profile status",
-        TelemetryAction::Profile(ProfileAction::Sync) => "profile sync",
-        TelemetryAction::Profile(ProfileAction::Reset { .. }) => "profile reset",
-    }
-}
-
-/// Execute a parsed [`TelemetryCommand`] using [`super::execute_telemetry`].
+/// Execute a parsed [`TelemetryCommand`] using [`super::execute_telemetry_with_dry_run`].
 /// When `dry_run` is true, mutating actions describe their planned effect
 /// without writing local state or performing network I/O.
 pub fn run_telemetry(
@@ -213,12 +176,5 @@ pub fn run_telemetry(
     } else {
         OutputMode::Human
     };
-    if dry_run && is_mutating(action) {
-        let name = action_label(action);
-        if json {
-            return format_json(&dry_run_json(&config.tool, name));
-        }
-        return Ok(dry_run_human(config, name));
-    }
     execute_telemetry_with_dry_run(config, action, mode, dry_run)
 }

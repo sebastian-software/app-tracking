@@ -18,6 +18,245 @@ reuse the reporting `client` below. They are separate host-controlled actions,
 not a startup script to execute in sequence. All origins and paths are synthetic;
 the host supplies its endpoint and private absolute paths for the current OS.
 
+## Quick start for a new CLI
+
+These two programs are complete, unlike the snippets in later sections. They
+show the recommended high-level path for a new command-line tool: install the
+SDK, delegate the `telemetry` subcommand, dispatch internal workers, count one
+invocation, and check for updates. First register the tool with the service, as
+described in [add a new tool](add-a-tool.md); otherwise both clients reject its
+ID. Neither program asks for permission. Offer the hosted reminder
+(`cli::offer_hosted_opt_in_reminder` / `offerHostedOptInReminder`) at a suitable
+interactive point, or let users run `<tool> telemetry enable`.
+
+**Rust** (`cargo add app-tracking --features clap` and `cargo add clap --features derive`)
+
+```rust
+use app_tracking::Mode;
+use app_tracking::cli::{
+    CliClient, HostedCliConfig, TelemetryCommand, is_ci_environment, run_telemetry,
+};
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+struct Cli {
+    /// Print machine-readable output.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Make no network requests.
+    #[arg(long, global = true)]
+    offline: bool,
+    /// The host's own analytics switch.
+    #[arg(long, global = true)]
+    no_analytics: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Build the project.
+    Build,
+    /// Inspect and change usage reporting.
+    Telemetry {
+        #[command(flatten)]
+        telemetry: TelemetryCommand,
+        /// Describe a change without making it.
+        #[arg(long, global = true)]
+        dry_run: bool,
+    },
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = HostedCliConfig::new(
+        "example-tool",
+        env!("CARGO_PKG_VERSION"),
+        "example-tool telemetry",
+        "Help prioritize Example Tool commands and platform support.",
+    );
+    // 1. Before parsing flags: run the SDK's internal workers and exit.
+    if config.handle_internal_workers(std::env::args_os().skip(1)) {
+        return Ok(());
+    }
+    // 2. Map the host's own flags onto the shared configuration.
+    let cli = Cli::parse();
+    let config = config
+        .with_offline(cli.offline)
+        .with_host_telemetry_disabled(cli.no_analytics)
+        .with_interactive(!cli.json);
+    match cli.command {
+        // 3. Delegate the whole `telemetry` subcommand to the SDK.
+        Command::Telemetry { telemetry, dry_run } => {
+            println!("{}", run_telemetry(&config, &telemetry, cli.json, dry_run)?);
+        }
+        Command::Build => {
+            // Reporting and update checks are advisory: an error never stops the command.
+            // 4. Count one invocation; this never prompts or waits for the network.
+            let mut reporting = config.reporting_client().ok().map(CliClient::new);
+            if let Some(reporting) = reporting.as_mut() {
+                let _ = reporting.record_invocation(
+                    "cli.invocation",
+                    [("command".into(), "build".into())].into(),
+                );
+            }
+            // ... run the actual command here ...
+            // 5. Check for updates where a notice fits the command's output.
+            //    Update clients don't read `with_offline`; pass the mode.
+            let mode = if cli.offline { Mode::Offline } else { Mode::Enabled };
+            if is_ci_environment() {
+                if cli.no_analytics {
+                    // The detached worker starts before flag parsing and can't
+                    // see this flag, so check in the foreground instead.
+                    if let Ok(updates) = config.ci_update_client() {
+                        let _ = updates.check(mode);
+                    }
+                } else {
+                    let _ = config.spawn_ci_update_check(mode);
+                }
+            } else if !cli.json
+                && let Ok(updates) = config.update_client()
+                && let Ok(Some(update)) = updates.check(mode)
+            {
+                eprintln!("Update {} available: {}", update.latest_version, update.release_url);
+            }
+            // 6. Hand off due delivery to a short-lived worker; never waits for it.
+            if let Some(mut reporting) = reporting {
+                let _ = reporting.complete();
+            }
+        }
+    }
+    Ok(())
+}
+```
+
+**Node.js** (`npm install @sebastian-software/app-tracking`)
+
+```ts
+import {
+  CliClient,
+  HOSTED_REPORTING_ORIGIN,
+  defaultCacheRoot,
+  defaultReportingStateRoot,
+  defaultSharedProfileRoot,
+  isCiEnvironment,
+  runTelemetryCommand,
+  validateCiStateRoot,
+  type HostedCliConfig,
+} from "@sebastian-software/app-tracking";
+
+const args = process.argv.slice(2);
+const json = args.includes("--json");
+const offline = args.includes("--offline");
+const noAnalytics = args.includes("--no-analytics");
+const [command, ...rest] = args.filter(
+  (arg) => !["--json", "--offline", "--no-analytics"].includes(arg),
+);
+
+// 1. Map the host's own flags onto the shared configuration.
+const config: HostedCliConfig = {
+  tool: "example-tool",
+  version: "1.0.0",
+  commandName: "example-tool telemetry",
+  purpose: "Help prioritize Example Tool commands and platform support.",
+  offline,
+  hostTelemetryDisabled: noAnalytics,
+  interactive: !json,
+};
+
+if (command === "telemetry") {
+  // 2. Delegate the whole `telemetry` subcommand to the SDK.
+  const result = await runTelemetryCommand(config, rest, { json });
+  console.log(result.output);
+} else if (command === "build") {
+  // Reporting and update checks are advisory: an error never stops the command.
+  const services = await commandServices();
+  try {
+    // 3. One command, one observation; the package owns its background worker.
+    await services?.recordInvocation("build");
+    // ... run the actual command here ...
+    // 4. Check for updates where a notice fits the command's output.
+    const update = await services?.checkForUpdates();
+    if (update?.ok && update.value) {
+      console.error(`Update ${update.value.latestVersion} available: ${update.value.releaseUrl}`);
+    }
+  } finally {
+    // 5. Join local work and hand off due delivery; never waits for it.
+    await services?.complete();
+  }
+}
+
+async function commandServices(): Promise<CliClient | undefined> {
+  const stateRoot = defaultReportingStateRoot(config.tool);
+  const cacheRoot = defaultCacheRoot(config.tool);
+  if (!stateRoot || !cacheRoot) return undefined;
+  // On CI, count only in a validated per-job directory (see `telemetry enable-ci`).
+  const ciRoot = process.env.APP_TRACKING_CI_STATE_DIR;
+  const ciStateRoot =
+    isCiEnvironment() && ciRoot
+      ? await validateCiStateRoot(ciRoot, stateRoot).catch(() => undefined)
+      : undefined;
+  try {
+    return new CliClient({
+      origin: HOSTED_REPORTING_ORIGIN,
+      tool: config.tool,
+      version: config.version,
+      stateRoot: ciStateRoot ?? stateRoot,
+      sharedProfileRoot: defaultSharedProfileRoot(),
+      interaction: json ? "never" : "terminal",
+      policy: { offline, hostDisabled: noAnalytics, isolatedCiState: ciStateRoot !== undefined },
+      invocation: { metric: "cli.invocation", categories: { build: { command: "build" } } },
+      updates: {
+        cacheRoot,
+        distribution: "github",
+        mode: json || isCiEnvironment() ? "disabled" : "enabled",
+      },
+    });
+  } catch {
+    return undefined;
+  }
+}
+```
+
+Rust's `HostedCliConfig` builds the reporting and update clients itself. Node's
+`HostedCliConfig` configures only `runTelemetryCommand` and
+`offerHostedOptInReminder`, so the host passes the same settings to `CliClient`.
+Rust dispatches a reserved worker argument and runs CI update checks in a
+detached worker; Node's package owns its worker and awaits its update check.
+Rust's workers start before flag parsing and can't see host flags, so the Rust
+example checks in the foreground when `--no-analytics` is set. Rust's
+`reporting_client()` picks the isolated CI state on its own; the Node example
+validates `APP_TRACKING_CI_STATE_DIR` and passes it to `CliClient`. Both count
+on CI only after an operator has run `telemetry enable-ci`.
+Without the `clap` feature, Rust hosts map their parser's result to a
+`cli::TelemetryAction` and call `cli::execute_telemetry_with_dry_run`.
+
+| Host setting                              | Rust `HostedCliConfig`                                                     | Node `HostedCliConfig`                    | Node `CliClient` options                                                                                      |
+| ----------------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `--offline` or an offline config value    | `with_offline(true)`, plus `Mode::Offline` for checks on `update_client()` | `offline: true`                           | `policy: { offline: true }`                                                                                   |
+| An analytics opt-out flag or config value | `with_host_telemetry_disabled(true)`                                       | `hostTelemetryDisabled: true`             | `policy: { hostDisabled: true }`                                                                              |
+| A separate service-statistics opt-out     | `with_host_service_metrics_disabled(true)`                                 | `hostServiceMetricsDisabled: true`        | `updates: { serviceMetrics: false, ... }`                                                                     |
+| A host environment variable for either    | `with_telemetry_env_var`, `with_service_metrics_env_var`                   | `telemetryEnvVar`, `serviceMetricsEnvVar` | Read it and set the options above                                                                             |
+| JSON, editor, or agent output             | `with_interactive(false)`                                                  | `interactive: false`                      | `interaction: "never"`                                                                                        |
+| An existing state directory to keep       | `with_state_root(path)`                                                    | `stateRoot`                               | `stateRoot`                                                                                                   |
+| A custom shared profile root              | `with_shared_profile_root(path)`                                           | `sharedProfileRoot`                       | `sharedProfileRoot`                                                                                           |
+| A custom update cache root                | `with_cache_root(path)`                                                    | Not used                                  | `updates: { cacheRoot, ... }`                                                                                 |
+| A host-named CI state directory variable  | `with_ci_state_dir_env_var(name)`                                          | `ciStateDirEnvVar`                        | Read it, check it with `validateCiStateRoot`, pass it as `stateRoot` with `policy: { isolatedCiState: true }` |
+| How the tool was installed                | `with_distribution("github")` (default)                                    | Not used                                  | `updates: { distribution: "github", ... }`                                                                    |
+| A test or staging service                 | `with_origin(origin)`                                                      | `origin`                                  | `origin`                                                                                                      |
+| Reporting client for one command          | `reporting_client()`, wrapped in `cli::CliClient`                          | Not used                                  | `new CliClient(options)`                                                                                      |
+| Update check                              | `update_client()`, `spawn_ci_update_check(mode)` on CI                     | Not used                                  | `checkForUpdates()`                                                                                           |
+| Internal workers                          | `handle_internal_workers(args)` before parsing                             | Not needed                                | Not needed                                                                                                    |
+
+Both `HostedCliConfig` types fall back to the SDK defaults for unset roots
+(`cli::default_state_root` / `defaultReportingStateRoot`,
+`cli::default_shared_profile_root` / `defaultSharedProfileRoot`, and in Rust
+`cli::default_cache_root`). Node's `CliClient` has no such defaults: it requires
+`stateRoot` and, with updates, `updates.cacheRoot`, and links no shared profile
+without `sharedProfileRoot`. Resolve them with the default-root helpers and pass
+them in, as the quick start does. The
+[environment variable reference](environment-variables.md) lists every variable
+these helpers read.
+
 ## Use hosted reporting from a library
 
 Keep one hosted client for the lifetime of a reporting session. It resolves
@@ -611,7 +850,7 @@ JSON/human status snapshots, additional permissions, and service-statistics
 policy checks, CLIs can delegate the entire `telemetry` subcommand directly to
 the SDK.
 
-**Rust** (with optional Cargo feature `clap`, or zero-dependency `execute_telemetry`)
+**Rust** (with optional Cargo feature `clap`, or zero-dependency `execute_telemetry` / `execute_telemetry_with_dry_run`)
 
 ```rust
 use app_tracking::cli::{HostedCliConfig, TelemetryCommand, run_telemetry};
@@ -675,7 +914,10 @@ Both SDKs share the same action tree and shared flags:
 - `--dry-run`: read-only commands (`status`, `preview`, and the `status` sub-actions)
   run normally; mutating commands make no local state changes and perform no
   network I/O, printing the planned action (in `--json` mode:
-  `{ "dry_run": true, "tool": "<tool>", "action": "<action>" }`).
+  `{ "dry_run": true, "tool": "<tool>", "action": "<action>" }`). In Rust, pass
+  `dry_run` to `run_telemetry` (with `clap`) or to
+  `execute_telemetry_with_dry_run` (without it); in Node, pass `--dry-run` in
+  `argv` or `{ dryRun: true }`.
 - `--accept`: confirms informed consent non-interactively on `enable`,
   `history enable`, `publication enable`, and `profile enable` after the caller
   has reviewed the disclosure, and echoes that disclosure once. Without
@@ -714,21 +956,21 @@ Both SDKs share the same action tree and shared flags:
 
 ### Reporting settings and project context
 
-| Task                                                        | Rust                                                                           | Node.js                                                                     |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| Inspect state and redacted data                             | `status`, `preview`                                                            | `status`, `preview`                                                         |
-| Reconsider a saved refusal from explicit settings           | `request_reporting_opt_in_in_settings(reason)`                                 | `requestReportingOptInInSettings(reason)`                                   |
-| Apply an informed operator choice on CI                     | `enable_ci_reporting()`                                                        | `enableCiReporting({ consent: "informed" })`                                |
-| Withdraw, disable, or request deletion                      | `withdraw_reporting`, `disable_reporting`, `delete_reporting`                  | `withdrawReporting`, `disableReporting`, `deleteReporting`                  |
-| Delegate the full `telemetry` subcommand tree               | `cli::execute_telemetry`, optional `clap` feature `cli::TelemetryCommand`      | `runTelemetryCommand(config, argv, options)`                                |
-| Resolve OS-idiomatic state, shared profile, and cache roots | `cli::default_state_root`, `default_shared_profile_root`, `default_cache_root` | `defaultReportingStateRoot`, `defaultSharedProfileRoot`, `defaultCacheRoot` |
-| Unified CI environment detection                            | `cli::is_ci_environment()`                                                     | `isCiEnvironment(env)`                                                      |
-| Service-statistics & repository–device eligibility          | `cli::ServiceStatisticsPolicy`                                                 | `serviceStatisticsPolicy(options)`                                          |
-| Check an isolated job directory                             | `cli::validate_ci_state_root(root, personal)`                                  | `validateCiStateRoot(root, personal)`                                       |
-| Apply environment vetoes                                    | `cli::policy_from_environment(policy)`                                         | `policyFromEnvironment(policy)` (automatic in the Node client)              |
-| Worktree-safe Git origin & bounded `package.json` fallback  | `project::git_origin_from_dir`, `project::discover_repository_context`         | `discoverGitOrigin`, `discoverRepositoryContext`                            |
-| Format hosted disclosure & reminder message                 | `cli::hosted_reporting_notice()`, `cli::offer_hosted_opt_in_reminder()`        | `HOSTED_REPORTING_NOTICE`, `offerHostedOptInReminder()`                     |
-| Dispatch reporting & silent CI update workers               | `cli::handle_internal_workers` / `HostedCliConfig::handle_internal_workers`    | Package-owned reporting worker; async `UpdateClient.check`                  |
+| Task                                                        | Rust                                                                                                             | Node.js                                                                     |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Inspect state and redacted data                             | `status`, `preview`                                                                                              | `status`, `preview`                                                         |
+| Reconsider a saved refusal from explicit settings           | `request_reporting_opt_in_in_settings(reason)`                                                                   | `requestReportingOptInInSettings(reason)`                                   |
+| Apply an informed operator choice on CI                     | `enable_ci_reporting()`                                                                                          | `enableCiReporting({ consent: "informed" })`                                |
+| Withdraw, disable, or request deletion                      | `withdraw_reporting`, `disable_reporting`, `delete_reporting`                                                    | `withdrawReporting`, `disableReporting`, `deleteReporting`                  |
+| Delegate the full `telemetry` subcommand tree               | `cli::execute_telemetry`, `cli::execute_telemetry_with_dry_run`, optional `clap` feature `cli::TelemetryCommand` | `runTelemetryCommand(config, argv, options)`                                |
+| Resolve OS-idiomatic state, shared profile, and cache roots | `cli::default_state_root`, `default_shared_profile_root`, `default_cache_root`                                   | `defaultReportingStateRoot`, `defaultSharedProfileRoot`, `defaultCacheRoot` |
+| Unified CI environment detection                            | `cli::is_ci_environment()`                                                                                       | `isCiEnvironment(env)`                                                      |
+| Service-statistics & repository–device eligibility          | `cli::ServiceStatisticsPolicy`                                                                                   | `serviceStatisticsPolicy(options)`                                          |
+| Check an isolated job directory                             | `cli::validate_ci_state_root(root, personal)`                                                                    | `validateCiStateRoot(root, personal)`                                       |
+| Apply environment vetoes                                    | `cli::policy_from_environment(policy)`                                                                           | `policyFromEnvironment(policy)` (automatic in the Node client)              |
+| Worktree-safe Git origin & bounded `package.json` fallback  | `project::git_origin_from_dir`, `project::discover_repository_context`                                           | `discoverGitOrigin`, `discoverRepositoryContext`                            |
+| Format hosted disclosure & reminder message                 | `cli::hosted_reporting_notice()`, `cli::offer_hosted_opt_in_reminder()`                                          | `HOSTED_REPORTING_NOTICE`, `offerHostedOptInReminder()`                     |
+| Dispatch reporting & silent CI update workers               | `cli::handle_internal_workers` / `HostedCliConfig::handle_internal_workers`                                      | Package-owned reporting worker; async `UpdateClient.check`                  |
 
 Keep an existing reporting root to preserve decisions and credentials.
 Supply the personal root to the CI validator when available and pass the
@@ -744,17 +986,17 @@ for an independently supplied package fallback.
 
 ## Differences to keep visible
 
-| Boundary                   | Rust                                                                                      | Node.js                                                                             |
-| -------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| Execution and cleanup      | Synchronous `Result`; RAII disposes downloads                                             | Promises and `AbortSignal`; explicitly close or async-dispose downloads             |
-| Reporting worker           | Host dispatches the reserved argument with `cli::handle_worker`                           | Package-owned worker                                                                |
-| Metric definitions         | Shipped catalog via `Client::registered`; additional low-level `Client::new`/`Metric` API | Shipped catalog only; no custom-definition API                                      |
-| Policy resolution          | Host policy with optional environment veto helper                                         | Host options plus documented environment vetoes                                     |
-| Reporting and update state | Rust namespaces and OS locks                                                              | Separate Node namespaces and JavaScript leases                                      |
-| Shared profile             | v2 interoperates; legacy v1 remains Rust-only                                             | v2 only; no legacy grant migration                                                  |
-| System context             | Native collectors; macOS product version from `kern.osproductversion`                     | macOS product version from `SystemVersion.plist`, with a bounded `sw_vers` fallback |
-| Convenience layer          | Optional synchronous `cli::CliClient`                                                     | Optional `CliClient`                                                                |
-| `telemetry` command help   | Generated by `clap` (`--help`) from the shared command descriptions                       | `help`, `--help`, or `-h` prints the shared help text                               |
+| Boundary                   | Rust                                                                                                                              | Node.js                                                                                                |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Execution and cleanup      | Synchronous `Result`; RAII disposes downloads                                                                                     | Promises and `AbortSignal`; explicitly close or async-dispose downloads                                |
+| Reporting worker           | Host dispatches the reserved argument with `cli::handle_worker`                                                                   | Package-owned worker                                                                                   |
+| Metric definitions         | Shipped catalog via `Client::registered`; additional low-level `Client::new`/`Metric` API                                         | Shipped catalog only; no custom-definition API                                                         |
+| Policy resolution          | Host policy with optional environment veto helper                                                                                 | Host options plus documented environment vetoes                                                        |
+| Reporting and update state | Rust namespaces and OS locks                                                                                                      | Separate Node namespaces and JavaScript leases                                                         |
+| Shared profile             | v2 interoperates; legacy v1 remains Rust-only                                                                                     | v2 only; no legacy grant migration                                                                     |
+| System context             | Native collectors; macOS product version from `kern.osproductversion`                                                             | macOS product version from `SystemVersion.plist`, with a bounded `sw_vers` fallback                    |
+| Convenience layer          | Optional synchronous `cli::CliClient`; asking, enabling, and update checks stay on `Client`, `UpdateClient`, or `HostedCliConfig` | Optional `CliClient` that also wraps `requestReportingOptIn`, `enableReporting`, and `checkForUpdates` |
+| `telemetry` command help   | Generated by `clap` (`--help`) from the shared command descriptions                                                               | `help`, `--help`, or `-h` prints the shared help text                                                  |
 
 The common integration uses the centrally maintained event catalog in both
 languages. Rust's additional metric-definition API does not register a tool or

@@ -27,9 +27,10 @@ runtime versions, and deployment settings. Implementation and operations records
 preserve the distinction between agreed direction, implemented contracts, and
 observed production evidence.
 
-The [implementation tracker](https://github.com/sebastian-software/app-tracking/issues/17)
-owns delivery order, dependencies, and progress. Version delivery is the first
-slice and does not wait for the telemetry database or consent flow.
+The [historical delivery roadmap](https://github.com/sebastian-software/app-tracking/issues/17)
+recorded the original delivery order and dependencies. It is retired; current
+work is tracked in individual issues. Version delivery was the first slice and
+did not wait for the telemetry database or consent flow.
 
 Use sequential, zero-padded filenames. Once a proposal is implemented, move
 executable contract details to maintained API documentation and configuration,

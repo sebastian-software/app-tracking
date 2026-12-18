@@ -1,4 +1,6 @@
-//! Optional shared random local profiles. Construction never reads profile state.
+//! Legacy v1 shared random local profiles (Rust only). Construction never reads
+//! profile state. New integrations use the interoperable v2 methods in
+//! `profile_v2.rs` (`with_shared_profile_v2` and the `*_v2` controls).
 use super::{Client, Collection, Error, PermissionOutcome, Store, hash, now, random};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -233,15 +235,23 @@ struct MissingCode {
     code: String,
 }
 impl Client {
-    /// Select one private user-profile root shared by participating tools. No I/O.
-    /// CI is never linked, including explicitly opted-in isolated CI reporting.
+    /// **Legacy v1.** Select the shared root for the Rust-only v1 profile format.
+    /// No I/O. CI is never linked, including explicitly opted-in isolated CI
+    /// reporting.
+    ///
+    /// New integrations use [`Client::with_shared_profile_v2`] and the `*_v2`
+    /// methods. Only the v2 format interoperates with the Node.js client; v1
+    /// state is neither read nor migrated by v2. Keep the v1 methods only to
+    /// manage choices and resets that already exist in v1 state.
     pub fn with_shared_profile(mut self, root: impl Into<PathBuf>) -> Self {
         self.profile_root = Some(root.into());
         self
     }
 
-    /// Save a separate linking choice locally; ordinary usage consent is required.
-    /// No existing reporting identity is linked until explicit synchronization.
+    /// **Legacy v1.** Save a separate v1 linking choice locally; ordinary usage
+    /// consent is required. No existing reporting identity is linked until
+    /// explicit synchronization. New integrations use
+    /// [`Client::set_profile_linking_v2`].
     pub fn set_profile_linking(&self, enabled: bool) -> Result<(), Error> {
         if self.policy.ci {
             return Err(Error::AdditionalPermission);
@@ -290,7 +300,8 @@ impl Client {
         store.state.job = None;
         store.save()
     }
-    /// Inspect the saved v1 cross-tool profile linking status without network I/O.
+    /// **Legacy v1.** Inspect the saved v1 cross-tool profile linking status
+    /// without network I/O. New integrations use [`Client::profile_status_v2`].
     pub fn profile_status(&self) -> Result<ProfilePermissionStatus, Error> {
         if self.policy.ci {
             return Ok(ProfilePermissionStatus {
@@ -335,7 +346,9 @@ impl Client {
             reset_pending,
         })
     }
-    /// The library owns the optional dialog; saved refusals remain effective.
+    /// **Legacy v1.** Ask for v1 profile linking. The library owns the optional
+    /// dialog; saved refusals remain effective. New integrations use
+    /// [`Client::request_profile_linking_v2`].
     pub fn request_profile_linking(&self, reason: &str) -> Result<PermissionOutcome, Error> {
         if reason.trim().is_empty()
             || reason.len() > 4096
@@ -401,7 +414,9 @@ impl Client {
             PermissionOutcome::Declined
         })
     }
-    /// Explicit settings-network operation; failed/offline choices stay pending.
+    /// **Legacy v1.** Synchronize a pending v1 linking choice. Explicit
+    /// settings-network operation; failed/offline choices stay pending. New
+    /// integrations use [`Client::sync_profile_linking_v2`].
     pub fn sync_profile_linking(&self) -> Result<bool, Error> {
         self.sync_profile_with(|url, token, body| {
             settings_request("PUT", url, token, &self.tool, Some(body))
@@ -475,14 +490,17 @@ impl Client {
         store.save()?;
         Ok(true)
     }
-    /// Explicit shared-reset status, including after this tool has opted out.
+    /// **Legacy v1.** Explicit v1 shared-reset status, including after this tool
+    /// has opted out. New integrations use [`Client::profile_reset_pending_v2`].
     pub fn profile_reset_pending(&self) -> Result<bool, Error> {
         if self.policy.ci || self.profile_root.is_none() {
             return Ok(false);
         }
         Ok(ProfileFile::open(self, false)?.is_some_and(|profile| profile.state.reset_pending))
     }
-    /// Queue a shared-profile reset locally. Independent tool reports remain.
+    /// **Legacy v1.** Queue a v1 shared-profile reset locally. Independent tool
+    /// reports remain. A v1 reset does not reset v2. New integrations use
+    /// [`Client::request_profile_reset_v2`].
     pub fn request_profile_reset(&self) -> Result<(), Error> {
         if let Some(mut profile) = ProfileFile::open(self, false)? {
             profile.state.reset_pending = true;
@@ -490,8 +508,9 @@ impl Client {
         }
         Ok(())
     }
-    /// Synchronize a pending v1 shared-profile reset with the service.
-    /// Returns `Ok(true)` when no reset is pending or the service confirmed deletion.
+    /// **Legacy v1.** Synchronize a pending v1 shared-profile reset with the
+    /// service. Returns `Ok(true)` when no reset is pending or the service
+    /// confirmed deletion. New integrations use [`Client::sync_profile_reset_v2`].
     pub fn sync_profile_reset(&self) -> Result<bool, Error> {
         self.reset_profile_with(|url, token| {
             settings_request("DELETE", url, token, &self.tool, None)
