@@ -148,3 +148,86 @@ test("a refresh that never settles does not block later lookups", async () => {
   assert.equal(calls, 2);
   assert.equal((await handle(request("/v1/versions/ardo/npm/stable"))).status, 200);
 });
+
+test("a cold route joining a lookup shares its abandonment deadline", async () => {
+  let now = NOW;
+  let calls = 0;
+  const handle = createHandler({
+    now: () => now,
+    timeoutMs: 10,
+    retryDelayMs: 0,
+    backgroundTimeoutMs: 100,
+    waitUntil: () => {},
+    fetch: async () => {
+      if (calls++ === 0) return new Promise<Response>(() => {});
+      return Response.json(metricsDocument("1.2.3", new Date(now).toISOString()));
+    },
+  });
+  assert.equal((await handle(request())).status, 503);
+  // Shortly before the lookup counts as abandoned, another route joins it.
+  now += 60_000;
+  const other = "/v1/versions/ardo/npm/stable";
+  assert.equal((await handle(request(other))).status, 503);
+  // The joined route recovers with the first one, not a full period later.
+  now += 1_000;
+  assert.equal((await handle(request(other))).status, 200);
+  assert.equal(calls, 2);
+});
+
+test("an abandoned lookup that settles late leaves its replacement in place", async () => {
+  let now = NOW;
+  const pending: ((response: Response) => void)[] = [];
+  const handle = createHandler({
+    now: () => now,
+    timeoutMs: 10,
+    retryDelayMs: 0,
+    backgroundTimeoutMs: 100,
+    waitUntil: () => {},
+    fetch: async () =>
+      new Promise<Response>((resolve) => {
+        pending.push(resolve);
+      }),
+  });
+  assert.equal((await handle(request())).status, 503);
+  now += 120_000;
+  assert.equal((await handle(request())).status, 503);
+  assert.equal(pending.length, 2);
+  // The abandoned lookup fails late while its replacement is still running.
+  pending[0](new Response(null, { status: 404 }));
+  await delay(5);
+  // Later requests join the replacement instead of starting a third lookup.
+  const joined = handle(request("/v1/versions/ardo/npm/stable"));
+  pending[1](Response.json(metricsDocument("1.2.3", new Date(now).toISOString())));
+  assert.equal((await joined).status, 200);
+  assert.equal(pending.length, 2);
+});
+
+test("without a runtime hook, a stored fallback still stores the refreshed result", async () => {
+  let now = NOW + 2 * 3_600_000;
+  const { store, entries } = memoryStore();
+  entries.set("dalonpmstable", {
+    checkedAt: NOW,
+    release: {
+      latest_version: "1.2.3",
+      published_at: "2026-10-21T08:00:00.000Z",
+      release_url: "https://github.com/sebastian-software/dalo/releases/tag/dalo-v1.2.3",
+    },
+  });
+  let resolve!: (response: Response) => void;
+  const handle = createHandler(
+    {
+      now: () => now,
+      fetch: async () =>
+        new Promise<Response>((done) => {
+          resolve = done;
+        }),
+    },
+    undefined,
+    undefined,
+    () => store,
+  );
+  assert.equal((await (await handle(request())).json()).stale, true);
+  resolve(Response.json(metricsDocument("1.2.3", new Date(now).toISOString())));
+  await delay(5);
+  assert.equal([...entries.values()][0]?.checkedAt, now);
+});

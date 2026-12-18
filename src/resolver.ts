@@ -204,7 +204,8 @@ export function createResolver(options: ResolverOptions) {
     // foreground deadline would leave a cold instance unable to recover.
     const keepAlive = stale !== undefined || options.waitUntil !== undefined;
     if (!inFlight(state) && options.now() >= state.retryAt) {
-      state.pendingSince = options.now();
+      // A route joining the document lookup shares its deadline.
+      state.pendingSince = inFlight(docState) ? docState.pendingSince : options.now();
       state.pending = refresh(entry, state, sourceUrl, keepAlive);
       // Stale-while-revalidate: the lookup continues after this response.
       // Without a runtime hook, the pending promise stays on the shared state
