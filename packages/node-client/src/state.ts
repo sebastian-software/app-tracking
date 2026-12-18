@@ -165,9 +165,23 @@ async function withReclaimGuard<T>(lockDir: string, action: () => Promise<T>): P
     await mkdir(guard, { mode: 0o700 });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") fail("Busy");
-    const meta = await lstat(guard).catch(() => undefined);
-    if (meta && Math.abs(Date.now() - meta.mtimeMs) >= LOCK_STALE_MS)
-      await rmdir(guard).catch(() => {});
+    const meta = await lstat(guard, { bigint: true }).catch(() => undefined);
+    if (meta && Math.abs(Date.now() - Number(meta.mtimeMs)) >= LOCK_STALE_MS) {
+      // Remove only the abandoned guard: another contender may already have
+      // removed it and a new reclaimer created a fresh one at the same path.
+      const identity: LockIdentity = `${meta.dev}:${meta.ino}:${meta.mtimeNs}`;
+      const abandoned = `${guard}.${random()}.abandoned`;
+      if (
+        await rename(guard, abandoned).then(
+          () => true,
+          () => false,
+        )
+      ) {
+        if ((await lockIdentity(abandoned)) === identity)
+          await rmdirWithRetry(abandoned).catch(() => {});
+        else await rename(abandoned, guard).catch(() => {});
+      }
+    }
     fail("Busy");
   }
   try {

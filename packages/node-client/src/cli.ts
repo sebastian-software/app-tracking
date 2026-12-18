@@ -487,7 +487,8 @@ export class CliClient {
     if (this.#record) return Promise.resolve({ ok: true, value: "alreadyRecorded" });
     this.#record = this.#advisory(async () => {
       if (this.#reportingVeto) {
-        // Read-only, like Rust: `complete()` then flushes only a due deletion.
+        // Like Rust's `inspect()`: discards and saves unsent usage, and
+        // `complete()` then flushes only a due pending deletion.
         await observeVetoedInvocation(this.reporting);
         return "suppressed";
       }

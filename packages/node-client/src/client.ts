@@ -185,7 +185,8 @@ export const observedStatus = new WeakMap<Client, Status>();
 
 const vetoedObservers = new WeakMap<Client, () => Promise<void>>();
 
-/** @internal Observe a vetoed CLI invocation read-only: its status and whether a deletion is due. */
+/** @internal Observe a vetoed CLI invocation like Rust's `inspect()`: discard and save
+ * unsent usage, and record the status and whether a pending deletion is due. */
 export function observeVetoedInvocation(client: Client): Promise<void> {
   const observe = vetoedObservers.get(client);
   if (!observe) fail("State");
