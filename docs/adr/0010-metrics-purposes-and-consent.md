@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-10-27
-- Last updated: 2026-10-29
+- Last updated: 2026-12-19
 - Evidence reviewed: 2026-10-29
 
 ## Context
@@ -56,7 +56,10 @@ The selected implementation records S01 and version-response categories from
 S05 directly on the server, with immediate aggregation and an effective opt-out.
 S02-S04 remain opportunities at the actual resource-serving system; an extra
 client download report is a different observation. S06 needs its own IP-purpose
-assessment. No visitor estimate or device collector is added to this path.
+assessment. No visitor estimate is added to this path. Client-supplied fields
+added to it later need their own assessment;
+[ADR 0013](0013-repository-device-statistic-basis.md) records it for the
+tool-scoped repository–device statistic.
 
 An opt-out is a control, not a legal basis. Access to information on a device
 and subsequent personal-data processing need separate assessments
@@ -131,6 +134,12 @@ including whether the original device access had multiple purposes. Aggregate
 operational summaries may be possible after that assessment; neither all
 secondary statistics nor all secondary uses are automatically allowed or
 forbidden ([E2](#e2-gdpr), [E3](#e3-german-supervisory-guidance)).
+
+The tool-scoped repository–device statistic hashes the OS machine ID together
+with the Git origin on the device and sends only that hash with an eligible
+update check. [ADR 0013](0013-repository-device-statistic-basis.md) records its
+separate basis. It does not lift A04 for raw machine IDs, other hardware
+identifiers, or other purposes.
 
 ## Product-specific use cases
 
@@ -421,7 +430,8 @@ requirements. This implementation does not close that broader issue.
 - Keep raw source, catalog messages, argv, file paths, environment contents,
   credentials, custom catalog/tool names, and machine-wide identifiers outside
   the proposed payload. A hash of a private path/name does not make it an
-  approved public dimension.
+  approved public dimension. The repository–device hash in
+  [ADR 0013](0013-repository-device-statistic-basis.md) sends neither raw input.
 - Retention and withdrawal continue to follow the existing
   [retention contract](../telemetry-retention.md). This record creates no new
   30-day limit or indefinite raw-history permission. Later anonymous summaries
@@ -533,6 +543,9 @@ It does not approve cross-tool repository linkage or establish a German
 exemption for a Rust CLI.
 
 ## Change history
+
+- 2026-12-19: Link the separately decided basis for the tool-scoped
+  repository–device statistic in ADR 0013 and keep A04 excluded otherwise.
 
 - 2026-10-29: Accept maximum useful measurement without unnecessary consent as
   the product direction, including defensible legal uncertainty. Recheck DSK,
