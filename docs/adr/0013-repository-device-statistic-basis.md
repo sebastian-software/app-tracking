@@ -57,10 +57,12 @@ factors:
   per tool per day, for 30 UTC days.
 - The dashboard shows only distinct-pair counts. The hash does not enter opt-in
   usage reporting, monthly history, or public reporting.
-- Objecting is easy and documented. `<tool> telemetry disable`,
+- Objecting is easy and documented. For hosts that apply the shared
+  service-statistics policy, `<tool> telemetry disable`,
   `APP_TRACKING_SERVICE_STATISTICS=0`, `APP_TRACKING_TELEMETRY` set to any value
   other than `on` (such as `off`), `DO_NOT_TRACK=1`, and any personal reporting
-  decision each stop the pair. The service also records no statistics,
+  decision each stop the pair (see the
+  [environment variable reference](../environment-variables.md)). The service also records no statistics,
   including the pair, for requests that carry `DNT: 1` or `Sec-GPC: 1`.
 
 **Accepted risk.** The scope of the "strictly necessary" exception for this
