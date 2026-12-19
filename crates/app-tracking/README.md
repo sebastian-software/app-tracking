@@ -250,6 +250,12 @@ synchronously return a temporary `VerifiedDownload` only after size/SHA-256
 checks. Cache placement belongs to the host. Declined/failed reporting does
 not prevent a verified download; cache reads are separate observations.
 
+For a direct mirror, build a `Resource` with `.with_user_agent("ferriki/1.2.3")?`,
+`.with_platform_trust()` and `.with_retries()` as needed. The last option allows
+up to three attempts under one deadline and honors bounded `Retry-After` delays.
+Use [`app_tracking::client::download`](https://github.com/sebastian-software/app-tracking/blob/main/docs/client-comparison.md#download-from-a-mirror-without-reporting-state)
+without a reporting client. The host checks offline policy before calling it.
+
 `SignedResource` and `download_signed` add a trusted issuer in front of the
 verified download. Pass the exact CDN origin, path and pinned SHA-256. The
 bearer token goes only to the issuer, both requests share one deadline,

@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { mkdtemp, open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { endpoint, readBody, request } from "./transport.ts";
+import { setTimeout as sleep } from "node:timers/promises";
+import { endpoint, readBody, request, transientNetworkError } from "./transport.ts";
 import {
   fail,
   TrackingError,
@@ -78,14 +79,25 @@ function downloadOptions(
 }
 
 /** Download and verify a direct resource descriptor against its expected byte length and SHA-256 digest. */
-export function download(resource: Resource, options: DownloadOptions, offline: boolean) {
-  if (!resource) fail("Configuration");
+export async function download(resource: Resource, options: DownloadOptions = {}) {
+  return downloadWithOffline(resource, options, false);
+}
+
+/** @internal */
+export function downloadWithOffline(input: Resource, options: DownloadOptions, offline: boolean) {
+  if (!input) fail("Configuration");
+  // Snapshot once so all attempts use the values that passed validation.
+  const { id, url: address, bytes, sha256, retry, userAgent } = input;
+  const resource = { id, url: address, bytes, sha256, retry, userAgent };
   const url = endpoint(resource.url, false);
   if (resource.bytes === undefined) fail("Configuration");
   validateResourceFields(resource);
   if (offline) fail("Offline");
   const { maxBytes, timeoutMs } = downloadOptions(resource.bytes, options);
-  return transfer(resource, url, maxBytes, timeoutMs, options.signal);
+  if (resource.userAgent !== undefined && !validUserAgent(resource.userAgent))
+    fail("Configuration");
+  if (resource.retry !== undefined && typeof resource.retry !== "boolean") fail("Configuration");
+  return directTransfer(resource, url, maxBytes, timeoutMs, options.signal);
 }
 
 /** @internal */
@@ -200,26 +212,120 @@ export function downloadSigned(
   return downloadSignedWithOffline(resource, buildToken, options, false);
 }
 
-async function transfer(
+function validUserAgent(value: string) {
+  if (typeof value !== "string" || value.length > 96) return false;
+  const match =
+    /^[a-zA-Z][a-zA-Z0-9-]{0,31}\/(?:0|[1-9]\d{0,5})\.(?:0|[1-9]\d{0,5})\.(?:0|[1-9]\d{0,5})(?:-([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?(?: \(node\))?$/.exec(
+      value,
+    );
+  return !!match && !match[1]?.split(".").some((id) => /^0\d+$/.test(id));
+}
+
+function retryAfter(values: string[] | undefined) {
+  if (!values) return 0;
+  if (values.length !== 1) return undefined;
+  const value = values[0].trim();
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  // Normalize both obsolete HTTP date forms to IMF-fixdate. Match Rust's
+  // httpdate year window (1970–2069) instead of Date.parse's 1950 cutoff.
+  const rfc850 =
+    /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-([A-Za-z]{3})-(\d{2}) (\d\d:\d\d:\d\d) GMT$/.exec(
+      value,
+    );
+  const asctime = /^([A-Za-z]{3}) ([A-Za-z]{3}) ([ \d]\d) (\d\d:\d\d:\d\d) (\d{4})$/.exec(value);
+  let canonical = value;
+  if (rfc850) {
+    const [, weekday, day, month, year, time] = rfc850;
+    const century = Number(year) < 70 ? "20" : "19";
+    canonical = `${weekday.slice(0, 3)}, ${day} ${month} ${century}${year} ${time} GMT`;
+  } else if (asctime) {
+    const [, weekday, month, day, time, year] = asctime;
+    canonical = `${weekday}, ${day.trim().padStart(2, "0")} ${month} ${year} ${time} GMT`;
+  }
+  // Reject invalid weekdays and dates that JavaScript would silently roll over.
+  const date = Date.parse(canonical);
+  if (!Number.isFinite(date) || date < 0 || new Date(date).toUTCString() !== canonical)
+    return undefined;
+  return Math.max(0, date - Date.now());
+}
+
+interface AssetAttempt {
+  minimum?: number;
+}
+
+async function directTransfer(
   resource: Resource,
   url: URL,
   maxBytes: number,
   timeoutMs: number,
   signal?: AbortSignal,
 ) {
+  const deadline = performance.now() + timeoutMs;
+  for (let attempt = 0; ; attempt++) {
+    if (signal?.aborted) fail("Cancelled");
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining <= 0) fail("Network");
+    const state: AssetAttempt = {};
+    try {
+      const result = await transfer(resource, url, maxBytes, remaining, signal, state);
+      if (signal?.aborted || performance.now() >= deadline) {
+        await result.close().catch(() => fail("DownloadStorage"));
+        fail(signal?.aborted ? "Cancelled" : "Network");
+      }
+      return result;
+    } catch (error) {
+      if (signal?.aborted) fail("Cancelled");
+      if (
+        !resource.retry ||
+        attempt >= 2 ||
+        state.minimum === undefined ||
+        !(error instanceof TrackingError) ||
+        !["Network", "HttpStatus"].includes(error.code)
+      )
+        throw error;
+      const wait = Math.max(250 * 2 ** attempt, state.minimum);
+      if (wait > 5000 || wait >= deadline - performance.now()) throw error;
+      await sleep(wait, undefined, { signal }).catch(() => fail("Cancelled"));
+    }
+  }
+}
+
+async function transfer(
+  resource: Resource,
+  url: URL,
+  maxBytes: number,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  attempt?: AssetAttempt,
+) {
   const connection = await request(
     url,
     "GET",
-    { "Accept-Encoding": "identity", "User-Agent": "app-tracking-node" },
+    { "Accept-Encoding": "identity", "User-Agent": resource.userAgent ?? "app-tracking-node" },
     undefined,
     timeoutMs,
     signal,
+    attempt
+      ? (error) => {
+          if (transientNetworkError(error)) attempt.minimum = 0;
+        }
+      : undefined,
   );
   let directory: string | undefined;
   let file;
   try {
     const { response } = connection;
-    if (response.statusCode !== 200) fail("HttpStatus", response.statusCode);
+    const status = response.statusCode;
+    if (status !== 200) {
+      if (
+        attempt &&
+        status &&
+        (status === 408 || status === 429 || (status >= 500 && status <= 599))
+      ) {
+        attempt.minimum = retryAfter(response.headersDistinct["retry-after"]);
+      }
+      fail("HttpStatus", status);
+    }
     if (response.headers["content-encoding"] && response.headers["content-encoding"] !== "identity")
       fail("Integrity");
     if (
@@ -262,10 +368,17 @@ async function transfer(
   } catch (error) {
     if (signal?.aborted) fail("Cancelled");
     if (error instanceof TrackingError) throw error;
+    if (attempt && transientNetworkError(error)) attempt.minimum = 0;
     return fail("Network");
   } finally {
     connection.close();
-    await file?.close();
-    if (directory) await rm(directory, { recursive: true, force: true });
+    try {
+      await file?.close();
+    } catch {
+      fail("DownloadStorage");
+    } finally {
+      if (directory)
+        await rm(directory, { recursive: true, force: true }).catch(() => fail("DownloadStorage"));
+    }
   }
 }

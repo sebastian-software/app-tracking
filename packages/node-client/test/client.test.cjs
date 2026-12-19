@@ -97,7 +97,7 @@ const installedFixture = (async () => {
   const typeConsumer = join(fixture, "consumer.mts");
   await fs.writeFile(
     typeConsumer,
-    `import { Client, TrackingError, UpdateClient, CliClient, gitOrigin, discoverGitOrigin, discoverRepositoryContext, policyFromEnvironment, isCiEnvironment, defaultReportingStateRoot, defaultSharedProfileRoot, defaultCacheRoot, serviceStatisticsPolicy, runTelemetryCommand, offerHostedOptInReminder, HOSTED_REPORTING_NOTICE, HOSTED_REPORTING_REMINDER_TEMPLATE, hostedReportingReminderMessage, downloadSigned, type SignedResource, type Update, type CliStatus, type Status, type VerifiedDownload, hostedReportingClient, hostedCiReportingClient, type OnceRecorded, type HostedCliConfig, type TelemetryCommandResult, type ServiceStatisticsEvaluation } from '@sebastian-software/app-tracking';\nconst c = new Client({origin:'https://example.com',stateRoot:'/synthetic/private',tool:'ferriki',version:'1.2.3'});\nconst hosted = hostedReportingClient({tool:'ferriki',version:'1.2.3',offline:true});\nconst ci: Promise<Client> = hostedCiReportingClient({tool:'ferriki',version:'1.2.3',stateRoot:'/synthetic/job'});\nconst record: Promise<OnceRecorded> = hosted.recordOnce('resource.download', {kind:'grammar'});\nconst s: Promise<Status> = c.status();\nconst d: Promise<VerifiedDownload> = c.download({id:'grammar',url:'https://example.com/grammar',bytes:0,sha256:'0'.repeat(64)});\nconst signed: SignedResource = {id:'theme',issuerUrl:'https://example.com/v1/downloads',cdnOrigin:'https://cdn.example.com',path:'/asset',sha256:'0'.repeat(64)};\nconst signedArtifact: Promise<VerifiedDownload> = downloadSigned(signed, '7'.repeat(64));\nconst httpErr = new TrackingError('HttpStatus', 404);\nconst code: string = httpErr.code;\nconst httpStatus: number | undefined = httpErr.status;\nconst updates = new UpdateClient({origin:'https://example.com',cacheRoot:'/synthetic/cache',tool:'ardo',version:'1.0.0',distribution:'github'});\nconst update: Promise<Update | undefined> = updates.check('enabled');\nconst cli = new CliClient({origin:'https://example.com',stateRoot:'/synthetic/private',tool:'ardo',version:'1.0.0',invocation:{metric:'cli.invocation',categories:{build:{command:'build'}}}});\nconst status: Promise<CliStatus> = cli.status();\nconst raw: Promise<string | null | undefined> = gitOrigin('.');\nconst discovered: Promise<string | null | undefined> = discoverGitOrigin('.');\nconst ctx = discoverRepositoryContext('.');\nconst isCi: boolean = isCiEnvironment();\nconst stateRoot: string | undefined = defaultReportingStateRoot('dalo');\nconst profileRoot: string | undefined = defaultSharedProfileRoot();\nconst cacheRoot: string | undefined = defaultCacheRoot('dalo');\nconst statsPolicy: ServiceStatisticsEvaluation = serviceStatisticsPolicy();\nconst policy = policyFromEnvironment({offline: true});\nconst notice: string = HOSTED_REPORTING_NOTICE;\nconst tpl: string = HOSTED_REPORTING_REMINDER_TEMPLATE;\nconst msg: string = hostedReportingReminderMessage('Help', 'dalo telemetry');\nconst cfg: HostedCliConfig = {tool:'dalo',version:'1.4.2',commandName:'dalo telemetry',purpose:'Help',offline:true,interactive:false};\nconst cmdRes: Promise<TelemetryCommandResult> = runTelemetryCommand(cfg, ['status', '--json']);\nconst remRes: Promise<'granted' | 'declined' | 'unavailable'> = offerHostedOptInReminder(cfg);\nconst hostedRem: Promise<'granted' | 'declined' | 'unavailable'> = hosted.requestHostedOptInReminder('Help', 'dalo telemetry');\nconst choice: Promise<'granted' | 'declined' | 'unavailable'> = cli.requestReportingOptInInSettings(notice);\nvoid [ctx, discovered, isCi, stateRoot, profileRoot, cacheRoot, statsPolicy, policy, tpl, msg, cmdRes, remRes, hostedRem, choice, record, s, d, signedArtifact, code, httpStatus, update, status, raw, ci];\n`,
+    `import { Client, TrackingError, UpdateClient, CliClient, gitOrigin, discoverGitOrigin, discoverRepositoryContext, policyFromEnvironment, isCiEnvironment, defaultReportingStateRoot, defaultSharedProfileRoot, defaultCacheRoot, serviceStatisticsPolicy, runTelemetryCommand, offerHostedOptInReminder, HOSTED_REPORTING_NOTICE, HOSTED_REPORTING_REMINDER_TEMPLATE, hostedReportingReminderMessage, download, downloadSigned, type SignedResource, type Update, type CliStatus, type Status, type VerifiedDownload, hostedReportingClient, hostedCiReportingClient, type OnceRecorded, type HostedCliConfig, type TelemetryCommandResult, type ServiceStatisticsEvaluation } from '@sebastian-software/app-tracking';\nconst c = new Client({origin:'https://example.com',stateRoot:'/synthetic/private',tool:'ferriki',version:'1.2.3'});\nconst hosted = hostedReportingClient({tool:'ferriki',version:'1.2.3',offline:true});\nconst ci: Promise<Client> = hostedCiReportingClient({tool:'ferriki',version:'1.2.3',stateRoot:'/synthetic/job'});\nconst record: Promise<OnceRecorded> = hosted.recordOnce('resource.download', {kind:'grammar'});\nconst s: Promise<Status> = c.status();\nconst direct: Promise<VerifiedDownload> = download({retry:true,userAgent:'ferriki/1.2.3 (node)',id:'grammar',url:'https://example.com/grammar',bytes:0,sha256:'0'.repeat(64)});\nconst d: Promise<VerifiedDownload> = c.download({id:'grammar',url:'https://example.com/grammar',bytes:0,sha256:'0'.repeat(64)});\nconst signed: SignedResource = {id:'theme',issuerUrl:'https://example.com/v1/downloads',cdnOrigin:'https://cdn.example.com',path:'/asset',sha256:'0'.repeat(64)};\nconst signedArtifact: Promise<VerifiedDownload> = downloadSigned(signed, '7'.repeat(64));\nconst httpErr = new TrackingError('HttpStatus', 404);\nconst code: string = httpErr.code;\nconst httpStatus: number | undefined = httpErr.status;\nconst updates = new UpdateClient({origin:'https://example.com',cacheRoot:'/synthetic/cache',tool:'ardo',version:'1.0.0',distribution:'github'});\nconst update: Promise<Update | undefined> = updates.check('enabled');\nconst cli = new CliClient({origin:'https://example.com',stateRoot:'/synthetic/private',tool:'ardo',version:'1.0.0',invocation:{metric:'cli.invocation',categories:{build:{command:'build'}}}});\nconst status: Promise<CliStatus> = cli.status();\nconst raw: Promise<string | null | undefined> = gitOrigin('.');\nconst discovered: Promise<string | null | undefined> = discoverGitOrigin('.');\nconst ctx = discoverRepositoryContext('.');\nconst isCi: boolean = isCiEnvironment();\nconst stateRoot: string | undefined = defaultReportingStateRoot('dalo');\nconst profileRoot: string | undefined = defaultSharedProfileRoot();\nconst cacheRoot: string | undefined = defaultCacheRoot('dalo');\nconst statsPolicy: ServiceStatisticsEvaluation = serviceStatisticsPolicy();\nconst policy = policyFromEnvironment({offline: true});\nconst notice: string = HOSTED_REPORTING_NOTICE;\nconst tpl: string = HOSTED_REPORTING_REMINDER_TEMPLATE;\nconst msg: string = hostedReportingReminderMessage('Help', 'dalo telemetry');\nconst cfg: HostedCliConfig = {tool:'dalo',version:'1.4.2',commandName:'dalo telemetry',purpose:'Help',offline:true,interactive:false};\nconst cmdRes: Promise<TelemetryCommandResult> = runTelemetryCommand(cfg, ['status', '--json']);\nconst remRes: Promise<'granted' | 'declined' | 'unavailable'> = offerHostedOptInReminder(cfg);\nconst hostedRem: Promise<'granted' | 'declined' | 'unavailable'> = hosted.requestHostedOptInReminder('Help', 'dalo telemetry');\nconst choice: Promise<'granted' | 'declined' | 'unavailable'> = cli.requestReportingOptInInSettings(notice);\nvoid [ctx, discovered, isCi, stateRoot, profileRoot, cacheRoot, statsPolicy, policy, tpl, msg, cmdRes, remRes, hostedRem, choice, record, s, d, signedArtifact, code, httpStatus, update, status, raw, ci];\n`,
   );
   const root = resolve(__dirname, "../../..");
   execFileSync(
@@ -287,6 +287,151 @@ test("CI and do-not-track environment restrictions cannot be bypassed by options
   await veto.setOptIn(true);
   assert.equal(await veto.record("language.use", dimensions), "suppressed");
   delete process.env.DO_NOT_TRACK;
+});
+
+test("direct assets follow the shared retry and User-Agent contract", async () => {
+  const { download } = require(installed);
+  const cases = require("../../../contracts/download-retries.json");
+  const validation = await server((_req, res) => res.end(body));
+  try {
+    for (const userAgent of cases.valid_agents) {
+      const file = await download({ ...resource(validation.origin), userAgent });
+      await file.close();
+    }
+    for (const userAgent of cases.invalid_agents) {
+      await assert.rejects(async () => download({ ...resource(validation.origin), userAgent }), {
+        code: "Configuration",
+      });
+    }
+  } finally {
+    await validation.close();
+  }
+  for (const scenario of cases.cases) {
+    const abort = new AbortController();
+    const seen = [];
+    const mirror = await server((req, res) => {
+      seen.push(req.headers);
+      const reply = scenario.responses[seen.length - 1];
+      if (reply === "reset") return req.socket.destroy();
+      if (reply === "partial") {
+        res.writeHead(200, { "Content-Length": body.length });
+        res.write(body.subarray(0, 3), () => res.destroy());
+        return;
+      }
+      if (scenario.name === "cancel") setTimeout(() => abort.abort(), 50);
+      if (scenario.after) res.setHeader("Retry-After", scenario.after);
+      if (reply === 302) res.setHeader("Location", "/elsewhere");
+      res.writeHead(reply ?? 500);
+      res.end(body);
+    });
+    try {
+      const c = await client();
+      if (scenario.observe) await c.setOptIn(true);
+      const descriptor = {
+        ...resource(mirror.origin),
+        userAgent: "ferriki/1.2.3 (node)",
+        retry: scenario.retry === false ? undefined : true,
+        reporting: { metric: "resource.download", dimensions: { kind: "grammar" } },
+      };
+      if (scenario.name === "digest") descriptor.sha256 = "0".repeat(64);
+      const options = { timeoutMs: scenario.timeout_ms, signal: abort.signal };
+      const start = performance.now();
+      const result = scenario.observe
+        ? c.download(descriptor, options)
+        : download(descriptor, options);
+      if (scenario.error) {
+        const expected = { code: scenario.error };
+        if (scenario.error === "HttpStatus") expected.status = scenario.responses.at(-1);
+        await assert.rejects(result, expected, scenario.name);
+      } else {
+        const file = await result;
+        assert.deepEqual(await fs.readFile(file.path), body);
+        await file.close();
+      }
+      assert.ok(performance.now() - start >= (scenario.wait_ms ?? 0) - 5, scenario.name);
+      assert.equal(seen.length, scenario.responses.length, scenario.name);
+      for (const headers of seen) {
+        assert.equal(headers["user-agent"], descriptor.userAgent);
+        assert.deepEqual(Object.keys(headers).sort(), [
+          "accept-encoding",
+          "connection",
+          "host",
+          "user-agent",
+        ]);
+      }
+      const preview = await c.preview();
+      assert.equal(
+        preview.open.reduce((sum, row) => sum + row.count, 0),
+        scenario.observe && !scenario.error ? 1 : 0,
+      );
+    } finally {
+      await mirror.close();
+    }
+  }
+});
+
+test("direct assets use the host proxy agent and CA trust, without retrying bad certificates", async () => {
+  const https = require("node:https");
+  const { download } = require(installed);
+  const directory = await fs.mkdtemp(join(fixture, "tls-"));
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=localhost",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1,DNS:localhost",
+      "-keyout",
+      "key.pem",
+      "-out",
+      "cert.pem",
+    ],
+    { cwd: directory, stdio: "ignore" },
+  );
+  const cert = await fs.readFile(join(directory, "cert.pem"));
+  const server = https.createServer(
+    { cert, key: await fs.readFile(join(directory, "key.pem")) },
+    (_req, res) => res.end(body),
+  );
+  let connections = 0;
+  server.on("connection", () => connections++);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const original = https.globalAgent;
+  const descriptor = { ...resource("https://127.0.0.1:" + server.address().port), retry: true };
+  try {
+    https.globalAgent = new https.Agent();
+    await assert.rejects(download(descriptor), { code: "Network" });
+    assert.equal(connections, 1);
+    // A custom proxy agent can route to the mirror and supply a corporate CA.
+    let routed = 0;
+    class HostAgent extends https.Agent {
+      createConnection(options, callback) {
+        routed++;
+        assert.equal(options.host, "mirror.invalid");
+        return super.createConnection(
+          { ...options, host: "127.0.0.1", servername: "localhost", port: server.address().port },
+          callback,
+        );
+      }
+    }
+    https.globalAgent = new HostAgent({ ca: cert });
+    const asset = await download({ ...descriptor, url: "https://mirror.invalid/resource" });
+    await asset.close();
+    assert.equal(routed, 1);
+    assert.equal(connections, 2);
+  } finally {
+    https.globalAgent = original;
+    server.closeAllConnections();
+    server.close();
+  }
 });
 
 test("download verifies streaming bytes, exposes a temporary file, and never forwards credentials", async () => {

@@ -16,6 +16,7 @@ include = [
   "crates/app-tracking/fixtures/**",
   "crates/app-tracking/README.md",
   "contracts/hosted-reporting-notice.json",
+  "contracts/download-retries.json",
   "contracts/online-services.json",
   "contracts/reminder-schedule.fixture.json",
   "contracts/repository-device.fixture.json",
@@ -56,6 +57,7 @@ clap = ["dep:clap"]
 [dependencies]
 clap = { version = "4", features = ["derive"], optional = true }
 getrandom = "0.4.3"
+httpdate = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
@@ -67,6 +69,7 @@ time = { version = "0.3", default-features = false, features = ["parsing"] }
 ureq = { version = "3.6.0", default-features = false, features = [
   "rustls-no-provider",
   "rustls-webpki-roots",
+  "platform-verifier",
 ] }
 
 [target.'cfg(unix)'.dependencies]

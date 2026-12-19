@@ -22,7 +22,8 @@ mod system;
 mod worker;
 
 pub use download::{
-    Cancellation, DownloadOptions, Resource, SignedResource, VerifiedDownload, download_signed,
+    Cancellation, DownloadOptions, Resource, SignedResource, VerifiedDownload, download,
+    download_signed,
 };
 pub use history::{HISTORY_CONSENT_REVISION, HISTORY_NOTICE, HistoryPermissionStatus};
 pub use hosted::{

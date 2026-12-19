@@ -131,6 +131,10 @@ export type UsageBlock =
 
 /** Caller-owned resource descriptor for verified downloads via `Client.download`. */
 export interface Resource {
+  /** Retry transient direct GET failures at most twice inside the original deadline. */
+  retry?: boolean;
+  /** Public product/version only, e.g. ferriki/1.2.3 (node). Never include identifiers or credentials. */
+  userAgent?: string;
   /** Validated resource identifier (1–128 lowercase ASCII alphanumeric, `.`, `_`, or `-`). */
   id: string;
   /** Direct HTTPS download URL (redirects, userinfo, query strings, and fragments are unsupported). */
