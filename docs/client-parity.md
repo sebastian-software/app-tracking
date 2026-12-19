@@ -65,6 +65,8 @@ personal `disabled` veto and `APP_TRACKING_SERVICE_STATISTICS` before an update
 request (`updateServiceStatistics`). The same hosted-service notice and reminder template are packaged in both SDKs.
 Both SDKs now share:
 
+- Per-tool [online service choices](client-comparison.md#choose-online-services-per-tool). Both SDKs run the input sequences in `contracts/online-services.json`, including invalid input, interrupted customization, the offline default and explicit grants. The update client checks permission before cache access. Managed direct and signed downloads check before transfer or authorization.
+
 - Generalized extended update-request service statistics for all catalog tools (`<Product>/<version> (<platform>; ci=<0|1>[; nodejs/<major>])`) and tool-scoped repository–device hashes (`<tool>-repository-device-v1\0`), verified against `contracts/update-client.json` and `contracts/repository-device.fixture.json`.
 - Worktree-safe Git origin discovery (`project::git_origin_from_dir` / `discoverGitOrigin`) and bounded, non-symlink `package.json` fallback (`project::discover_repository_context` / `discoverRepositoryContext`), accounting for `extensions.worktreeConfig` and `--no-includes`.
 - OS-idiomatic default roots (`default_state_root` / `defaultReportingStateRoot`, `default_shared_profile_root` / `defaultSharedProfileRoot`, `default_cache_root` / `defaultCacheRoot`) honoring `APP_TRACKING_STATE_DIR`, `XDG_STATE_HOME`, and `XDG_CACHE_HOME` overrides.

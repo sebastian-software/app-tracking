@@ -60,6 +60,11 @@ worker dispatcher. Keep update policy and command output in the host.
 
 ## Permission request and settings
 
+For [online service choices](client-comparison.md#choose-online-services-per-tool),
+use `HostedCliConfig::with_online_services()` for both the reminder and service
+clients. The three-way dialog replaces the scheduled reporting reminder in
+that mode. The reporting-only methods below remain available independently.
+
 `request_opt_in(message)` owns the complete permission flow. The host supplies
 its product-specific reason; the SDK adds a summary of the registered opt-in
 metrics, categorical fields, reporting identity, and selected system/project

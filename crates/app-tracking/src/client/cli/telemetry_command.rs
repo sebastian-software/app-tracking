@@ -69,6 +69,8 @@ pub enum ProfileAction {
 /// Full `telemetry` subcommand action tree shared across integrating CLIs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TelemetryAction {
+    /// Review the hosted online service choices interactively.
+    Services,
     /// Inspect usage reporting, optional permissions, and update-check statistics.
     Status,
     /// Preview locally queued unsent usage data (credentials omitted).
@@ -117,7 +119,7 @@ pub struct TelemetryStatusSnapshot {
     pub blocked_by: Option<UsageBlock>,
     /// Whether functional update-request service statistics are currently allowed.
     pub service_statistics_allowed: bool,
-    /// Whether standard-mode repository–device pair statistics are currently allowed.
+    /// Whether repository–device pair statistics are currently allowed.
     pub repository_device_statistics_allowed: bool,
 }
 
@@ -145,6 +147,8 @@ pub enum TelemetryCommandError {
 /// reporting and update service.
 #[derive(Debug, Clone)]
 pub struct HostedCliConfig {
+    /// Require the new personal service choice for managed downloads and update notices.
+    pub online_services: bool,
     /// Registered tool ID (e.g. `"dalo"`, `"palamedes"`, `"ardo"`).
     pub tool: String,
     /// Running semantic version (e.g. `env!("CARGO_PKG_VERSION")`).
@@ -188,6 +192,7 @@ impl HostedCliConfig {
         purpose: impl Into<String>,
     ) -> Self {
         Self {
+            online_services: false,
             tool: tool.into(),
             version: version.into(),
             command_name: command_name.into(),
@@ -205,6 +210,12 @@ impl HostedCliConfig {
             host_service_metrics_disabled: false,
             interactive: true,
         }
+    }
+
+    /// Use the three-way online service dialog and enforce its settings before networking.
+    pub fn with_online_services(mut self) -> Self {
+        self.online_services = true;
+        self
     }
 
     /// Set the update distribution label (for example `"github"`, `"npm"`, or `"standalone"`).
@@ -355,6 +366,9 @@ impl HostedCliConfig {
             Client::registered(self.resolved_origin(), root, &self.tool, &self.version)?
                 .with_policy(policy)
                 .with_interaction(interaction);
+        if self.online_services {
+            client = client.with_online_services();
+        }
         if let Some(profile_root) = self.resolved_shared_profile_root() {
             client = client.with_shared_profile_v2(profile_root);
         }
@@ -407,7 +421,11 @@ impl HostedCliConfig {
         if is_ci_environment()
             && let Ok(client) = self.ci_client()
         {
-            return Ok(client);
+            return Ok(if self.online_services {
+                client.with_online_services()
+            } else {
+                client
+            });
         }
         self.personal_client()
     }
@@ -446,6 +464,13 @@ impl HostedCliConfig {
         {
             Ok(personal_status) => {
                 policy = policy.with_personal_status(&personal_status);
+                if self.online_services
+                    && (personal_status.online_services.is_none()
+                        || is_ci_environment()
+                        || self.offline)
+                {
+                    return policy.with_state_unavailable();
+                }
             }
             Err(_) => {
                 return policy.with_state_unavailable();
@@ -472,9 +497,9 @@ impl HostedCliConfig {
             .resolved_cache_root()
             .ok_or(crate::Error::InvalidConfiguration)?;
         let tool = Tool::new(&self.tool, &self.version, &self.distribution, "stable")?;
-        let policy = self.service_statistics_policy();
-        Ok(UpdateClient::new(self.resolved_origin(), cache, tool)?
-            .with_service_metrics(policy.service_statistics_allowed()))
+        let mut client = UpdateClient::new(self.resolved_origin(), cache, tool)?;
+        client.hosted = Some(Box::new(self.clone()));
+        Ok(client)
     }
 
     /// Build a CI update client using a separate `ci` cache subdirectory and
@@ -484,9 +509,9 @@ impl HostedCliConfig {
             .resolved_cache_root()
             .ok_or(crate::Error::InvalidConfiguration)?;
         let tool = Tool::new(&self.tool, &self.version, &self.distribution, "stable")?;
-        let policy = self.service_statistics_policy();
-        Ok(UpdateClient::for_ci(self.resolved_origin(), cache, tool)?
-            .with_service_metrics(policy.service_statistics_allowed()))
+        let mut client = UpdateClient::for_ci(self.resolved_origin(), cache, tool)?;
+        client.hosted = Some(Box::new(self.clone()));
+        Ok(client)
     }
 
     /// Spawn the silent CI update background worker when due.
@@ -500,7 +525,7 @@ impl HostedCliConfig {
     /// Dispatch both internal SDK background workers at the top of `main()`.
     /// Returns `true` when an internal worker ran (the host should exit immediately).
     pub fn handle_internal_workers(&self, args: impl IntoIterator<Item = OsString>) -> bool {
-        let mode = if self.offline {
+        let mode = if self.offline || self.online_services {
             Mode::Offline
         } else {
             Mode::Enabled
@@ -533,6 +558,9 @@ pub fn offer_hosted_opt_in_reminder(config: &HostedCliConfig) -> Result<Permissi
         return Err(Error::Configuration);
     }
     let client = config.reporting_client()?;
+    if config.online_services {
+        return client.prompt_services(&config.purpose, &config.command_name, false);
+    }
     let message = hosted_reporting_reminder_message(&config.purpose, &config.command_name);
     client.request_opt_in_reminder(&message)
 }
@@ -705,6 +733,16 @@ fn format_status_human(view: &SnapshotView, command_name: &str) -> String {
             ],
         )
     });
+    if let Some(saved) = snapshot.usage.online_services {
+        lines.push(render(
+            status("services"),
+            &[
+                ("updates", bool_label(saved.updates)),
+                ("downloads", bool_label(saved.downloads)),
+                command,
+            ],
+        ));
+    }
     if snapshot.service_statistics_allowed {
         lines.push(
             if snapshot.repository_device_statistics_allowed {
@@ -811,6 +849,7 @@ fn is_mutating(action: TelemetryAction) -> bool {
 
 fn action_label(action: TelemetryAction) -> &'static str {
     match action {
+        TelemetryAction::Services => "services",
         TelemetryAction::Status => "status",
         TelemetryAction::Preview => "preview",
         TelemetryAction::Enable { .. } => "enable",
@@ -878,6 +917,21 @@ pub fn execute_telemetry_with_dry_run(
     }
     let command = config.command_name.as_str();
     match action {
+        TelemetryAction::Services => {
+            if !config.online_services || !can_prompt(config, output_mode) {
+                return Err(TelemetryCommandError::Usage(
+                    messages::message("services_unavailable").into(),
+                ));
+            }
+            let client = config.personal_client()?;
+            if client.prompt_services(&config.purpose, command, true)?
+                == PermissionOutcome::Unavailable
+            {
+                return Err(no_answer());
+            }
+            let view = build_snapshot(config, &client, true)?;
+            Ok(format_status_human(&view, command))
+        }
         TelemetryAction::Status => {
             let client = config.reporting_client()?;
             let view = build_snapshot(config, &client, dry_run)?;

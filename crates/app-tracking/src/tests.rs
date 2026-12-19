@@ -27,7 +27,7 @@ fn client(base: &str, dir: &Path, installed: &str) -> UpdateClient {
 use std::path::Path;
 
 // A real TCP/HTTP boundary catches parser, header, timeout, and redirect behavior.
-fn server(
+pub(crate) fn server(
     status: u16,
     body: String,
     extra: &str,

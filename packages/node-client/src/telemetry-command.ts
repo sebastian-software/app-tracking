@@ -39,6 +39,8 @@ import {
 
 /** Configuration for a Node.js CLI integrating with the hosted Sebastian Software reporting service and shared `telemetry` command tree. */
 export interface HostedCliConfig {
+  /** Require per-tool choices for managed online services. */
+  onlineServices?: boolean;
   /** Registered tool ID (e.g. "dalo", "palamedes", "ardo"). */
   tool: string;
   /** Running semantic version. */
@@ -89,7 +91,7 @@ export interface TelemetryStatusSnapshot {
   blockedBy: UsageBlock | null;
   /** Whether functional update-request service statistics are currently allowed. */
   serviceStatisticsAllowed: boolean;
-  /** Whether standard-mode repository–device pair statistics are currently allowed. */
+  /** Whether repository–device pair statistics are currently allowed. */
   repositoryDeviceStatisticsAllowed: boolean;
 }
 
@@ -128,6 +130,7 @@ function personalClient(config: HostedCliConfig, personalStateOnly = false): Cli
   const stateRoot = config.stateRoot ?? defaultReportingStateRoot(config.tool);
   if (!stateRoot) throw usage(messages.errors.state_root);
   const options: ClientOptions = {
+    onlineServices: config.onlineServices,
     origin: config.origin ?? HOSTED_REPORTING_ORIGIN,
     stateRoot,
     sharedProfileRoot: config.sharedProfileRoot ?? defaultSharedProfileRoot(),
@@ -158,6 +161,7 @@ async function ciClient(config: HostedCliConfig): Promise<Client> {
   return new Client({
     origin: config.origin ?? HOSTED_REPORTING_ORIGIN,
     stateRoot: validated,
+    onlineServices: config.onlineServices,
     tool: config.tool,
     version: config.version,
     interaction: "never",
@@ -245,6 +249,9 @@ async function evaluateServiceStatistics(config: HostedCliConfig) {
   return serviceStatisticsPolicy({
     hostTelemetryDisabled: hostTelemetryVetoed(config),
     hostServiceMetricsDisabled: hostServiceMetricsVetoed(config),
+    stateUnavailable:
+      config.onlineServices === true &&
+      (!personalStatus?.onlineServices || isCiEnvironment() || config.offline === true),
     personalStatus,
     activeStatus,
   });
@@ -473,6 +480,15 @@ function formatStatusHuman(snapshot: TelemetryStatusSnapshot, config: HostedCliC
         reset_pending: snapshot.profileResetPending,
       }),
     );
+  const selected = snapshot.usage.onlineServices;
+  if (selected)
+    lines.push(
+      fill(status.services, {
+        ...values,
+        updates: selected.updates,
+        downloads: selected.downloads,
+      }),
+    );
   if (snapshot.serviceStatisticsAllowed) {
     lines.push(
       fill(
@@ -494,6 +510,16 @@ function formatStatusHuman(snapshot: TelemetryStatusSnapshot, config: HostedCliC
 // `--json` output follows contracts/telemetry-command.json: snake_case keys, as in Rust.
 function usageJson(status: Status) {
   return {
+    ...(status.onlineServices
+      ? {
+          online_services: {
+            updates: status.onlineServices.updates,
+            downloads: status.onlineServices.downloads,
+            statistics: status.onlineServices.statistics,
+            repository_device: status.onlineServices.repositoryDevice,
+          },
+        }
+      : {}),
     opt_in: status.optIn,
     decision: status.decision,
     collect_opt_in: status.collectOptIn,
@@ -578,6 +604,8 @@ export async function offerHostedOptInReminder(
 ): Promise<PermissionOutcome> {
   if (!config?.purpose?.trim() || !config?.commandName?.trim()) fail("Configuration");
   const client = await activeClient(config);
+  if (config.onlineServices)
+    return client.requestOnlineServices(config.purpose, config.commandName);
   const message = hostedReportingReminderMessage(config.purpose, config.commandName);
   return client.requestOptInReminder(message);
 }
@@ -626,6 +654,7 @@ async function executeTelemetryCommand(
 
   const command = positional[0] ?? "status";
   const singleLevelCommands = new Set([
+    "services",
     "status",
     "preview",
     "enable",
@@ -700,6 +729,16 @@ async function executeTelemetryCommand(
   const withStatus = (text: string, snapshot: TelemetryStatusSnapshot) =>
     `${text}\n\n${formatStatusHuman(snapshot, config)}`;
   const ciVar = config.ciStateDirEnvVar ?? "APP_TRACKING_CI_STATE_DIR";
+
+  if (command === "services") {
+    if (!config.onlineServices || !isInteractive(config, json))
+      throw usage(messages.messages.services_unavailable);
+    const client = personalClient(config);
+    const result = await client.requestOnlineServices(config.purpose, config.commandName, true);
+    if (result === "unavailable") throw usage(messages.messages.no_answer);
+    const snapshot = await buildSnapshot(config, client, true);
+    return render(snapshot, formatStatusHuman(snapshot, config), json, snapshotJson(snapshot));
+  }
 
   if (command === "status") {
     const client = await activeClient(config);

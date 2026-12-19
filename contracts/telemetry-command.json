@@ -87,6 +87,7 @@
     }
   },
   "notes": [
+    "After a managed choice, usage also contains online_services with exactly four boolean fields (updates, downloads, statistics, repository_device). Usage reporting remains in usage.decision. The interactive services command rejects --json except for --dry-run.",
     "`preview --json` prints the locally queued wire rows and batches unchanged (`open` and `batches` arrays), so its inner keys follow the telemetry wire contract instead of this file.",
     "In CI, `profile` always reports `undecided` because profile linking is local-use only; the human status says it is not available in CI.",
     "`enable-ci` prints the `status` shape and needs a CI environment with an isolated state directory, so the local scenario below omits it."

@@ -62,6 +62,8 @@ pub(super) struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_permission_prompt_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online_services_v1: Option<super::OnlineServices>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<super::history::HistoryChoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<super::profile::ProfileChoice>,
@@ -91,6 +93,9 @@ impl State {
             .last_permission_prompt_at
             .is_some_and(|at| at > 253402300799999)
         {
+            return Err(Error::State);
+        }
+        if self.online_services_v1.is_some_and(|c| !c.valid()) {
             return Err(Error::State);
         }
         let hex = |s: &str| {
@@ -258,6 +263,7 @@ impl State {
             scope,
             opt_in: None,
             last_permission_prompt_at: None,
+            online_services_v1: None,
             history: None,
             profile: None,
             profile_v2: None,

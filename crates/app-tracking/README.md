@@ -352,11 +352,16 @@ them allowed, a check from a stable release of a catalog tool (`ardo`, `dalo`,
 running version, OS and OS version, a CI flag, and, when an npm launcher
 supplies it, the Node.js major in the User-Agent. When the host passes a Git origin to
 `check_with_repository_origin`, the check also sends a tool-scoped SHA-256
-hash derived from the OS machine ID and that origin. Hosts pass one only in
-standard mode, with no personal reporting decision
-(`ServiceStatisticsPolicy::repository_device_statistics_allowed`); the
-`HostedCliConfig` CI update worker applies that rule itself. Plain `check`
-never sends the hash.
+hash derived from the OS machine ID and that origin. Supply the callback only with explicit permission
+(`ServiceStatisticsPolicy::repository_device_statistics_allowed`).
+Plain `check` never sends the hash.
+
+For **Enable all**, **Stay offline** and **Customize**, use
+`HostedCliConfig::with_online_services()` and `offer_hosted_opt_in_reminder`.
+Use the same config for `telemetry services`, `update_client()` and
+`reporting_client()`. Managed checks and downloads start off. The two
+[client examples](https://github.com/sebastian-software/app-tracking/blob/main/docs/client-comparison.md#choose-online-services-per-tool)
+show how to wire them together.
 
 Call `UpdateClient::with_service_metrics(false)` to send `DNT: 1` and the
 generic User-Agent while preserving updates. Map the host's analytics opt-out

@@ -10,7 +10,7 @@ import {
   observedStatus,
   observeVetoedInvocation,
 } from "./client.ts";
-import { CI_CONSENT_REVISION, reportingVeto, resolvePolicy } from "./policy.ts";
+import { CI_CONSENT_REVISION, isCiEnvironment, reportingVeto, resolvePolicy } from "./policy.ts";
 import { HOSTED_REPORTING_ORIGIN } from "./permissions.ts";
 import {
   fail,
@@ -24,6 +24,7 @@ import {
   type Status,
 } from "./types.ts";
 import {
+  gateOnlineServices,
   gateServiceStatistics,
   UpdateClient,
   UpdateError,
@@ -157,14 +158,20 @@ export interface ServiceStatisticsPolicyOptions {
   /** Host-level service-statistics opt-out flag. */
   hostServiceMetricsDisabled?: boolean;
   /** Saved personal reporting status; a personal `disabled` veto suppresses service statistics everywhere. */
-  personalStatus?: Pick<Status, "decision" | "disabled" | "collectOptIn" | "deletionPending">;
+  personalStatus?: Pick<
+    Status,
+    "decision" | "disabled" | "collectOptIn" | "deletionPending" | "onlineServices"
+  >;
   /** Saved status of the active (personal or CI) reporting client. */
-  activeStatus?: Pick<Status, "decision" | "disabled" | "collectOptIn" | "deletionPending">;
+  activeStatus?: Pick<
+    Status,
+    "decision" | "disabled" | "collectOptIn" | "deletionPending" | "onlineServices"
+  >;
   /** Set `true` when saved reporting state could not be inspected safely (fails closed). */
   stateUnavailable?: boolean;
   /** Set `true` when a legacy v1 telemetry store vetoes service statistics. */
   legacyBlocksServiceStatistics?: boolean;
-  /** Set `true` when a legacy v1 telemetry store vetoes standard-mode repository–device pair statistics. */
+  /** Set `true` when a legacy v1 telemetry store vetoes repository–device pair statistics. */
   legacyBlocksRepositoryDevice?: boolean;
   /** Optional environment map override (defaults to `process.env`). */
   env?: Readonly<Record<string, string | undefined>>;
@@ -174,7 +181,7 @@ export interface ServiceStatisticsPolicyOptions {
 export interface ServiceStatisticsEvaluation {
   /** Whether functional update requests may include aggregate service statistics. */
   serviceStatisticsAllowed: boolean;
-  /** Whether functional update requests may include standard-mode repository–device pair statistics. */
+  /** Whether functional update requests may include repository–device pair statistics. */
   repositoryDeviceStatisticsAllowed: boolean;
 }
 
@@ -196,7 +203,9 @@ export function serviceStatisticsPolicy(
 
   const personalDisabled = options.personalStatus?.disabled === true;
   const activeDisabled = options.activeStatus?.disabled === true;
+  const selected = options.personalStatus?.onlineServices ?? options.activeStatus?.onlineServices;
   const serviceStatisticsAllowed =
+    (!selected || (selected.updates && selected.statistics)) &&
     options.stateUnavailable !== true &&
     !doNotTrack &&
     (telemetryEnv === undefined || telemetryEnv === "on") &&
@@ -207,20 +216,14 @@ export function serviceStatisticsPolicy(
     !activeDisabled &&
     options.legacyBlocksServiceStatistics !== true;
 
-  const decision =
-    options.personalStatus && options.personalStatus.decision !== "undecided"
-      ? options.personalStatus.decision
-      : (options.activeStatus?.decision ?? options.personalStatus?.decision ?? "undecided");
-  const collectOptIn =
-    options.personalStatus?.collectOptIn === true || options.activeStatus?.collectOptIn === true;
   const deletionPending =
     options.personalStatus?.deletionPending === true ||
     options.activeStatus?.deletionPending === true;
 
   const repositoryDeviceStatisticsAllowed =
     serviceStatisticsAllowed &&
-    decision === "undecided" &&
-    !collectOptIn &&
+    selected?.repositoryDevice === true &&
+    !isCiEnvironment(env) &&
     !deletionPending &&
     options.legacyBlocksRepositoryDevice !== true;
 
@@ -280,6 +283,8 @@ export async function validateCiStateRoot(root: string, personal?: string): Prom
 
 /** Configuration for `hostedReportingClient` and `hostedCiReportingClient`. */
 export interface HostedReportingOptions {
+  /** Require a personal online services choice for managed downloads. */
+  onlineServices?: boolean;
   /** Registered tool identifier. */
   tool: string;
   /** Exact running semantic version string. */
@@ -303,6 +308,7 @@ function configuredHosted(
     fail("Configuration");
   return new Client({
     tool: options.tool,
+    onlineServices: options.onlineServices,
     version: options.version,
     origin: options.origin ?? HOSTED_REPORTING_ORIGIN,
     stateRoot,
@@ -426,10 +432,32 @@ export class CliClient {
       const serviceMetrics =
         options.updates.serviceMetrics !== false && !this.#policyVetoesStatistics();
       this.updates = new UpdateClient({ ...updateOptions, serviceMetrics });
-      // Same cache and cadence. Saved reporting state is consulted only when a
-      // check is due, so throttled checks never contend for the state lock.
-      this.#gatedUpdates = new UpdateClient({ ...updateOptions, serviceMetrics });
-      gateServiceStatistics(this.#gatedUpdates, () => this.#serviceStatisticsAllowed());
+      if (options.onlineServices) {
+        // Both entry points must check the current grant even for cached notices.
+        this.#gatedUpdates = this.updates;
+        const gate = async () => {
+          const status = await inspectClientStatusReadOnly(this.reporting, true);
+          const stats = serviceStatisticsPolicy({
+            personalStatus: status,
+            hostTelemetryDisabled: this.#policyVetoesStatistics(),
+            hostServiceMetricsDisabled: options.updates?.serviceMetrics === false,
+          });
+          return {
+            updates:
+              !policy.ci &&
+              !policy.offline &&
+              !status.deletionPending &&
+              status.onlineServices?.updates === true,
+            statistics: stats.serviceStatisticsAllowed,
+            repositoryDevice: stats.repositoryDeviceStatisticsAllowed,
+          };
+        };
+        gateOnlineServices(this.updates, gate);
+      } else {
+        // The independent client stays host-controlled. Only due CLI checks read state.
+        this.#gatedUpdates = new UpdateClient({ ...updateOptions, serviceMetrics });
+        gateServiceStatistics(this.#gatedUpdates, () => this.#serviceStatisticsAllowed());
+      }
     }
   }
   #policyVetoesStatistics(): boolean {
@@ -499,6 +527,8 @@ export class CliClient {
   /** Host decides output eligibility and when to start. No detached update work. */
   checkForUpdates(
     options: {
+      /** Lazy Git discovery for a managed check with an explicit repository-device grant. */
+      repositoryOrigin?: () => string | null | undefined | Promise<string | null | undefined>;
       /** Optional `AbortSignal` to cancel the update check before `complete()`. */
       signal?: AbortSignal;
     } = {},
@@ -510,7 +540,10 @@ export class CliClient {
       : this.#controller.signal;
     this.#check = this.#advisory(async () => {
       if (!this.#gatedUpdates) return undefined;
-      return this.#gatedUpdates.check(this.#mode, { signal });
+      return this.#gatedUpdates.check(this.#mode, {
+        signal,
+        repositoryOrigin: this.#options.onlineServices ? options.repositoryOrigin : undefined,
+      });
     });
     return this.#check;
   }
