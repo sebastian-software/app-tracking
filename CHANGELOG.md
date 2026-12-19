@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.14.0](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.13.1...app-tracking-v0.14.0) (2026-12-19)
+
+
+### Features
+
+* **clients:** offer per-tool online service choices ([#306](https://github.com/sebastian-software/app-tracking/issues/306)) ([5ca25a4](https://github.com/sebastian-software/app-tracking/commit/5ca25a492b17300cc47315224198c6b81519531f))
+* **clients:** support bounded retries and host trust for direct downloads ([#305](https://github.com/sebastian-software/app-tracking/issues/305)) ([6be0d37](https://github.com/sebastian-software/app-tracking/commit/6be0d37ce92ac5a7e86f869e0854a32a2b53df34))
+
 ## [0.13.1](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.13.0...app-tracking-v0.13.1) (2026-12-19)
 
 
