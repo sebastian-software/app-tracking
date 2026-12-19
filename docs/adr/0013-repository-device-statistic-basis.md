@@ -1,9 +1,14 @@
 # ADR 0013: Legal basis for repository–device statistics
 
-- Status: Accepted
+- Status: Historical for the pre-decision flow
 - Date: 2026-12-19
 - Last updated: 2026-12-19
 - Refines: [ADR 0010](0010-metrics-purposes-and-consent.md)
+
+The [managed service policy](../service-statistics.md#repositorydevice-pairs)
+now requires an explicit grant before the SDK reads either input for the pair.
+The decision below documents the earlier design. It does not authorize the
+current clients to send the pair while the user is undecided.
 
 ## Context
 

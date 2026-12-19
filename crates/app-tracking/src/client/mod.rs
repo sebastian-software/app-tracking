@@ -11,6 +11,8 @@ pub mod cli;
 mod download;
 mod history;
 mod hosted;
+mod online;
+pub use online::OnlineServices;
 mod permission;
 mod profile;
 mod profile_v2;
@@ -225,6 +227,9 @@ pub enum OnceRecorded {
 /// Local snapshot of reporting consent, disable flags, and queued unsent data.
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
+    /// Saved personal online preferences. Ordinary reporting uses the existing decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub online_services: Option<OnlineServices>,
     /// Whether the saved opt-in choice is currently enabled (`true`).
     pub opt_in: bool,
     /// Saved opt-in decision (`undecided`, `granted`, or `declined`).
@@ -262,6 +267,7 @@ pub struct Client {
     session_counts: Mutex<BTreeSet<[u8; 32]>>,
     policy: Policy,
     interaction: Interaction,
+    manage_online_services: bool,
     system: OnceLock<SystemInfo>,
     project: OnceLock<Option<crate::project::ProjectIdentity>>,
     project_source: Mutex<Option<ProjectSource>>,
@@ -431,6 +437,7 @@ impl Client {
             session_counts: Mutex::default(),
             policy: Policy::default(),
             interaction: Interaction::Terminal,
+            manage_online_services: false,
             system: OnceLock::new(),
             project: OnceLock::new(),
             project_source: Mutex::new(None),
@@ -599,6 +606,9 @@ impl Client {
         if store.state.deleting {
             return Ok(());
         }
+        if store.state.online_services_v1.is_some() {
+            store.state.online_services_v1 = Some(OnlineServices::default());
+        }
         store.state.opt_in = Some(false);
         store.state.withdraw_history()?;
         store.state.withdraw_profile()?;
@@ -624,6 +634,10 @@ impl Client {
         store.state.generation = store.state.generation.saturating_add(1);
         store.state.job = None;
         if disabled {
+            if let Some(choice) = &mut store.state.online_services_v1 {
+                choice.statistics = false;
+                choice.repository_device = false;
+            }
             store.state.withdraw_history()?;
             store.state.withdraw_profile()?;
             store.state.clear();
@@ -745,6 +759,7 @@ impl Client {
 
     fn status_of(&self, state: Option<&State>) -> Status {
         Status {
+            online_services: state.and_then(|s| s.online_services_v1),
             opt_in: state.is_some_and(|s| s.opt_in == Some(true)),
             decision: OptInDecision::from(state.and_then(|s| s.opt_in)),
             collect_opt_in: state.is_some_and(|s| self.allowed(s, Collection::OptIn)),

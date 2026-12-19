@@ -53,14 +53,25 @@ const serviceStatisticsGates = new WeakMap<UpdateClient, () => Promise<boolean>>
 // A gate that cannot decide promptly fails closed, so update checks never wait
 // on reporting state, and host callbacks that await the check cannot deadlock.
 const GATE_BUDGET_MS = 500;
+type OnlineGate = () => Promise<{
+  updates: boolean;
+  statistics: boolean;
+  repositoryDevice: boolean;
+}>;
+const onlineGates = new WeakMap<UpdateClient, OnlineGate>();
 
-async function boundedGate(gate: () => Promise<boolean>, signal?: AbortSignal): Promise<boolean> {
+/** @internal Check the saved choice before reading cached notices or making requests. */
+export function gateOnlineServices(client: UpdateClient, gate: OnlineGate): void {
+  onlineGates.set(client, gate);
+}
+
+async function boundedGate<T>(gate: () => Promise<T>, signal?: AbortSignal): Promise<T | false> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   try {
     return await Promise.race([
-      gate().catch(() => false),
-      new Promise<boolean>((resolve) => {
+      gate().catch(() => false as const),
+      new Promise<false>((resolve) => {
         timer = setTimeout(() => resolve(false), GATE_BUDGET_MS);
         onAbort = () => resolve(false);
         if (signal?.aborted) resolve(false);
@@ -138,7 +149,7 @@ export class UpdateClient {
     options: {
       /** Optional `AbortSignal` to cancel an in-flight update check. */
       signal?: AbortSignal;
-      /** Supply a Git origin only when the host allows standard-mode collection.
+      /** Supply a Git origin only when the host has explicit permission for the pair.
        * The callback runs only for a due network request from a stable version
        * while service statistics are allowed, for any catalog tool. */
       repositoryOrigin?: () => string | null | undefined | Promise<string | null | undefined>;
@@ -148,6 +159,10 @@ export class UpdateClient {
     if (mode !== "enabled") return;
     const signal = options.signal;
     cancelled(signal);
+    const online = onlineGates.get(this);
+    const permissions = online ? await boundedGate(online, signal) : undefined;
+    cancelled(signal);
+    if (permissions === false || permissions?.updates === false) return;
     let lease: Lease | undefined;
     try {
       await directory(this.#directory, true);
@@ -173,14 +188,16 @@ export class UpdateClient {
         const gate = serviceStatisticsGates.get(this);
         // Fail closed when the saved reporting state cannot be inspected in time.
         const serviceMetrics =
-          this.#options.serviceMetrics === true && (!gate || (await boundedGate(gate, signal)));
+          this.#options.serviceMetrics === true &&
+          (permissions?.statistics ?? true) &&
+          (!gate || (await boundedGate(gate, signal)));
         cancelled(signal);
         const result = await this.#fetch(
           state,
           now,
           serviceMetrics,
           signal,
-          options.repositoryOrigin,
+          permissions?.repositoryDevice === false ? undefined : options.repositoryOrigin,
         );
         cancelled(signal);
         state.release = result.release;

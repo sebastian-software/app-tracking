@@ -565,6 +565,11 @@ test("signed authorization rejects redirects, offline mode, and cancellation", a
     const c = await client();
     const offline = await client({ policy: { offline: true } });
     await assert.rejects(offline.downloadSigned(signed, token), { code: "Offline" });
+    const managed = await client({
+      onlineServices: true,
+      stateRoot: join(fixture, "signed-managed"),
+    });
+    await assert.rejects(managed.downloadSigned(signed, token), { code: "Offline" });
     await assert.rejects(c.downloadSigned(signed, token, { signal: AbortSignal.abort() }), {
       code: "Cancelled",
     });
@@ -3641,7 +3646,7 @@ test("Node OS-idiomatic paths, unified CI detection, service statistics policy, 
   );
   assert.deepEqual(serviceStatisticsPolicy({ env: {}, personalStatus: activeUndecided }), {
     serviceStatisticsAllowed: true,
-    repositoryDeviceStatisticsAllowed: true,
+    repositoryDeviceStatisticsAllowed: false,
   });
   assert.deepEqual(
     serviceStatisticsPolicy({
@@ -6027,5 +6032,132 @@ test("three contenders on one expired lock never hold it at the same time", asyn
   } finally {
     fsp.rename = rename;
     await fs.rm(held, { recursive: true, force: true });
+  }
+});
+
+async function servicesDialog(config, input, settings = false) {
+  const script = `
+    Object.defineProperty(process.stdin,"isTTY",{value:true});
+    Object.defineProperty(process.stderr,"isTTY",{value:true});
+    const sdk = require(process.argv[1]);
+    const config = JSON.parse(process.argv[2]);
+    const action = ${settings} ? sdk.runTelemetryCommand(config,["services"]) : sdk.offerHostedOptInReminder(config);
+    action.then(result => console.log(result.output ?? result));
+  `;
+  const child = bound(spawn(process.execPath, ["-e", script, installed, JSON.stringify(config)]));
+  let output = "",
+    prompt = "";
+  child.stdout.on("data", (chunk) => (output += chunk));
+  child.stderr.on("data", (chunk) => (prompt += chunk));
+  child.stdin.end(input);
+  const [code] = await once(child, "close");
+  assert.equal(code, 0, prompt);
+  return { output: output.trim(), prompt };
+}
+
+test("online services share dialog cases, persist per tool and discard incomplete choices", async () => {
+  const { runTelemetryCommand } = require(installed);
+  for (const { input, expected } of require("../../../contracts/online-services.json").cases) {
+    const stateRoot = await fs.mkdtemp(join(fixture, "online-"));
+    const config = {
+      tool: "ardo",
+      version: "1.0.0",
+      origin: "http://127.0.0.1:1",
+      purpose: "Improve Ardo.",
+      commandName: "ardo telemetry",
+      onlineServices: true,
+      stateRoot,
+      sharedProfileRoot: join(stateRoot, "profiles"),
+    };
+    const { output, prompt } = await servicesDialog(config, input);
+    assert.match(prompt, /ardo telemetry services/);
+    const status = JSON.parse((await runTelemetryCommand(config, ["status", "--json"])).output);
+    const saved = status.usage.online_services;
+    if (!expected) {
+      assert.equal(output, "unavailable");
+      assert.equal(saved, undefined);
+      assert.equal(status.usage.decision, "undecided");
+      assert.equal(status.service_statistics_allowed, false);
+      continue;
+    }
+    assert.deepEqual(
+      [
+        saved.updates,
+        saved.downloads,
+        saved.statistics,
+        saved.repository_device,
+        status.usage.opt_in,
+      ],
+      expected,
+    );
+    assert.equal(status.service_statistics_allowed, expected[2]);
+    assert.equal(status.repository_device_statistics_allowed, expected[3]);
+    const inCi = require(installed).serviceStatisticsPolicy({
+      env: { CI: "1" },
+      personalStatus: await new Client(config).status(),
+    });
+    assert.equal(inCi.repositoryDeviceStatisticsAllowed, false);
+    assert.equal(output, expected[4] ? "granted" : "declined");
+    for (const scope of ["history", "publication", "profile"])
+      assert.notEqual(status[scope].decision, "granted");
+    assert.equal((await servicesDialog(config, "")).prompt, "");
+  }
+});
+
+test("online services gate managed downloads, cached notices and lazy Git lookup independently", async () => {
+  const { runTelemetryCommand } = require(installed);
+  const requests = [];
+  const s = await server((req, res) => {
+    requests.push(req.headers);
+    if (req.url === "/resource") return res.end(body);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(freshRelease()));
+  });
+  try {
+    const stateRoot = await fs.mkdtemp(join(fixture, "online-network-"));
+    const config = cliOptions(s.origin, stateRoot, {
+      onlineServices: true,
+      purpose: "Improve Ardo.",
+      commandName: "ardo telemetry",
+      sharedProfileRoot: join(stateRoot, "profiles"),
+      updates: { cacheRoot: join(stateRoot, "cache"), distribution: "github", mode: "enabled" },
+    });
+    const cli = new CliClient(config);
+    let lookups = 0;
+    const repositoryOrigin = () => {
+      lookups++;
+      return null;
+    };
+    await cli.enableReporting({ consent: "informed" });
+    assert.equal(await cli.updates.check("enabled", { repositoryOrigin }), undefined);
+    await assert.rejects(cli.reporting.download(resource(s.origin)), { code: "Offline" });
+    await assert.rejects(runTelemetryCommand(config, ["services", "--accept"]), { code: "Usage" });
+    await assert.rejects(runTelemetryCommand(config, ["services", "--json"]), { code: "Usage" });
+    assert.equal((await runTelemetryCommand(config, ["services", "--dry-run"])).json.dryRun, true);
+    assert.equal(requests.length, 0);
+    const customized = await servicesDialog(config, "c\ny\ny\nn\nn\n", true);
+    assert.match(customized.output, /update notices true, managed downloads true/);
+    await cli.checkForUpdates({ repositoryOrigin });
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].dnt, "1");
+    assert.equal(requests[0]["user-agent"], "app-tracking-update-client");
+    assert.equal(lookups, 0);
+    const download = await cli.reporting.download(resource(s.origin));
+    await download.close();
+    assert.equal(requests.length, 2);
+    await servicesDialog(config, "y\n", true);
+    const enabled = new CliClient({
+      ...config,
+      updates: { ...config.updates, cacheRoot: join(stateRoot, "next") },
+    });
+    await enabled.checkForUpdates({ repositoryOrigin });
+    assert.equal(lookups, 1);
+    assert.equal(requests.length, 3);
+    await servicesDialog(config, "n\n", true);
+    assert.equal(await enabled.updates.check("enabled", { repositoryOrigin }), undefined);
+    await assert.rejects(enabled.reporting.download(resource(s.origin)), { code: "Offline" });
+    assert.equal(requests.length, 3);
+  } finally {
+    await s.close();
   }
 });

@@ -1,3 +1,5 @@
+import online from "../../../contracts/online-services.json" with { type: "json" };
+import type { OnlineServices } from "./types.ts";
 import notice from "../../../contracts/hosted-reporting-notice.json" with { type: "json" };
 import { TrackingError } from "./types.ts";
 
@@ -114,11 +116,103 @@ export function promptTerminalAnswer(
   input: PromptInput = process.stdin,
   output: PromptOutput = process.stderr,
 ): Promise<boolean | undefined> {
+  return readAnswers<boolean>(prompt, input, output, (value, finish) => {
+    if (value === "y" || value === "yes") return finish(true);
+    if (mode === "reminder") {
+      if (value === "never") return finish(false);
+      if (value === "" || value === "l" || value === "later") return finish(undefined);
+      output.write("Please choose yes, later, or never: ");
+    } else {
+      if (value === "" || value === "n" || value === "no") return finish(false);
+      output.write("Please answer yes or no. [y/N] ");
+    }
+  });
+}
+
+type Answer = OnlineServices & { reports: boolean };
+
+/** @internal Resolve once, after a complete answer. A partial customization grants nothing. */
+export function promptOnlineServices(
+  tool: string,
+  purpose: string,
+  command: string,
+): Promise<Answer | undefined> {
+  const values = { tool, command: command.trim(), purpose: purpose.trim() };
+  const prompt = online.prompt.replace(
+    /\{(tool|purpose|command)\}/g,
+    (_, key: keyof typeof values) => values[key],
+  );
+  const result: Answer = {
+    updates: false,
+    downloads: false,
+    statistics: false,
+    repositoryDevice: false,
+    reports: false,
+  };
+  const questions: Record<keyof Answer, string> = {
+    updates: online.updates,
+    downloads: online.downloads,
+    statistics: online.statistics,
+    repositoryDevice: online.pair,
+    reports: online.reports,
+  };
+  let step: keyof Answer | undefined;
+  return readAnswers<Answer>(prompt, process.stdin, process.stderr, (value, finish) => {
+    const yes = value === "y" || value === "yes";
+    const no = value === "" || value === "n" || value === "no";
+    if (!step) {
+      if (yes)
+        return finish({
+          updates: true,
+          downloads: true,
+          statistics: true,
+          repositoryDevice: true,
+          reports: true,
+        });
+      if (no) return finish(result);
+      if (value !== "c" && value !== "customize") {
+        process.stderr.write(online.retry);
+        return;
+      }
+      step = "updates";
+    } else {
+      if (!yes && !no) {
+        process.stderr.write("Please answer yes or no. [y/N] ");
+        return;
+      }
+      result[step] = yes;
+      switch (step) {
+        case "updates":
+          step = "downloads";
+          break;
+        case "downloads":
+          step = result.updates ? "statistics" : "reports";
+          break;
+        case "statistics":
+          step = yes ? "repositoryDevice" : "reports";
+          break;
+        case "repositoryDevice":
+          step = "reports";
+          break;
+        case "reports":
+          return finish(result);
+      }
+    }
+    process.stderr.write(questions[step]);
+  });
+}
+
+function readAnswers<T>(
+  prompt: string,
+  input: PromptInput,
+  output: PromptOutput,
+  accept: (value: string, finish: (answer: T | undefined) => void) => void,
+): Promise<T | undefined> {
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  return new Promise<boolean | undefined>((resolve, reject) => {
+  return new Promise<T | undefined>((resolve, reject) => {
     let buffer = Buffer.alloc(0);
     let settled = false;
-    const finish = (answer: boolean | undefined, invalid = false) => {
+    const finish = (answer: T | undefined, invalid = false) => {
       if (settled) return;
       settled = true;
       input.off("data", onData);
@@ -150,15 +244,8 @@ export function promptTerminalAnswer(
         }
         value = value.trim().toLowerCase();
         buffer = buffer.subarray(newline + 1);
-        if (value === "y" || value === "yes") return finish(true);
-        if (mode === "reminder") {
-          if (value === "never") return finish(false);
-          if (value === "" || value === "l" || value === "later") return finish(undefined);
-          output.write("Please choose yes, later, or never: ");
-        } else {
-          if (value === "" || value === "n" || value === "no") return finish(false);
-          output.write("Please answer yes or no. [y/N] ");
-        }
+        accept(value, finish);
+        if (settled) return;
       }
     };
     input.on("data", onData);

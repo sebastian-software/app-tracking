@@ -6,6 +6,12 @@ already reach app-tracking and emits no extra client request. Basic route
 counts are independent of usage grants. The [measurement decision](adr/0010-metrics-purposes-and-consent.md) owns
 the broader assessment and accepted uncertainty.
 
+In the [managed online services flow](client-comparison.md#choose-online-services-per-tool),
+checks require a saved choice. A functional-only check carries DNT and a generic
+User-Agent. The SDK asks separately about platform and version counts, the
+repository–device pair and ordinary usage. The standalone update APIs rely on
+the host to enforce that policy.
+
 ## Implemented scope
 
 For a valid catalog version route, count the returned `200`, `304`, or `503`.
@@ -91,8 +97,8 @@ whose host evaluates this policy; see the
 
 ## Repository–device pairs
 
-Catalog tools can attach one combined hash in standard mode, while there is no
-personal reporting decision. It adds the hash to an existing eligible version
+Catalog tools can attach one combined hash after explicit permission for the pair.
+An absent choice or an old reporting grant never permits it. It adds the hash to an existing eligible version
 request. The SDK reads the Git origin lazily and uses the same
 [Git URL normalization](project-identity.md) as the opt-in project lookup. The
 input must be an unambiguous supported Git origin. The SDK reads
@@ -115,11 +121,10 @@ dashboard returns only counts, and the hash does not enter the opt-in or public
 reporting streams.
 
 `<tool> telemetry disable` and the service-statistics veto prevent collection.
-A personal decline, withdrawal, or opt-in omits the pair. Opt-in usage reports
+The pair is independent of the usage decision. Opt-in usage reports
 use their separate repository hash and reporting profile. Network and processor
 disclosures apply to the version request that carries the pair.
-[ADR 0013](adr/0013-repository-device-statistic-basis.md) records the basis
-for the device read and the processing; see the assessment below.
+[ADR 0013](adr/0013-repository-device-statistic-basis.md) describes the earlier pre-decision design.
 
 ## Assessment and limits
 
@@ -143,15 +148,11 @@ privacy disclosures must cover that processing. The collection switch is an
 operator setting, not consent from the people using a tool.
 
 The repository–device pair adds a device read that the lookup itself does not
-need. [ADR 0013](adr/0013-repository-device-statistic-basis.md) relies on the
-"strictly necessary" exception in Section 25(2) No. 2 TDDDG for that read. The
-free update service needs a bounded count of distinct pairs per tool to guard
-against runaway cost and load and to plan capacity, which request counts alone
-cannot provide. Processing of the hash relies on legitimate interests under
-Article 6(1)(f) GDPR, with the opt-outs above as the documented way to object.
-The scope of that exception for this kind of measurement is not settled. The
-ADR records the accepted risk and the triggers for a new review. This, too, is
-an engineering/legal assessment, not approval by an authority.
+need. The current hosted policy requires an affirmative choice before
+discovering the Git origin or reading the machine ID for this statistic. This
+changes the premise of [ADR 0013](adr/0013-repository-device-statistic-basis.md).
+Review the shared privacy notice and the tool's actual network paths before
+rolling out the managed flow.
 
 The running-version breakdown uses the version already compiled into the
 binary, without a separate request or system probe. The client deliberately

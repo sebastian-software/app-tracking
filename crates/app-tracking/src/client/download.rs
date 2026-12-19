@@ -333,7 +333,7 @@ impl Client {
         resource: &Resource,
         options: &DownloadOptions,
     ) -> Result<VerifiedDownload, Error> {
-        if self.policy.offline {
+        if self.policy.offline || !self.managed_download_allowed()? {
             return Err(Error::Offline);
         }
         let result = download(resource, options)?;
@@ -350,7 +350,7 @@ impl Client {
         build_token: &str,
         options: &DownloadOptions,
     ) -> Result<VerifiedDownload, Error> {
-        if self.policy.offline {
+        if self.policy.offline || !self.managed_download_allowed()? {
             return Err(Error::Offline);
         }
         let result = download_signed(resource, build_token, options)?;

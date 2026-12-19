@@ -32,7 +32,7 @@ fn lookup<'a>(table: &'a BTreeMap<String, String>, key: &str) -> &'a str {
 
 /// Replace `{name}` placeholders in one pass, so inserted values are never
 /// expanded again. Unknown placeholders stay unchanged.
-pub(super) fn render(template: &str, values: &[(&str, &str)]) -> String {
+pub(in crate::client) fn render(template: &str, values: &[(&str, &str)]) -> String {
     let mut output = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(start) = rest.find('{') {

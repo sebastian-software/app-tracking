@@ -30,17 +30,16 @@ current shipped event catalog requires opt-in:
 - **Updates work without reporting.** The update client checks public release
   metadata without a reporting identity. The check never installs or executes
   an update.
-- **Update checks carry service statistics by default.** Unless turned off,
-  eligible checks read the OS version and send the running version, OS and OS
-  version, a CI flag, and a Node.js major when available. In standard mode, before any
-  personal reporting decision, catalog tools can also attach a tool-scoped
-  hash derived from the OS machine ID and the Git origin. The raw machine ID
-  and origin stay local. `<tool> telemetry disable` or the service-statistics
-  opt-out turn this off while keeping updates. `DO_NOT_TRACK` does too in the
-  Node.js client and in Rust tools built on the hosted helpers; a Rust tool that
-  uses the low-level clients directly must map it itself
-  ([known gaps](docs/client-parity.md#known-gaps)). See
-  [service statistics](docs/service-statistics.md).
+- **Choose online services per tool.** Hosts can offer **Enable all**, **Stay
+  offline** or **Customize**. With this flow, update notifications and managed
+  downloads start off and work without statistics. Users can choose version
+  and platform statistics, a tool-specific repository–device hash, and usage
+  reports separately. Package managers still install updates.
+  [Integrate the dialog](docs/client-comparison.md#choose-online-services-per-tool).
+- **Independent update clients** still include version and platform statistics
+  by default. Hosts must apply the [service statistics](docs/service-statistics.md)
+  policy before supplying an origin callback. Only an explicit grant enables
+  the pair. Raw machine IDs and origins stay local.
 - **You can inspect and change your choice.** Integrating tools must expose
   status, an unsent-payload preview, disable, and deletion controls. Disabling
   stops collection and upload and discards unsent usage. Deletion is a separate
@@ -57,7 +56,7 @@ the [legacy consent contract](docs/telemetry-consent.md) for invocation-client
 behavior. The legacy client bounds pending offline deletion to 90 days after
 withdrawal, then shows deletion as unverified if it was not acknowledged.
 
-## Service demand without a permission dialog
+## Service demand and optional statistics
 
 A separate [service-statistics path](docs/service-statistics.md) can count
 functional version requests by day, tool, distribution/channel, and response
@@ -65,7 +64,7 @@ category without usage consent. Eligible catalog tool clients (`ardo`, `dalo`,
 `palamedes`, and future catalog tools) can also supply their running stable
 version, operating system, CI flag, and Node.js major when available for
 separate per-tool daily counts.
-Standard-mode clients can also supply one tool-scoped repository–device hash
+Clients with explicit permission can also supply one tool-scoped repository–device hash
 to count distinct pairs over a 30-day window without linking across tools. The
 hash is stored separately from the shared counters. The service honors DNT/GPC.
 Rust uses `UpdateClient::with_service_metrics(false)`; Node uses
@@ -77,8 +76,7 @@ multiple requests.
 The [measurement decision](docs/adr/0010-metrics-purposes-and-consent.md) records
 the objective of maximum useful measurement without unnecessary consent,
 including defensible gray areas and the limits of each candidate design.
-A [separate decision](docs/adr/0013-repository-device-statistic-basis.md)
-records the legal basis for the repository–device hash.
+[ADR 0013](docs/adr/0013-repository-device-statistic-basis.md) describes the earlier approach to the repository–device hash.
 
 ## What detailed reporting can share
 
@@ -207,6 +205,7 @@ each task shows Rust followed by Node.js, including deliberate differences.
 | Task                                                                                                                             | Rust                                                                                                                                         | Node.js                                                                                                                |
 | -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | [Quick start for a new CLI](docs/client-comparison.md#quick-start-for-a-new-cli) ([register the tool](docs/add-a-tool.md) first) | `cli::HostedCliConfig`, `run_telemetry`, `handle_internal_workers`                                                                           | `HostedCliConfig`, `runTelemetryCommand`, `CliClient`                                                                  |
+| [Online service choices](docs/client-comparison.md#choose-online-services-per-tool)                                              | `HostedCliConfig::with_online_services`, `offer_hosted_opt_in_reminder`                                                                      | `onlineServices: true`, `offerHostedOptInReminder`                                                                     |
 | [Independent update checks](docs/client-comparison.md#check-for-updates)                                                         | `UpdateClient::check`, `UpdateClient::for_ci`, `spawn_ci_background_check`                                                                   | `UpdateClient.check`                                                                                                   |
 | [Tool-scoped repository–device statistics](docs/client-comparison.md#include-a-tool-scoped-repositorydevice-statistic)           | `UpdateClient::check_with_repository_origin`                                                                                                 | `UpdateClient.check` with `repositoryOrigin`                                                                           |
 | [Service-statistics eligibility](docs/service-statistics.md)                                                                     | `cli::ServiceStatisticsPolicy`, `HostedCliConfig::service_statistics_policy`                                                                 | `serviceStatisticsPolicy`                                                                                              |

@@ -28,6 +28,7 @@ import {
   HISTORY_CONSENT_REVISION,
   PROFILE_CONSENT_REVISION,
   promptTerminalAnswer,
+  promptOnlineServices,
   PUBLIC_USAGE_CONSENT_REVISION,
 } from "./permissions.ts";
 import { endpoint, readBody, request } from "./transport.ts";
@@ -275,6 +276,7 @@ export class Client {
   constructor(options: ClientOptions) {
     if (
       !options ||
+      (options.onlineServices !== undefined && typeof options.onlineServices !== "boolean") ||
       typeof options.stateRoot !== "string" ||
       !isAbsolute(options.stateRoot) ||
       (options.sharedProfileRoot !== undefined &&
@@ -474,6 +476,7 @@ export class Client {
   }
   #statusOf(state: State): Status {
     return {
+      ...(state.onlineServicesV1 && { onlineServices: { ...state.onlineServicesV1 } }),
       decision: state.optIn === null ? "undecided" : state.optIn ? "granted" : "declined",
       optIn: state.optIn === true,
       collectOptIn: this.#allowed(state),
@@ -594,6 +597,10 @@ export class Client {
               state!.generation++;
               state!.job = null;
               if (disabled) {
+                if (state!.onlineServicesV1) {
+                  state!.onlineServicesV1.statistics = false;
+                  state!.onlineServicesV1.repositoryDevice = false;
+                }
                 this.#withdrawAdditional(state!, "history");
                 this.#withdrawProfile(state!);
                 clear(state!);
@@ -622,6 +629,13 @@ export class Client {
               if (state!.deleting) return;
               this.#withdrawAdditional(state!, "history");
               this.#withdrawProfile(state!);
+              if (state!.onlineServicesV1)
+                state!.onlineServicesV1 = {
+                  updates: false,
+                  downloads: false,
+                  statistics: false,
+                  repositoryDevice: false,
+                };
               state!.optIn = false;
               state!.optInScope = null;
               state!.disabled = true;
@@ -689,7 +703,64 @@ ${HOSTED_REPORTING_NOTICE}`);
       !commandName.trim()
     )
       fail("Configuration");
+    if (this.#options.onlineServices) return this.requestOnlineServices(purpose, commandName);
     return this.requestOptInReminder(hostedReportingReminderMessage(purpose, commandName));
+  }
+  /** Ask once for managed services or reopen them from settings. The outcome refers to usage reporting. */
+  async requestOnlineServices(
+    purpose: string,
+    command: string,
+    settings = false,
+  ): Promise<PermissionOutcome> {
+    if (!validReason(purpose) || !validReason(command)) fail("Configuration");
+    if (!this.#options.onlineServices || this.#worker || !isMainThread || this.#options.policy!.ci)
+      return "unavailable";
+    const saved = await this.#queue(() =>
+      this.#state(
+        false,
+        (state) => ({
+          generation: state?.generation ?? 0,
+          deleting: state?.deleting,
+          answered: state?.onlineServicesV1 || state?.disabled || state?.optIn === false,
+          granted: state && this.#allowed(state),
+        }),
+        true,
+        false,
+        true,
+      ),
+    );
+    if (saved.deleting) return "unavailable";
+    if (!settings && saved.answered) return saved.granted ? "granted" : "declined";
+    if (
+      this.#options.interaction === "never" ||
+      !process.stdin.isTTY ||
+      !process.stderr.isTTY ||
+      (!settings && (this.#options.policy!.offline || this.#veto()))
+    )
+      return "unavailable";
+    const answer = await promptOnlineServices(this.#options.tool, purpose, command);
+    if (!answer) return "unavailable";
+    const { reports, ...choice } = answer;
+    if ((reports || choice.statistics) && this.#veto()) fail("Configuration");
+    this.#forgetObservation();
+    return this.#queue(async () => {
+      const outcome = await this.#network<PermissionOutcome>(
+        true,
+        () =>
+          this.#state(true, (state) => {
+            if (!state || state.deleting || state.generation !== saved.generation)
+              return "unavailable";
+            state.onlineServicesV1 = choice;
+            state.disabled = !reports && !choice.statistics;
+            if (state.disabled) clear(state);
+            this.#settingsChoice(state, reports);
+            return reports ? "granted" : "declined";
+          }),
+        "unavailable",
+      );
+      if (outcome === "declined") await removeProjectCache(this.#directory);
+      return outcome;
+    });
   }
   async #requestOptIn(
     reason: string,
@@ -1558,16 +1629,20 @@ ${HOSTED_REPORTING_NOTICE}`);
       });
     });
   }
+  async #downloadsOffline(): Promise<boolean> {
+    if (this.#options.policy!.offline) return true;
+    if (!this.#options.onlineServices) return false;
+    if (this.#options.policy!.ci) return true;
+    const status = await this.#statusWithSave(false, true);
+    return status.deletionPending || !status.onlineServices?.downloads;
+  }
+
   /**
    * Download and verify a resource against its expected byte length and SHA-256
    * digest, then optionally record its attached metric without failing the verified download.
    */
   async download(resource: Resource, options: DownloadOptions = {}) {
-    const result = await downloadWithOffline(
-      resource,
-      options,
-      this.#options.policy!.offline === true,
-    );
+    const result = await downloadWithOffline(resource, options, await this.#downloadsOffline());
     if (resource.reporting)
       await this.record(resource.reporting.metric, resource.reporting.dimensions).catch(() => {});
     return result;
@@ -1583,7 +1658,7 @@ ${HOSTED_REPORTING_NOTICE}`);
       resource,
       buildToken,
       options,
-      this.#options.policy!.offline === true,
+      await this.#downloadsOffline(),
     );
     if (resource.reporting)
       await this.record(resource.reporting.metric, resource.reporting.dimensions).catch(() => {});
@@ -1838,6 +1913,7 @@ export async function inspectPersonalStatus(options: ClientOptions, waitMs = 0):
       id !== null &&
       at - Math.min(Math.max(id.consentedAt, id.lastAcceptedAt), at) < 90 * DAY;
     return {
+      ...(state.onlineServicesV1 && { onlineServices: { ...state.onlineServicesV1 } }),
       decision: state.optIn === null ? "undecided" : state.optIn ? "granted" : "declined",
       optIn: state.optIn === true,
       collectOptIn,

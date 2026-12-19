@@ -316,7 +316,7 @@ fn os_idiomatic_default_paths_honor_platform_and_explicit_overrides() {
 fn service_statistics_policy_enforces_vetoes_and_personal_disabled_override() {
     let base = ServiceStatisticsPolicy::from_env_reader(false, false, |_| None);
     assert!(base.service_statistics_allowed());
-    assert!(base.repository_device_statistics_allowed());
+    assert!(!base.repository_device_statistics_allowed());
 
     // DNT vetoes both.
     let dnt = ServiceStatisticsPolicy::from_env_reader(false, false, |key| {
@@ -334,6 +334,7 @@ fn service_statistics_policy_enforces_vetoes_and_personal_disabled_override() {
 
     // Personal disabled veto suppresses service statistics even if active CI status is undecided.
     let personal_disabled = Status {
+        online_services: None,
         opt_in: false,
         decision: OptInDecision::Undecided,
         collect_opt_in: false,
@@ -344,6 +345,7 @@ fn service_statistics_policy_enforces_vetoes_and_personal_disabled_override() {
         dropped: 0,
     };
     let active_ci_undecided = Status {
+        online_services: None,
         opt_in: false,
         decision: OptInDecision::Undecided,
         collect_opt_in: false,
@@ -362,6 +364,7 @@ fn service_statistics_policy_enforces_vetoes_and_personal_disabled_override() {
 
     // Opted-in or declined allows service statistics but blocks repository-device pairs.
     let declined = Status {
+        online_services: None,
         opt_in: false,
         decision: OptInDecision::Declined,
         collect_opt_in: false,
@@ -376,6 +379,7 @@ fn service_statistics_policy_enforces_vetoes_and_personal_disabled_override() {
     assert!(!declined_policy.repository_device_statistics_allowed());
 
     let granted = Status {
+        online_services: None,
         opt_in: true,
         decision: OptInDecision::Granted,
         collect_opt_in: true,

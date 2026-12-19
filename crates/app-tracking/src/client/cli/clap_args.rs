@@ -19,6 +19,8 @@ pub struct TelemetryCommand {
 /// list in `contracts/telemetry-command-messages.json`, which the Node.js help uses.
 #[derive(Debug, Clone, Subcommand)]
 pub enum TelemetrySubcommand {
+    /// Choose online services and optional statistics.
+    Services,
     /// Inspect usage reporting, optional permissions, and update-check statistics.
     Status,
     /// Preview locally queued unsent usage data (credentials omitted).
@@ -131,6 +133,7 @@ impl TelemetryCommand {
     pub fn to_action(&self) -> TelemetryAction {
         match &self.action {
             None | Some(TelemetrySubcommand::Status) => TelemetryAction::Status,
+            Some(TelemetrySubcommand::Services) => TelemetryAction::Services,
             Some(TelemetrySubcommand::Preview) => TelemetryAction::Preview,
             Some(TelemetrySubcommand::Enable { accept }) => {
                 TelemetryAction::Enable { accept: *accept }

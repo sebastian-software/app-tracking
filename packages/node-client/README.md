@@ -469,10 +469,16 @@ User-Agent while preserving functional checks. When service statistics are
 allowed, every catalog tool includes its stable version, bounded OS and OS
 version (read from the system), CI flag, and Node.js major in the User-Agent.
 A `repositoryOrigin` callback adds a tool-scoped hash derived from the OS
-machine ID and that origin; supply it only in standard mode, as decided by
-`serviceStatisticsPolicy`. See the
+machine ID and that origin. Supply it only with explicit permission as
+determined by `serviceStatisticsPolicy`. See the
 [service-statistics contract](https://github.com/sebastian-software/app-tracking/blob/main/docs/service-statistics.md). Reporting refusal has no effect on updates. Results contain `latestVersion`, `releaseUrl`, and `stale`; no remote
 shell command is accepted, installed, or executed.
+
+For **Enable all**, **Stay offline** and **Customize**, set `onlineServices: true`
+on the config passed to `offerHostedOptInReminder` and `runTelemetryCommand`,
+and on the `CliClient`. Use `checkForUpdates` and `cli.reporting` for managed
+checks and downloads. Both start off. Reopen choices with `telemetry services`.
+See the [paired examples](https://github.com/sebastian-software/app-tracking/blob/main/docs/client-comparison.md#choose-online-services-per-tool).
 
 There is one HTTP attempt per due call with the same **200 ms total network
 budget** as Rust, including DNS, connection/TLS, headers, and body. Redirects are

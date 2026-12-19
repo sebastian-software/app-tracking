@@ -3,7 +3,7 @@
 
 #[cfg(feature = "clap")]
 mod clap_args;
-mod messages;
+pub(super) mod messages;
 mod telemetry_command;
 
 use super::{
@@ -179,6 +179,10 @@ pub fn default_cache_root(tool: &str) -> Option<PathBuf> {
 /// contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceStatisticsPolicy {
+    /// Personal service permissions. Absence never permits a repository-device hash.
+    pub online_services: Option<super::OnlineServices>,
+    /// A personal grant never authorizes pair collection in CI.
+    pub ci: bool,
     /// Whether `DO_NOT_TRACK` is active in the environment.
     pub do_not_track: bool,
     /// Raw `APP_TRACKING_TELEMETRY` environment value when present.
@@ -201,13 +205,15 @@ pub struct ServiceStatisticsPolicy {
     pub state_unavailable: bool,
     /// Whether a legacy v1 telemetry store vetoes service statistics.
     pub legacy_blocks_service_statistics: bool,
-    /// Whether a legacy v1 telemetry store vetoes standard-mode repository–device statistics.
+    /// Whether a legacy v1 telemetry store vetoes repository–device statistics.
     pub legacy_blocks_repository_device: bool,
 }
 
 impl Default for ServiceStatisticsPolicy {
     fn default() -> Self {
         Self {
+            online_services: None,
+            ci: false,
             do_not_track: false,
             telemetry: None,
             host_telemetry_disabled: false,
@@ -260,6 +266,7 @@ impl ServiceStatisticsPolicy {
             .as_deref()
             .is_some_and(env_flag_disabled);
         Self {
+            ci: crate::wire::detect_ci(read),
             do_not_track,
             telemetry,
             host_telemetry_disabled,
@@ -270,6 +277,7 @@ impl ServiceStatisticsPolicy {
 
     /// Apply the active reporting client's status.
     pub fn with_status(mut self, status: &Status) -> Self {
+        self.online_services = self.online_services.or(status.online_services);
         self.active_disabled |= status.disabled;
         if status.decision != OptInDecision::Undecided {
             self.decision = status.decision;
@@ -280,9 +288,10 @@ impl ServiceStatisticsPolicy {
     }
 
     /// Apply the user's personal reporting status. A personal `disabled` veto
-    /// suppresses service statistics everywhere, including CI runs; a personal
-    /// opt-in/decline/deletion suppresses standard-mode repository–device pairs.
+    /// suppresses service statistics everywhere, including CI runs. The pair
+    /// requires its own personal grant.
     pub fn with_personal_status(mut self, status: &Status) -> Self {
+        self.online_services = status.online_services;
         self.personal_disabled |= status.disabled;
         if status.decision != OptInDecision::Undecided {
             self.decision = status.decision;
@@ -312,7 +321,9 @@ impl ServiceStatisticsPolicy {
     /// Return true when extended update-request service statistics (version, OS,
     /// CI flag, Node.js major) may be sent with update checks.
     pub fn service_statistics_allowed(&self) -> bool {
-        !self.state_unavailable
+        self.online_services
+            .is_none_or(|c| c.updates && c.statistics)
+            && !self.state_unavailable
             && !self.do_not_track
             && self.telemetry.as_deref().is_none_or(|v| v == "on")
             && !self.host_telemetry_disabled
@@ -322,13 +333,11 @@ impl ServiceStatisticsPolicy {
             && !self.legacy_blocks_service_statistics
     }
 
-    /// Return true when a tool-scoped repository–device hash may be attached in
-    /// standard mode (only while reporting decision is `Undecided`, not disabled,
-    /// not opted in, and no deletion is pending).
+    /// Only a separate, explicit personal choice authorizes the repository-device hash.
     pub fn repository_device_statistics_allowed(&self) -> bool {
         self.service_statistics_allowed()
-            && self.decision == OptInDecision::Undecided
-            && !self.collect_opt_in
+            && !self.ci
+            && self.online_services.is_some_and(|c| c.repository_device)
             && !self.deletion_pending
             && !self.legacy_blocks_repository_device
     }
@@ -559,7 +568,7 @@ impl CliClient {
         self.observed_reporting.as_ref()
     }
 
-    /// Return whether an observed legacy stream blocks standard-mode
+    /// Return whether an observed legacy stream blocks
     /// repository–device statistics (opted in, declined, withdrawn, or deleting).
     pub fn observed_legacy_blocks_repository_device(&self) -> Option<bool> {
         self.observed_legacy_blocks_repo_device

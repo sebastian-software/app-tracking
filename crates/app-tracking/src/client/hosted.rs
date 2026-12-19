@@ -154,6 +154,9 @@ impl Client {
         {
             return Err(Error::Configuration);
         }
+        if self.manage_online_services {
+            return self.prompt_services(purpose, command_name, false);
+        }
         self.request_opt_in_reminder(&hosted_reporting_reminder_message(purpose, command_name))
     }
 
