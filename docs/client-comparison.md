@@ -645,6 +645,80 @@ cooperative `Cancellation` token and bounded reads; Node accepts an `AbortSignal
 in download options. Node also supports async disposal. See the language guides
 for deadlines and optional registered resource-download observations.
 
+## Download from a mirror without reporting state
+
+These APIs are new after 0.13.1. The first release is expected to be 0.14.0
+under the [shared release policy](releasing.md). Confirm the published tag in
+the [changelog](../CHANGELOG.md) before upgrading either package.
+
+The standalone functions use no reporting state and ignore the optional
+observation. Check the host's cache and offline policy first. Both examples
+pin the same empty file. Substitute a trusted manifest and a public product
+version for a real transfer.
+
+**Rust**
+
+```rust
+use app_tracking::client::{download, DownloadOptions, Resource};
+
+let asset = Resource::new(
+    "grammar-rust", "https://mirror.example.com/grammar.bin", 0,
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+)?
+.with_user_agent("ferriki/1.2.3")?
+.with_platform_trust()
+.with_retries();
+let file = download(&asset, &DownloadOptions::default())?;
+// Copy file.path() to the cache before dropping the handle.
+drop(file);
+```
+
+**Node.js**
+
+```ts
+import { download } from "@sebastian-software/app-tracking";
+
+const file = await download({
+  id: "grammar-rust",
+  url: "https://mirror.example.com/grammar.bin",
+  bytes: 0,
+  sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  userAgent: "ferriki/1.2.3 (node)",
+  retry: true,
+});
+try {
+  // Copy file.path to the cache before disposal.
+} finally {
+  await file.close();
+}
+```
+
+The same descriptor works with the client methods above. Only those methods
+can record a registered observation, once after verification and subject to
+the saved choice. These controls apply only to direct asset GETs. Signed
+downloads, updates, and reporting keep their own transport settings.
+
+- **Retries** are off by default. Enabling them permits three attempts in all,
+  within one deadline (60 seconds by default). HTTP 408, 429, 5xx, transient
+  connection failures, and interrupted streams can retry from byte zero.
+  Delays start at 250 ms and 500 ms. A longer `Retry-After` in seconds or
+  HTTP-date form takes precedence. A delay over five seconds or reaching
+  the remaining budget ends the operation with the last failure. Malformed
+  or repeated delay headers also stop retries. Cancellation interrupts backoff.
+- **Verification** rejects redirects, wrong sizes and digest mismatches.
+  These failures, certificate errors and local storage failures never retry.
+  The SDK keeps the existing public error categories, including the final HTTP
+  status. Let the SDK handle the budget instead of adding another retry loop.
+- **User-Agent** accepts up to 96 ASCII characters. Use a public product name
+  (1–32 letters, digits or hyphens starting with a letter), a slash and a
+  semantic version (up to six digits per core component, no build metadata).
+  The optional suffix is exactly ` (node)`. Never put credentials, project
+  names or reporting identifiers in the label.
+- **Trust** defaults to WebPKI roots in Rust. Select the platform verifier
+  for a corporate CA. Node uses the host's HTTP(S) global agent, including
+  configured proxy routing and trusted CAs. Configure that agent before
+  downloading. Neither example disables certificate verification.
+
 ## Download a pinned resource through a signed link
 
 On a cache miss, pass the issuer URL, exact CDN origin, asset path and checksum

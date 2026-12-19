@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Client } from "../packages/node-client/src/client.ts";
 import {
-  download,
+  downloadWithOffline,
   downloadSignedWithOffline,
   isValidSignedUrl,
 } from "../packages/node-client/src/download.ts";
@@ -126,7 +126,7 @@ test("shared endpoints contract matches Node endpoint, signed URL/path, and erro
         sha256: VALID_DIGEST,
       };
       await assert.rejects(
-        async () => await download(resource, options, c.offline),
+        async () => await downloadWithOffline(resource, options, c.offline),
         { code: c.expected_error },
         `download_error_precedence: ${c.name}`,
       );

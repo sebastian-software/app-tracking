@@ -231,8 +231,9 @@ Requests use HTTPS, with numeric loopback HTTP accepted only for fixtures.
 Userinfo, query strings, fragments, redirects, and encoded response bodies are
 unsupported. No reporting credential, installation ID, project ID, or system
 context is sent to resource hosts. Select a mirror by providing another
-descriptor; there are no hidden transfer retries. Each concurrent call owns
-one transfer. The cache owner coordinates duplicate cache misses if desired.
+descriptor. Direct GETs make one attempt unless you enable
+[`Resource::with_retries`](client-comparison.md#download-from-a-mirror-without-reporting-state).
+Each call owns its deadline across all attempts. The cache owner coordinates duplicate cache misses if desired.
 
 Options default to a 60-second request deadline and 128 MiB ceiling. The maximum
 configured deadline is ten minutes. A shared `Cancellation` token is checked

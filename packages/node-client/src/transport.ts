@@ -35,6 +35,26 @@ export function endpoint(input: string, originOnly: boolean): URL {
   }
 }
 
+/** Preserve the retry decision without exporting raw socket errors, credentials, or URLs. */
+export function transientNetworkError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return (
+    !!code &&
+    [
+      "ECONNRESET",
+      "ECONNREFUSED",
+      "ECONNABORTED",
+      "EPIPE",
+      "EAI_AGAIN",
+      "ETIMEDOUT",
+      "ENETDOWN",
+      "ENETUNREACH",
+      "EHOSTUNREACH",
+      "ERR_STREAM_PREMATURE_CLOSE",
+    ].includes(code)
+  );
+}
+
 export async function request(
   url: URL,
   method: string,
@@ -42,6 +62,7 @@ export async function request(
   body: string | undefined,
   timeoutMs: number,
   signal?: AbortSignal,
+  onAssetFailure?: (error: unknown) => void,
 ): Promise<{ response: IncomingMessage; close: () => void }> {
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -53,8 +74,8 @@ export async function request(
     signal?.removeEventListener("abort", abort);
   };
   try {
-    const useEnvProxy = process.env.NODE_USE_ENV_PROXY === "1";
-    const requestHeaders = useEnvProxy ? { ...headers, Connection: "close" } : headers;
+    const useGlobalAgent = onAssetFailure !== undefined || process.env.NODE_USE_ENV_PROXY === "1";
+    const requestHeaders = useGlobalAgent ? { ...headers, Connection: "close" } : headers;
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const req = (url.protocol === "https:" ? httpsRequest : httpRequest)(
         url,
@@ -63,9 +84,8 @@ export async function request(
           headers: requestHeaders,
           maxHeaderSize: 16_384,
           signal: controller.signal,
-          // Keep zero connection pooling by default, but preserve Node's built-in
-          // proxy-aware global agent when NODE_USE_ENV_PROXY=1 is configured.
-          ...(useEnvProxy ? {} : { agent: false }),
+          // Direct assets inherit the host's proxy and CA configuration. Close after use.
+          ...(useGlobalAgent ? {} : { agent: false }),
         },
         resolve,
       );
@@ -79,8 +99,9 @@ export async function request(
         close();
       },
     };
-  } catch {
+  } catch (error) {
     close();
+    onAssetFailure?.(error);
     fail(signal?.aborted ? "Cancelled" : "Network");
   }
 }

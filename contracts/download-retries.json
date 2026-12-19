@@ -1,0 +1,60 @@
+{
+  "valid_agents": ["ferriki/1.2.3", "ferriki/1.2.3 (node)", "tool-kit/0.1.0-beta.1"],
+  "invalid_agents": [
+    "",
+    "x",
+    "Bearer secret",
+    "foo/1.0.0\r\nAuthorization: secret",
+    "foo/2.0.0 (project)",
+    "foo/1.0.0+private",
+    "foo/01.2.3",
+    "foo/1.0.0-01",
+    "foo/1.0.0/user",
+    "foo/1.0.0\n"
+  ],
+  "cases": [
+    { "name": "backoff", "responses": [408, 503, 200], "wait_ms": 750, "observe": true },
+    { "name": "seconds", "responses": [429, 200], "after": "1", "wait_ms": 1000 },
+    {
+      "name": "past",
+      "responses": [500, 200],
+      "after": "Sun, 06 Nov 1994 08:49:37 GMT",
+      "wait_ms": 250
+    },
+    {
+      "name": "future",
+      "responses": [503],
+      "after": "Wed, 01 Jan 2098 00:00:00 GMT",
+      "error": "HttpStatus"
+    },
+    { "name": "long", "responses": [429], "after": "30", "error": "HttpStatus" },
+    {
+      "name": "over-budget",
+      "responses": [503],
+      "after": "4",
+      "timeout_ms": 2000,
+      "error": "HttpStatus"
+    },
+    {
+      "name": "overflow",
+      "responses": [429],
+      "after": "9999999999999999999999999",
+      "error": "HttpStatus"
+    },
+    { "name": "malformed", "responses": [429], "after": "later", "error": "HttpStatus" },
+    {
+      "name": "exhausted",
+      "responses": [500, 502, 599],
+      "wait_ms": 750,
+      "error": "HttpStatus",
+      "observe": true
+    },
+    { "name": "default", "responses": [503], "retry": false, "error": "HttpStatus" },
+    { "name": "redirect", "responses": [302], "error": "HttpStatus" },
+    { "name": "missing", "responses": [404], "error": "HttpStatus" },
+    { "name": "digest", "responses": [200], "error": "Integrity", "observe": true },
+    { "name": "interrupt", "responses": ["partial", 200], "wait_ms": 250 },
+    { "name": "disconnect", "responses": ["reset", 200], "wait_ms": 250 },
+    { "name": "cancel", "responses": [503], "after": "5", "error": "Cancelled" }
+  ]
+}

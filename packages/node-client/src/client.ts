@@ -16,7 +16,7 @@ import {
   removeProjectCache,
   systemContext,
 } from "./context.ts";
-import { download, downloadSignedWithOffline } from "./download.ts";
+import { downloadWithOffline, downloadSignedWithOffline } from "./download.ts";
 import { withProfile } from "./profile.ts";
 import { CI_CONSENT_REVISION, reportingVeto, resolvePolicy } from "./policy.ts";
 import {
@@ -1563,7 +1563,11 @@ ${HOSTED_REPORTING_NOTICE}`);
    * digest, then optionally record its attached metric without failing the verified download.
    */
   async download(resource: Resource, options: DownloadOptions = {}) {
-    const result = await download(resource, options, this.#options.policy!.offline === true);
+    const result = await downloadWithOffline(
+      resource,
+      options,
+      this.#options.policy!.offline === true,
+    );
     if (resource.reporting)
       await this.record(resource.reporting.metric, resource.reporting.dimensions).catch(() => {});
     return result;

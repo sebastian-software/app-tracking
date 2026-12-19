@@ -7,6 +7,12 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use ureq::http::Uri;
 
 pub(crate) fn http_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    http_config_with_roots(ureq::tls::RootCerts::WebPki)
+}
+
+pub(crate) fn http_config_with_roots(
+    roots: ureq::tls::RootCerts,
+) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     // Honor the host application's provider and retain ring as the fallback.
     #[expect(
         deprecated,
@@ -17,6 +23,7 @@ pub(crate) fn http_config() -> ureq::config::ConfigBuilder<ureq::typestate::Agen
         .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
     ureq::Agent::config_builder().tls_config(
         ureq::tls::TlsConfig::builder()
+            .root_certs(roots)
             .unversioned_rustls_crypto_provider(provider)
             .build(),
     )

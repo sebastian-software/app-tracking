@@ -6,7 +6,10 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+
+mod retry;
+use retry::Failure;
 
 /// Cooperatively checked between bounded reads; the deadline also bounds a
 /// currently blocked network read. Dropping a partial result removes its file.
@@ -62,9 +65,17 @@ fn digest_shape(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+#[derive(Default)]
+struct AssetPolicy {
+    retry: bool,
+    platform_trust: bool,
+    user_agent: Option<String>,
+}
+
 /// Caller-owned resource descriptor. No identity/credential is sent to its URL.
 /// Redirects, userinfo, query strings, and fragments are deliberately unsupported.
 pub struct Resource {
+    policy: AssetPolicy,
     url: String,
     id: String,
     bytes: u64,
@@ -83,12 +94,49 @@ impl Resource {
             return Err(Error::Configuration);
         }
         Ok(Self {
+            policy: AssetPolicy::default(),
             url: url.into(),
             id: id.into(),
             bytes,
             sha256: sha256.into(),
             report: None,
         })
+    }
+
+    /// Retry transient direct GET failures at most twice inside the original deadline.
+    pub fn with_retries(mut self) -> Self {
+        self.policy.retry = true;
+        self
+    }
+
+    /// Use the platform certificate verifier for this asset only.
+    pub fn with_platform_trust(mut self) -> Self {
+        self.policy.platform_trust = true;
+        self
+    }
+
+    /// Set a public product/version label such as ferriki/1.2.3 or ferriki/1.2.3 (node).
+    /// Do not include credentials, user, project, or installation identifiers.
+    pub fn with_user_agent(mut self, value: &str) -> Result<Self, Error> {
+        let label = value.strip_suffix(" (node)").unwrap_or(value);
+        let (product, version) = label.split_once('/').ok_or(Error::Configuration)?;
+        if value.len() > 96
+            || product.len() > 32
+            || !product.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !product
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            || !semver::Version::parse(version).is_ok_and(|v| {
+                v.build.is_empty()
+                    && [v.major, v.minor, v.patch]
+                        .into_iter()
+                        .all(|n| n <= 999_999)
+            })
+        {
+            return Err(Error::Configuration);
+        }
+        self.policy.user_agent = Some(value.into());
+        Ok(self)
     }
 
     /// Attach a registered observation. Its collection route comes from the
@@ -197,13 +245,23 @@ fn valid_signed_url(url: &str, prefix: &str) -> bool {
     (token(first) && expiry(second)) || (token(second) && expiry(first))
 }
 
-fn agent(timeout: Duration) -> ureq::Agent {
-    crate::wire::http_config()
+fn agent(timeout: Duration, policy: &AssetPolicy) -> ureq::Agent {
+    let roots = if policy.platform_trust {
+        ureq::tls::RootCerts::PlatformVerifier
+    } else {
+        ureq::tls::RootCerts::WebPki
+    };
+    crate::wire::http_config_with_roots(roots)
         .timeout_global(Some(timeout))
         .max_redirects(0)
         .max_response_header_size(16_384)
         .http_status_as_error(false)
-        .user_agent("app-tracking-resource-client")
+        .user_agent(
+            policy
+                .user_agent
+                .as_deref()
+                .unwrap_or("app-tracking-resource-client"),
+        )
         .build()
         .into()
 }
@@ -278,8 +336,7 @@ impl Client {
         if self.policy.offline {
             return Err(Error::Offline);
         }
-        check_download(Some(resource.bytes), options)?;
-        let result = transfer(resource, options, options.timeout)?;
+        let result = download(resource, options)?;
         self.observe_download(&resource.report);
         Ok(result)
     }
@@ -309,6 +366,12 @@ impl Client {
     }
 }
 
+/// Verify a direct download without reporting state. The host owns offline policy.
+pub fn download(resource: &Resource, options: &DownloadOptions) -> Result<VerifiedDownload, Error> {
+    check_download(Some(resource.bytes), options)?;
+    transfer(resource, options, options.timeout)
+}
+
 /// Fetch a signed resource without creating or using a reporting client.
 ///
 /// The caller handles cache and offline policy before calling this function.
@@ -323,7 +386,7 @@ pub fn download_signed(
     check_download(resource.bytes, options)?;
     let started = Instant::now();
     let request = serde_json::json!({ "path": resource.path, "sha256": resource.sha256 });
-    let mut response = agent(options.timeout)
+    let mut response = agent(options.timeout, &AssetPolicy::default())
         .post(&resource.issuer_url)
         .header("Authorization", format!("Bearer {build_token}"))
         .header("Content-Type", "application/json")
@@ -365,6 +428,7 @@ pub fn download_signed(
         .ok_or(Error::Network)?;
     transfer(
         &Resource {
+            policy: AssetPolicy::default(),
             url: grant.url,
             id: resource.id.clone(),
             bytes: grant.bytes,
@@ -392,13 +456,63 @@ fn transfer(
     options: &DownloadOptions,
     timeout: Duration,
 ) -> Result<VerifiedDownload, Error> {
-    options.cancellation.check()?;
-    let mut response = agent(timeout)
+    let deadline = Instant::now() + timeout;
+    let mut attempt = 0;
+    loop {
+        options.cancellation.check()?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(Error::Network);
+        }
+        let failure = match attempt_transfer(resource, options, remaining) {
+            Ok(result) => {
+                options.cancellation.check()?;
+                if Instant::now() >= deadline {
+                    return Err(Error::Network);
+                }
+                return Ok(result);
+            }
+            Err(failure) => failure,
+        };
+        options.cancellation.check()?;
+        if !resource.policy.retry {
+            return Err(failure.error);
+        }
+        let Some(delay) =
+            failure.delay(attempt, deadline.saturating_duration_since(Instant::now()))
+        else {
+            return Err(failure.error);
+        };
+        attempt += 1;
+        let resume = Instant::now() + delay;
+        while Instant::now() < resume {
+            options.cancellation.check()?;
+            std::thread::sleep(
+                resume
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(25)),
+            );
+        }
+    }
+}
+
+fn attempt_transfer(
+    resource: &Resource,
+    options: &DownloadOptions,
+    timeout: Duration,
+) -> Result<VerifiedDownload, Failure> {
+    let mut response = agent(timeout, &resource.policy)
         .get(&resource.url)
         .header("Accept-Encoding", "identity")
         .call()
-        .map_err(|_| Error::Network)?;
-    check_response(&response)?;
+        .map_err(Failure::transport)?;
+    if let Err(error) = check_response(&response) {
+        return Err(Failure::response(
+            error,
+            response.headers(),
+            SystemTime::now(),
+        ));
+    }
     if let Some(length) = response.headers().get("content-length") {
         let length = length
             .to_str()
@@ -406,7 +520,7 @@ fn transfer(
             .and_then(|v| v.parse::<u64>().ok())
             .ok_or(Error::Integrity)?;
         if length != resource.bytes {
-            return Err(Error::Integrity);
+            return Err(Error::Integrity.into());
         }
     }
     let mut file = tempfile::NamedTempFile::new().map_err(|_| Error::DownloadStorage)?;
@@ -416,13 +530,13 @@ fn transfer(
     let mut buffer = [0u8; 16_384];
     loop {
         options.cancellation.check()?;
-        let n = reader.read(&mut buffer).map_err(|_| Error::Network)?;
+        let n = reader.read(&mut buffer).map_err(Failure::io)?;
         if n == 0 {
             break;
         }
         total = total.checked_add(n as u64).ok_or(Error::Integrity)?;
         if total > resource.bytes || total > options.max_bytes {
-            return Err(Error::Integrity);
+            return Err(Error::Integrity.into());
         }
         digest.update(&buffer[..n]);
         file.write_all(&buffer[..n])
@@ -435,7 +549,7 @@ fn transfer(
         .map(|b| format!("{b:02x}"))
         .collect();
     if total != resource.bytes || actual != resource.sha256 {
-        return Err(Error::Integrity);
+        return Err(Error::Integrity.into());
     }
     file.as_file()
         .sync_all()
@@ -449,7 +563,7 @@ fn transfer(
 }
 
 #[cfg(test)]
-mod tests {
+mod contract_tests {
     use super::*;
     use crate::telemetry::Policy;
 
@@ -616,3 +730,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

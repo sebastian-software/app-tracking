@@ -25,6 +25,11 @@ transfer. `contracts/download-resource-ids.json` covers their shared boundaries;
 its Rust fixture copy is checked for equality. The signed URL contract is verified
 with `contracts/signed-download-urls.json` and a matching packaged Rust fixture.
 
+Both implementations run [the direct download cases](../contracts/download-retries.json)
+against local mirrors, including interrupted bodies, status delays, cancellation,
+and the observation count. The [paired examples](client-comparison.md#download-from-a-mirror-without-reporting-state)
+cover the standalone APIs and asset-specific trust settings.
+
 ## Update and CLI integration contracts
 
 [#97](https://github.com/sebastian-software/app-tracking/issues/97) closes the
@@ -298,9 +303,11 @@ released v1 behavior.
   recording a download observation; Node's `Client.download` and
   `Client.downloadSigned` record locally and leave `flushInBackground()` to the
   host, matching `Client.record`.
-- **Download User-Agent headers:** Rust sends `app-tracking-resource-client` on
+- **Default download User-Agent headers:** Rust sends `app-tracking-resource-client` on
   resource download requests; Node sends `app-tracking-node` on artifact
-  transfers.
+  transfers. Direct resources can override these defaults with the same validated
+  product label. Rust can select platform trust per resource. Node inherits the
+  host agent's proxy and CA configuration for direct GETs.
 - **`CliClient` surface:** Node's `CliClient` wraps `requestReportingOptIn`,
   `enableReporting`, and `checkForUpdates`. Rust's `CliClient` has no
   equivalents: Rust hosts ask and enable on `Client` before wrapping it (or use
