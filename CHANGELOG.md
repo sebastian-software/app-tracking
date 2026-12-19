@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.13.1](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.13.0...app-tracking-v0.13.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **service:** keep cold version lookups alive instead of answering 503 ([#301](https://github.com/sebastian-software/app-tracking/issues/301)) ([0e7beb7](https://github.com/sebastian-software/app-tracking/commit/0e7beb754d0496962206baabda43485e224d8c96))
+* **storage:** raise daily pre-registration tombstone cap to 100,000 ([#304](https://github.com/sebastian-software/app-tracking/issues/304)) ([06685c7](https://github.com/sebastian-software/app-tracking/commit/06685c7ba2dbb447a058f6aa033efe13e653dcf5))
+
 ## [0.13.0](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.12.1...app-tracking-v0.13.0) (2026-12-18)
 
 
