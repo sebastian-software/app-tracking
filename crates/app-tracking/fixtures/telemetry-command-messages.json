@@ -20,6 +20,7 @@
     "expired": "Your usage reporting grant expired after 90 days without accepted reports. Run `{command} delete` to remove the old reporting identity, then enable usage reporting again after the service confirms the deletion."
   },
   "status": {
+    "services": "  Saved online services: update notices {updates}, managed downloads {downloads}. Change with '{command} services'.",
     "header": "Telemetry status for {tool}:",
     "usage_on": "  Usage reporting: on",
     "usage_off": "  Usage reporting: off ({reason})",
@@ -44,6 +45,7 @@
     "ci_enable": "CI environment detected. Set APP_TRACKING_CI={revision} and an isolated private {ci_var}, then run `{command} enable-ci`.",
     "ci_requirements": "CI reporting requires a CI environment, APP_TRACKING_CI={revision}, and an existing private {ci_var} separate from personal state.",
     "confirmation_needs_terminal": "Confirmation needs an interactive terminal. Review the notice below, then run `{command} {action} --accept` to agree:\n\n{notice}",
+    "services_unavailable": "This command needs a tool with online service choices enabled and an interactive terminal outside CI.",
     "no_answer": "No answer was received, so nothing changed.",
     "enabled": "Optional usage reporting is on.",
     "enable_declined": "Optional usage reporting stays off.",
@@ -98,6 +100,7 @@
       "name": "preview",
       "about": "Preview locally queued unsent usage data (credentials omitted)"
     },
+    { "name": "services", "about": "Choose online services and optional statistics" },
     { "name": "enable", "about": "Enable optional usage reporting after reviewing the disclosure" },
     {
       "name": "enable-ci",
@@ -139,7 +142,7 @@
       "steps": [
         {
           "argv": ["status"],
-          "output": "Telemetry status for dalo:\n  Usage reporting: off (not enabled)\n  Local queue: 0 open dimension(s), 0 queued batch(es), 0 dropped\n  Monthly history: undecided (pending sync: false)\n  Public usage totals: undecided (pending sync: false)\n  Cross-tool profile linking: undecided (pending sync: false, reset pending: false)\n  Update-check statistics: on, may include a repository-device hash\n    Update checks send the tool version, OS, CI flag, and Node.js major where available, for aggregate counts.\n    Turn off with APP_TRACKING_SERVICE_STATISTICS=0, DO_NOT_TRACK=1, or `dalo telemetry disable`.\n  Manage with `dalo telemetry enable`, `dalo telemetry disable`, `dalo telemetry preview`, or `dalo telemetry delete`."
+          "output": "Telemetry status for dalo:\n  Usage reporting: off (not enabled)\n  Local queue: 0 open dimension(s), 0 queued batch(es), 0 dropped\n  Monthly history: undecided (pending sync: false)\n  Public usage totals: undecided (pending sync: false)\n  Cross-tool profile linking: undecided (pending sync: false, reset pending: false)\n  Update-check statistics: on\n    Update checks send the tool version, OS, CI flag, and Node.js major where available, for aggregate counts.\n    Turn off with APP_TRACKING_SERVICE_STATISTICS=0, DO_NOT_TRACK=1, or `dalo telemetry disable`.\n  Manage with `dalo telemetry enable`, `dalo telemetry disable`, `dalo telemetry preview`, or `dalo telemetry delete`."
         },
         {
           "argv": ["enable"],

@@ -1,3 +1,15 @@
+/** Per-tool managed service permissions. Usage reporting has its own existing decision. */
+export interface OnlineServices {
+  /** Check for new versions. */
+  updates: boolean;
+  /** Download missing assets. */
+  downloads: boolean;
+  /** Include platform and version statistics. */
+  statistics: boolean;
+  /** Include a tool-specific repository and device hash. */
+  repositoryDevice: boolean;
+}
+
 /** Saved opt-in decision, independent of temporary process restrictions. */
 export type Decision = "undecided" | "granted" | "declined";
 
@@ -23,6 +35,8 @@ export interface ProjectContext {
 
 /** Configuration for constructing a `Client` without performing disk or network I/O. */
 export interface ClientOptions {
+  /** Require the saved personal choice for managed downloads and CLI update notices. */
+  onlineServices?: boolean;
   /** HTTPS reporting service origin (plain HTTP is accepted only for numeric loopback tests). */
   origin: string;
   /** Absolute private directory. Node and Rust use separate subdirectories. */
@@ -79,6 +93,8 @@ export interface ProfilePermissionStatus {
 
 /** Local snapshot of reporting consent, disable flags, and queued unsent data. */
 export interface Status {
+  /** A saved personal online service choice, if one exists. */
+  onlineServices?: OnlineServices;
   /** Saved opt-in decision (`"undecided"`, `"granted"`, or `"declined"`). */
   decision: Decision;
   /** Whether the saved opt-in choice is currently enabled (`true`). */

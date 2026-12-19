@@ -1,0 +1,21 @@
+{
+  "prompt": "\nOnline services for {tool}\n\n{purpose}\n\nThis tool can check for new versions and fetch missing assets from Sebastian Software GmbH where supported. Your package manager still installs updates. Local files and custom mirrors remain under your control.\n\nWe use optional statistics to plan maintenance and capacity.\n  • Update statistics include the tool version, OS and version, CI flag and Node.js major when available (daily totals for up to 24 months).\n  • To count repository and device pairs, the tool reads the Git origin and machine ID locally and sends a tool-specific hash (up to 30 days).\n  • Usage reports include daily counts, a random installation ID, tool version and, where available, system details and a separate repository hash (up to 90 days).\nRaw repository URLs, machine IDs and source code stay local.\n\nCI reporting, monthly history, profile linking and public totals have separate controls. Change these choices with '{command} services'.\nhttps://sebastian-software.com/privacy#tool-usage-reports\n\n  [Y] Enable all listed services and statistics\n  [N] Stay offline\n  [C] Customize\n\nYour choice [N]: ",
+  "retry": "Choose Y, N or C: ",
+  "updates": "Check for new versions and show notifications? [y/N] ",
+  "downloads": "Download missing assets from our service? [y/N] ",
+  "statistics": "Send platform and version statistics with update checks? [y/N] ",
+  "pair": "Include the repository and device hash in those statistics? [y/N] ",
+  "reports": "Share optional usage reports? [y/N] ",
+  "cases": [
+    { "input": "Y\n", "expected": [true, true, true, true, true] },
+    { "input": "n\n", "expected": [false, false, false, false, false] },
+    { "input": "\n", "expected": [false, false, false, false, false] },
+    { "input": "?\nc\ny\ny\nn\nn\n", "expected": [true, true, false, false, false] },
+    { "input": "customize\ny\nn\ny\nn\ny\n", "expected": [true, false, true, false, true] },
+    { "input": "c\ny\nn\ny\ny\nn\n", "expected": [true, false, true, true, false] },
+    { "input": "c\nn\ny\nn\n", "expected": [false, true, false, false, false] },
+    { "input": "c\nn\nn\ny\n", "expected": [false, false, false, false, true] },
+    { "input": "c\ny\ny\ny\n", "expected": null },
+    { "input": "", "expected": null }
+  ]
+}

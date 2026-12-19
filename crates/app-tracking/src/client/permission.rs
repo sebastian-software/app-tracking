@@ -387,7 +387,7 @@ impl Client {
     }
 }
 
-fn validate_message(message: &str) -> Result<(), Error> {
+pub(super) fn validate_message(message: &str) -> Result<(), Error> {
     if message.trim().is_empty()
         || message.len() > 4096
         || message
@@ -399,7 +399,7 @@ fn validate_message(message: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn answer_line(input: &mut impl BufRead) -> Result<Option<String>, Error> {
+pub(super) fn answer_line(input: &mut impl BufRead) -> Result<Option<String>, Error> {
     let mut line = Vec::new();
     let length = Read::take(input, 257)
         .read_until(b'\n', &mut line)

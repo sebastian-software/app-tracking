@@ -141,6 +141,7 @@ pub enum Error {
 /// One service origin, tool, distribution, and channel. No request occurs on construction.
 #[derive(Debug)]
 pub struct UpdateClient {
+    hosted: Option<Box<client::cli::HostedCliConfig>>,
     resource: String,
     cache_dir: PathBuf,
     tool: Tool,
@@ -178,6 +179,7 @@ impl UpdateClient {
             resource,
             cache_dir: cache_dir.into(),
             tool,
+            hosted: None,
             service_metrics: true,
         })
     }
@@ -211,8 +213,8 @@ impl UpdateClient {
 
     /// Check for updates with an optional tool-scoped repository–device statistic.
     ///
-    /// Supply the origin only when the host's policy permits standard-mode
-    /// collection. The callback runs only for an eligible network request with
+    /// Supply the origin only when the host's policy has explicit permission for
+    /// the pair. The callback runs only for an eligible network request with
     /// service statistics enabled. Missing metadata leaves the update intact.
     pub fn check_with_repository_origin(
         &self,
@@ -258,7 +260,12 @@ impl UpdateClient {
     /// `Ok(false)` when disabled, offline, already inside a worker, locked, or
     /// still within the fresh cache window.
     pub fn spawn_ci_background_check(&self, mode: Mode) -> Result<bool, Error> {
-        if mode != Mode::Enabled {
+        if mode != Mode::Enabled
+            || self
+                .hosted
+                .as_ref()
+                .is_some_and(|c| c.online_services || c.offline)
+        {
             return Ok(false);
         }
         if std::env::args_os().nth(1).is_some_and(|arg| {
@@ -315,6 +322,21 @@ impl UpdateClient {
         if mode != Mode::Enabled {
             return Ok(None);
         }
+        let policy = self
+            .hosted
+            .as_ref()
+            .map(|config| config.service_statistics_policy());
+        if let Some(config) = &self.hosted
+            && (config.offline
+                || (config.online_services
+                    && !policy.as_ref().is_some_and(|p| {
+                        !p.state_unavailable
+                            && !p.deletion_pending
+                            && p.online_services.is_some_and(|s| s.updates)
+                    })))
+        {
+            return Ok(None);
+        }
         let file = format!(
             "{}.{}.{}",
             self.tool.id, self.tool.distribution, self.tool.channel
@@ -334,8 +356,20 @@ impl UpdateClient {
                 &self.tool,
                 &state,
                 now,
-                self.service_metrics,
-                repository_origin,
+                self.service_metrics
+                    && policy
+                        .as_ref()
+                        .is_none_or(|p| p.service_statistics_allowed()),
+                || {
+                    if policy
+                        .as_ref()
+                        .is_none_or(|p| p.repository_device_statistics_allowed())
+                    {
+                        repository_origin()
+                    } else {
+                        project::Origin::Unavailable
+                    }
+                },
             ) {
                 Ok((release, etag)) => {
                     state.etag = etag;

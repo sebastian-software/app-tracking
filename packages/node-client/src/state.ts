@@ -42,6 +42,7 @@ export interface AdditionalChoice {
   confirmed: boolean;
 }
 export interface State {
+  onlineServicesV1?: import("./types.ts").OnlineServices;
   profile?: import("./profile.ts").ProfileChoice;
   history?: AdditionalChoice;
   publicUsage?: AdditionalChoice;
@@ -387,6 +388,19 @@ export async function load(
     try {
       const text = await readPrivateText(path, MAX_STATE);
       const value: unknown = JSON.parse(text);
+      if (record(value) && value.onlineServicesV1 !== undefined) {
+        const s = value.onlineServicesV1;
+        if (
+          !record(s) ||
+          Object.keys(s).length !== 4 ||
+          ![s.updates, s.downloads, s.statistics, s.repositoryDevice].every(
+            (v) => typeof v === "boolean",
+          ) ||
+          (s.statistics && !s.updates) ||
+          (s.repositoryDevice && !s.statistics)
+        )
+          fail("State");
+      }
       if (
         !record(value) ||
         (value.schemaVersion !== 1 && value.schemaVersion !== 2) ||

@@ -27,7 +27,9 @@ invocation, and check for updates. First register the tool with the service, as
 described in [add a new tool](add-a-tool.md); otherwise both clients reject its
 ID. Neither program asks for permission. Offer the hosted reminder
 (`cli::offer_hosted_opt_in_reminder` / `offerHostedOptInReminder`) at a suitable
-interactive point, or let users run `<tool> telemetry enable`.
+interactive point, or let users run `<tool> telemetry enable`. For the three-way
+[online services dialog](#choose-online-services-per-tool), enable managed
+choices on the command and request clients before starting either one.
 
 **Rust** (`cargo add app-tracking --features clap` and `cargo add clap --features derive`)
 
@@ -101,7 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             // ... run the actual command here ...
             // 5. Check for updates where a notice fits the command's output.
-            //    Update clients don't read `with_offline`; pass the mode.
+            //    Pass the host's network mode to each check.
             let mode = if cli.offline { Mode::Offline } else { Mode::Enabled };
             if is_ci_environment() {
                 if cli.no_analytics {
@@ -256,6 +258,90 @@ without `sharedProfileRoot`. Resolve them with the default-root helpers and pass
 them in, as the quick start does. The
 [environment variable reference](environment-variables.md) lists every variable
 these helpers read.
+
+## Choose online services per tool
+
+Enable the managed flow on the command handler and the clients that make
+requests. Offer the dialog at a foreground interactive boundary before the
+first lookup. Delegate `telemetry services` through the usual command handler
+to reopen it. The result of the reminder describes usage reporting only.
+Let the configured clients enforce the other choices.
+
+- **Y** enables update notifications, managed downloads, update statistics,
+  the repository–device hash and usage reports for this tool.
+- **N** or Enter turns these off and discards queued usage. A separate deletion
+  request removes retained reports. Privacy operations such as deletion and
+  withdrawals can still sync. Use the host's offline flag to block all traffic.
+- **C** asks about each feature. Statistics require update checks, and the pair
+  requires statistics. Both functional services work without analytics.
+  EOF abandons the whole edit. CI, monthly history, profile linking and public
+  totals keep their separate authorization.
+
+**Rust**
+
+```rust
+use app_tracking::{Mode, cli::{HostedCliConfig, offer_hosted_opt_in_reminder}, project::git_origin_from_dir};
+use std::path::Path;
+
+let config = HostedCliConfig::new("ardo", "1.0.0", "ardo telemetry", "Help prioritize Ardo commands.")
+    .with_distribution("github")
+    .with_online_services();
+let _ = offer_hosted_opt_in_reminder(&config);
+if let Ok(updates) = config.update_client() {
+    let _ = updates.check_with_repository_origin(Mode::Enabled, || git_origin_from_dir(Path::new(".")));
+}
+let reporting = config.reporting_client()?; // Use for download and download_signed.
+```
+
+**Node.js**
+
+```ts
+import {
+  CliClient,
+  HOSTED_REPORTING_ORIGIN,
+  defaultCacheRoot,
+  defaultReportingStateRoot,
+  discoverGitOrigin,
+  offerHostedOptInReminder,
+} from "@sebastian-software/app-tracking";
+
+const config = {
+  tool: "ardo",
+  version: "1.0.0",
+  commandName: "ardo telemetry",
+  purpose: "Help prioritize Ardo commands.",
+  onlineServices: true,
+};
+const stateRoot = defaultReportingStateRoot(config.tool);
+const cacheRoot = defaultCacheRoot(config.tool);
+if (stateRoot && cacheRoot) {
+  await offerHostedOptInReminder(config).catch(() => undefined);
+  const cli = new CliClient({
+    ...config,
+    origin: HOSTED_REPORTING_ORIGIN,
+    stateRoot,
+    invocation: { metric: "cli.invocation", categories: { build: { command: "build" } } },
+    updates: { mode: "enabled", distribution: "github", cacheRoot },
+  });
+  await cli.checkForUpdates({ repositoryOrigin: () => discoverGitOrigin(".") });
+  // Use cli.reporting for download and downloadSigned.
+  await cli.complete();
+}
+```
+
+Before a choice, managed updates and downloads stay off. CI never uses a
+personal grant. Existing usage consent remains scoped to reporting and a
+previous refusal suppresses the automatic prompt. Use `telemetry status --json`
+to inspect saved `usage.online_services` and effective statistics flags.
+`telemetry enable` only enables reporting. `telemetry disable` stops analytics
+and leaves selected functional services available.
+
+Each tool adopts this flow explicitly. Package managers still install updates.
+The tool owns manual installation, local assets, mirrors and fallback behavior.
+Standalone update clients and standalone signed-download functions have no
+personal state. Keep them out of managed paths. Older Rust binaries with strict
+state readers may reject a state file after a choice is saved. Upgrade binaries
+sharing that state together.
 
 ## Use hosted reporting from a library
 
@@ -440,7 +526,7 @@ installation-specific guidance belongs to the host.
 ### Include a tool-scoped repository–device statistic
 
 Use an update client with service statistics enabled. Only supply an origin
-callback after the host has resolved that standard-mode collection is allowed
+callback after the host has confirmed a saved repository–device grant
 (via `ServiceStatisticsPolicy` in Rust or `serviceStatisticsPolicy` in Node).
 Both SDKs read the Git origin and machine ID only when an eligible request is
 due. The request supplies a combined pseudonymous hash scoped per tool (`<tool>-repository-device-v1\0`) so hashes stay unlinkable across tools. See the

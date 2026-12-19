@@ -5,8 +5,8 @@ are described in the [runbook](deployment.md). Update delivery creates no client
 consent to additional usage reporting. Optional aggregate
 [service statistics](service-statistics.md) count eligible functional requests.
 The route counts need no client probe, but eligible clients also send their
-running version, OS and OS version, CI flag, and Node.js major by default, and
-standard-mode tools can add a repository–device hash derived from the machine
+running version, OS and OS version, CI flag, and Node.js major when statistics are enabled.
+With separate permission, tools can add a repository–device hash derived from the machine
 ID. DNT/GPC exclude a request from those statistics.
 
 ## Requests and catalog
@@ -70,8 +70,7 @@ tool may carry `User-Agent: <Product>/<version> (<platform>/<os-version>; ci=0; 
 for example `Dalo/1.4.2 (macos/15.5; ci=0)`. `<Product>` is the tool's
 canonical product token and must match the requested route's tool. The Node.js
 suffix is optional. The server also accepts requests with only the product
-version or containing just the product version and OS. Eligible standard-mode
-requests can also carry `App-Tracking-Repository-Device` with a 64-character
+version or containing just the product version and OS. Eligible requests with a repository–device grant can also carry `App-Tracking-Repository-Device` with a 64-character
 lowercase hex SHA-256 value. The server requires the full agent format with
 the CI flag for the pair and ignores a malformed value. The response and cache policy stay the same for all User-Agents and
 pairs. Raw repository URLs or machine IDs, standalone project hashes,
