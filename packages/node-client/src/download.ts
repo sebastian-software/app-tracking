@@ -226,15 +226,27 @@ function retryAfter(values: string[] | undefined) {
   if (values.length !== 1) return undefined;
   const value = values[0].trim();
   if (/^\d+$/.test(value)) return Number(value) * 1000;
-  // HTTP dates (IMF-fixdate and both legacy formats). Never interpret a partial date as a year.
-  if (
-    !/^(?:[A-Za-z]+, \d{2}(?: [A-Za-z]{3} \d{4}|-[A-Za-z]{3}-\d{2}) \d\d:\d\d:\d\d GMT|[A-Za-z]{3} [A-Za-z]{3} [ \d]\d \d\d:\d\d:\d\d \d{4})$/.test(
+  // Normalize both obsolete HTTP date forms to IMF-fixdate. Match Rust's
+  // httpdate year window (1970–2069) instead of Date.parse's 1950 cutoff.
+  const rfc850 =
+    /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-([A-Za-z]{3})-(\d{2}) (\d\d:\d\d:\d\d) GMT$/.exec(
       value,
-    )
-  )
+    );
+  const asctime = /^([A-Za-z]{3}) ([A-Za-z]{3}) ([ \d]\d) (\d\d:\d\d:\d\d) (\d{4})$/.exec(value);
+  let canonical = value;
+  if (rfc850) {
+    const [, weekday, day, month, year, time] = rfc850;
+    const century = Number(year) < 70 ? "20" : "19";
+    canonical = `${weekday.slice(0, 3)}, ${day} ${month} ${century}${year} ${time} GMT`;
+  } else if (asctime) {
+    const [, weekday, month, day, time, year] = asctime;
+    canonical = `${weekday}, ${day.trim().padStart(2, "0")} ${month} ${year} ${time} GMT`;
+  }
+  // Reject invalid weekdays and dates that JavaScript would silently roll over.
+  const date = Date.parse(canonical);
+  if (!Number.isFinite(date) || date < 0 || new Date(date).toUTCString() !== canonical)
     return undefined;
-  const date = Date.parse(value.endsWith(" GMT") ? value : value + " GMT");
-  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : undefined;
+  return Math.max(0, date - Date.now());
 }
 
 interface AssetAttempt {

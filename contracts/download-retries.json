@@ -27,6 +27,30 @@
       "after": "Wed, 01 Jan 2098 00:00:00 GMT",
       "error": "HttpStatus"
     },
+    {
+      "name": "rfc850-future",
+      "responses": [429],
+      "after": "Saturday, 01-Jan-50 00:00:00 GMT",
+      "error": "HttpStatus"
+    },
+    {
+      "name": "rfc850-past",
+      "responses": [429, 200],
+      "after": "Sunday, 06-Nov-94 08:49:37 GMT",
+      "wait_ms": 250
+    },
+    {
+      "name": "asctime-past",
+      "responses": [503, 200],
+      "after": "Sun Nov  6 08:49:37 1994",
+      "wait_ms": 250
+    },
+    {
+      "name": "invalid-calendar-date",
+      "responses": [503],
+      "after": "Thu, 31 Feb 1994 08:49:37 GMT",
+      "error": "HttpStatus"
+    },
     { "name": "long", "responses": [429], "after": "30", "error": "HttpStatus" },
     {
       "name": "over-budget",
