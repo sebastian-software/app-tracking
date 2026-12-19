@@ -77,6 +77,8 @@ multiple requests.
 The [measurement decision](docs/adr/0010-metrics-purposes-and-consent.md) records
 the objective of maximum useful measurement without unnecessary consent,
 including defensible gray areas and the limits of each candidate design.
+A [separate decision](docs/adr/0013-repository-device-statistic-basis.md)
+records the legal basis for the repository–device hash.
 
 ## What detailed reporting can share
 

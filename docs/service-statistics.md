@@ -117,9 +117,9 @@ reporting streams.
 `<tool> telemetry disable` and the service-statistics veto prevent collection.
 A personal decline, withdrawal, or opt-in omits the pair. Opt-in usage reports
 use their separate repository hash and reporting profile. Network and processor
-disclosures apply to the version request that carries the pair. Review the
-additional end-device access and the basis for processing before distributing a
-client that sends the pair.
+disclosures apply to the version request that carries the pair.
+[ADR 0013](adr/0013-repository-device-statistic-basis.md) records the basis
+for the device read and the processing; see the assessment below.
 
 ## Assessment and limits
 
@@ -141,6 +141,17 @@ use aggregate dimensions. The repository–device statistic has its own
 limited retention and separate storage described above. Processor, region, transfer, logging, and public
 privacy disclosures must cover that processing. The collection switch is an
 operator setting, not consent from the people using a tool.
+
+The repository–device pair adds a device read that the lookup itself does not
+need. [ADR 0013](adr/0013-repository-device-statistic-basis.md) relies on the
+"strictly necessary" exception in Section 25(2) No. 2 TDDDG for that read. The
+free update service needs a bounded count of distinct pairs per tool to guard
+against runaway cost and load and to plan capacity, which request counts alone
+cannot provide. Processing of the hash relies on legitimate interests under
+Article 6(1)(f) GDPR, with the opt-outs above as the documented way to object.
+The scope of that exception for this kind of measurement is not settled. The
+ADR records the accepted risk and the triggers for a new review. This, too, is
+an engineering/legal assessment, not approval by an authority.
 
 The running-version breakdown uses the version already compiled into the
 binary, without a separate request or system probe. The client deliberately
