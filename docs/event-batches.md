@@ -161,6 +161,12 @@ deletion within 14 days does not renew the tombstone. If the tombstone cannot
 be recorded, deletion returns `503 service_unavailable` with `Retry-After: 60`
 and never confirms; the client keeps its credential and retries. A generic
 routing 404 is not deletion confirmation.
+Each tool records at most 100,000 new pre-registration tombstones per UTC day;
+beyond that, deletion of an unregistered identity returns the same retryable
+`503` until the next UTC day. Deletions of registered identities and repeated
+deletions of an already tombstoned identity are not counted. Because a 14-day
+lifetime touches at most 15 UTC days, a tool keeps at most 1,500,000 unexpired
+tombstones, plus expired rows awaiting scheduled cleanup.
 Old identity credentials remain local until confirmation; deletion does not
 enable another identity automatically.
 
