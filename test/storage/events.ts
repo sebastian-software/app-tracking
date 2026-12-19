@@ -661,10 +661,40 @@ export async function eventIntegration(admin: string, runtime: string) {
     );
     checks += 3;
 
-    // 4. Exhausted daily pre-registration tombstone quota returns retryable 503, never 404.
+    // 4. The daily pre-registration tombstone cap is 100,000 per tool. Seed the
+    // counter just below it: the last allowed deletion records its tombstone,
+    // and the next one returns retryable 503, never 404.
+    const tombstoneDailyLimit = 100000;
     await sql(
-      `INSERT INTO app_tracking.event_tombstone_quotas_v1(tool_id,day,count) VALUES('ferriki',${today},10000) ON CONFLICT(tool_id,day) DO UPDATE SET count=10000`,
+      `INSERT INTO app_tracking.event_tombstone_quotas_v1(tool_id,day,count) VALUES('ferriki',${today},${tombstoneDailyLimit - 1}) ON CONFLICT(tool_id,day) DO UPDATE SET count=${tombstoneDailyLimit - 1}`,
     );
+    const lastAllowedId = hex();
+    identities.add(lastAllowedId);
+    const lastAllowedDelete = await handle(deleteRequest(lastAllowedId));
+    assert.equal(lastAllowedDelete.status, 404);
+    assert.deepEqual(await lastAllowedDelete.json(), {
+      schema_version: 1,
+      error: { code: "installation_not_found" },
+    });
+    assert.equal(
+      await sql(
+        `SELECT count(*) FROM app_tracking.event_deleted_installations_v1 WHERE tool_id='ferriki' AND installation_id=${q(lastAllowedId)}`,
+      ),
+      "1",
+    );
+    assert.equal(
+      await sql(
+        `SELECT count FROM app_tracking.event_tombstone_quotas_v1 WHERE tool_id='ferriki' AND day=${today}`,
+      ),
+      String(tombstoneDailyLimit),
+    );
+    // The stored counter range matches the cap.
+    await assert.rejects(
+      sql(
+        `UPDATE app_tracking.event_tombstone_quotas_v1 SET count=${tombstoneDailyLimit + 1} WHERE tool_id='ferriki' AND day=${today}`,
+      ),
+    );
+    checks += 5;
     const cappedId = hex();
     identities.add(cappedId);
     const cappedDelete = await handle(deleteRequest(cappedId));
