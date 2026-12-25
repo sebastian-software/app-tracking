@@ -189,6 +189,30 @@ test("Ardo scenario fixtures are included unchanged in the Rust crate", async ()
   );
 });
 
+test("Ferrolex scenario fixtures are included unchanged in the Rust crate", async () => {
+  assert.equal(
+    await readFile("contracts/ferrolex-events.json", "utf8"),
+    await readFile("crates/app-tracking/fixtures/ferrolex-events.json", "utf8"),
+  );
+});
+
+test("Ferrolex accepts only its finite opt-in invocation and download dimensions", async () => {
+  const fixture = JSON.parse(await readFile("contracts/ferrolex-events.json", "utf8"));
+  const sample = sampleEventBatch();
+  const batch = (events: { metric: string; dimensions: Record<string, string> }[]) => ({
+    ...sample,
+    tool_id: fixture.tool,
+    rows: events.map((event) => ({
+      ...sample.rows[0]!,
+      ...event,
+      tool_version: fixture.version,
+    })),
+  });
+  assert.equal(eventBatch(batch(fixture.accepted)).rows.length, fixture.accepted.length);
+  for (const event of fixture.rejected) assert.throws(() => eventBatch(batch([event])));
+  assert.throws(() => eventBatch({ ...batch(fixture.accepted), collection: "opt_out" }));
+});
+
 test("Ardo accepts only its finite opt-in invocation dimensions", async () => {
   const fixture = JSON.parse(await readFile("contracts/ardo-invocations.json", "utf8"));
   const sample = sampleEventBatch();

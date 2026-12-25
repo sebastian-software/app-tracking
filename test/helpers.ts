@@ -15,6 +15,7 @@ export function metricsDocument(version = "1.2.3", generatedAt = new Date(NOW).t
     github: {
       ardo: { release: { tag: "ardo-v6.0.0", version: "6.0.0", publishedAt: published } },
       dalo: { release: { tag: `dalo-v${version}`, version, publishedAt: published } },
+      ferrolex: { release: { tag: "ferrolex-v0.5.0", version: "0.5.0", publishedAt: published } },
       palamedes: { release: { tag: "palamedes-v2.3.4", version: "2.3.4", publishedAt: published } },
     },
   };

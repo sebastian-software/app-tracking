@@ -559,6 +559,42 @@ fn shipped_ardo_catalog_gates_and_validates_shared_invocation_scenarios() {
 }
 
 #[test]
+fn shipped_ferrolex_catalog_gates_and_validates_shared_event_scenarios() {
+    let scenarios: serde_json::Value =
+        serde_json::from_str(include_str!("../../fixtures/ferrolex-events.json")).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let c = Client::registered(
+        "https://tracking.example",
+        directory.path(),
+        scenarios["tool"].as_str().unwrap(),
+        scenarios["version"].as_str().unwrap(),
+    )
+    .unwrap();
+    let record = |event: &serde_json::Value| {
+        c.record(event["metric"].as_str().unwrap(), || {
+            serde_json::from_value(event["dimensions"].clone()).unwrap()
+        })
+    };
+    let accepted = scenarios["accepted"].as_array().unwrap();
+    for event in accepted {
+        assert_eq!(record(event).unwrap(), Recorded::Suppressed);
+    }
+    assert!(!c.directory.exists());
+    c.set_opt_in(true).unwrap();
+    for event in accepted {
+        assert_eq!(record(event).unwrap(), Recorded::Counted, "{event}");
+    }
+    for event in scenarios["rejected"].as_array().unwrap() {
+        assert!(
+            matches!(record(event), Err(Error::Configuration)),
+            "{event}"
+        );
+    }
+    let preview: serde_json::Value = serde_json::from_str(&c.preview().unwrap()).unwrap();
+    assert_eq!(preview["open"].as_array().unwrap().len(), accepted.len());
+}
+
+#[test]
 fn shared_download_resource_ids_are_validated_before_transfer() {
     let cases: serde_json::Value =
         serde_json::from_str(include_str!("../../fixtures/download-resource-ids.json")).unwrap();

@@ -10,6 +10,7 @@ import { reportingQueryPlan } from "./reporting-plan.ts";
 import { eventIntegration } from "./events.ts";
 import { serviceMetricsIntegration } from "./service-metrics.ts";
 import { ardoIntegration } from "./ardo.ts";
+import { ferrolexIntegration } from "./ferrolex.ts";
 try {
   const admin = process.env.MIGRATION_DATABASE_URL,
     runtime = process.env.RUNTIME_DATABASE_URL,
@@ -46,6 +47,7 @@ try {
       }),
     );
     console.log(JSON.stringify({ ardo: await ardoIntegration(admin) }));
+    console.log(JSON.stringify({ ferrolex: await ferrolexIntegration(admin) }));
     console.log(JSON.stringify({ reporting_plan: await reportingQueryPlan(admin) }));
   } else
     console.log(

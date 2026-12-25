@@ -61,7 +61,7 @@ withdrawal, then shows deletion as unverified if it was not acknowledged.
 A separate [service-statistics path](docs/service-statistics.md) can count
 functional version requests by day, tool, distribution/channel, and response
 category without usage consent. Eligible catalog tool clients (`ardo`, `dalo`,
-`palamedes`, and future catalog tools) can also supply their running stable
+`ferrolex`, `palamedes`, and future catalog tools) can also supply their running stable
 version, operating system, CI flag, and Node.js major when available for
 separate per-tool daily counts.
 Clients with explicit permission can also supply one tool-scoped repository–device hash

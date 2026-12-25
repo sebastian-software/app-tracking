@@ -1,0 +1,20 @@
+{
+  "tool": "ferrolex",
+  "version": "0.6.0",
+  "accepted": [
+    { "metric": "cli.invocation", "dimensions": { "command": "check" } },
+    { "metric": "cli.invocation", "dimensions": { "command": "dictionary" } },
+    { "metric": "cli.invocation", "dimensions": { "command": "other" } },
+    { "metric": "resource.download", "dimensions": { "kind": "dictionary", "language": "de_de" } },
+    { "metric": "resource.download", "dimensions": { "kind": "dictionary", "language": "ar" } },
+    { "metric": "resource.download", "dimensions": { "kind": "dictionary", "language": "other" } }
+  ],
+  "rejected": [
+    { "metric": "cli.invocation", "dimensions": { "command": "Haustür" } },
+    { "metric": "cli.invocation", "dimensions": { "command": "check", "language": "de_de" } },
+    { "metric": "resource.download", "dimensions": { "kind": "grammar", "language": "de_de" } },
+    { "metric": "resource.download", "dimensions": { "kind": "dictionary", "language": "de_DE" } },
+    { "metric": "resource.download", "dimensions": { "kind": "dictionary" } },
+    { "metric": "language.use", "dimensions": { "language": "de_de", "source": "explicit" } }
+  ]
+}

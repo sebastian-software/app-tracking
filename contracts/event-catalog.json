@@ -104,6 +104,61 @@
         "system": "full",
         "project": true
       }
+    },
+    "ferrolex": {
+      "cli.invocation": {
+        "collection": "opt_in",
+        "dimensions": {
+          "command": [
+            "analyze",
+            "check",
+            "compile",
+            "dictionary",
+            "explain",
+            "inspect",
+            "suggest",
+            "validate",
+            "other"
+          ]
+        },
+        "system": "full",
+        "project": true
+      },
+      "resource.download": {
+        "collection": "opt_in",
+        "dimensions": {
+          "kind": ["dictionary"],
+          "language": [
+            "ar",
+            "bn_bd",
+            "cs_cz",
+            "de_de",
+            "el_gr",
+            "en_us",
+            "es_es",
+            "fa_ir",
+            "fr_fr",
+            "hi_in",
+            "hu_hu",
+            "id_id",
+            "it_it",
+            "ko_kr",
+            "nl_nl",
+            "pl_pl",
+            "pt_br",
+            "pt_pt",
+            "ro_ro",
+            "ru_ru",
+            "sv_se",
+            "tr_tr",
+            "uk_ua",
+            "vi_vn",
+            "other"
+          ]
+        },
+        "system": "full",
+        "project": true
+      }
     }
   }
 }

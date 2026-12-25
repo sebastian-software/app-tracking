@@ -34,19 +34,19 @@ test("Ardo reporting accepts generic invocations and version requests, but no le
   );
 });
 
-test("profile reports accommodate all combinations of the four registered tools", () => {
+test("profile reports accommodate all combinations of the five registered tools", () => {
   const query = { from: "2026-10-01", until: "2026-10-02" };
-  const tools = ["ardo", "dalo", "ferriki", "palamedes"];
-  const combinations = Array.from({ length: 15 }, (_, i) => ({
+  const tools = ["ardo", "dalo", "ferriki", "ferrolex", "palamedes"];
+  const combinations = Array.from({ length: 31 }, (_, i) => ({
     tools: tools.filter((_, bit) => ((i + 1) & (1 << bit)) !== 0),
     profiles: "1",
   }));
   const value = {
     ...profileFixture(query),
     combinations,
-    totals: { profiles: "15", installations: "32", projects: "0" },
+    totals: { profiles: "31", installations: "80", projects: "0" },
   };
-  assert.equal(checkedProfiles(value, query).combinations.length, 15);
+  assert.equal(checkedProfiles(value, query).combinations.length, 31);
   assert.throws(() =>
     checkedProfiles({ ...value, combinations: [...combinations, combinations[0]] }, query),
   );
@@ -62,6 +62,8 @@ test("the public projection can validate 24 months of every registered stream an
     ["palamedes", "events", "cli.invocation"],
     ["ferriki", "events", "language.use"],
     ["ferriki", "events", "resource.download"],
+    ["ferrolex", "events", "cli.invocation"],
+    ["ferrolex", "events", "resource.download"],
   ];
   const series = scopes.flatMap(([tool_id, stream, metric]) =>
     ["local", "ci"].flatMap((mode) =>
@@ -75,7 +77,7 @@ test("the public projection can validate 24 months of every registered stream an
       })),
     ),
   );
-  assert.equal(checkedPublicUsage({ ...fixture, series }).series.length, 336);
+  assert.equal(checkedPublicUsage({ ...fixture, series }).series.length, 432);
 });
 
 test("Ardo has the same independent history, publication, and profile permission routes", async () => {

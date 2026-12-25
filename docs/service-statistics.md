@@ -20,7 +20,7 @@ and aggregate counts. Each `200` or `304` for a stale snapshot increments
 `stale_count` within its HTTP total. This subset must not be added to the total.
 Older deployments counted only totals, so zero recorded stale responses before
 rollout does not establish historical freshness. Eligible
-catalog tool requests (`ardo`, `dalo`, `palamedes`, and future catalog tools)
+catalog tool requests (`ardo`, `dalo`, `ferrolex`, `palamedes`, and future catalog tools)
 also increment separate per-tool counters keyed by tool ID, server UTC day, and
 the running stable version. Rust and Node send `<Product>/<version>` (using the
 tool's canonical product token, e.g., `Palamedes/2.1.1`, `Dalo/1.4.2`,
@@ -244,7 +244,7 @@ current switch to support collection. Editing these files performs no deployment
 uses existing WorkOS session and same-origin checks. `from` is inclusive,
 `until` exclusive, with at most 90 days per query; query 24-month history in
 bounded windows. Tools are `all` or any tool registered in `src/catalog.ts`
-(`ardo`, `dalo`, `palamedes`). Other parameters, including client/CI/project
+(`ardo`, `dalo`, `ferrolex`, `palamedes`). Other parameters, including client/CI/project
 filters, are rejected. Results contain `schema_version`, `period`, `scope`,
 `coverage`, and aggregate `rows` with decimal-string counts, plus generalized
 `versions` (`{ tool_id, version, count }`), `platforms` (`{ platform, count }`),

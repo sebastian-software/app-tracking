@@ -28,6 +28,13 @@ export const catalog: readonly Distribution[] = [
     channel: "stable" as const,
     source: { repository: "dalo", tagPrefix: "dalo-v" },
   })),
+  {
+    tool: "ferrolex",
+    product: canonicalProduct("ferrolex"),
+    distribution: "github",
+    channel: "stable",
+    source: { repository: "ferrolex", tagPrefix: "ferrolex-v" },
+  },
   ...["github", "npm"].map((distribution) => ({
     tool: "palamedes",
     product: canonicalProduct("palamedes"),

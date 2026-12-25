@@ -478,7 +478,7 @@ export async function historyFailureIntegration(admin: string, runtime: string, 
       await sql(
         `SELECT count(*) FROM app_tracking.history_periods_v1 WHERE month=${q(month)} AND state<>'incomplete'`,
       ),
-      "13",
+      "17",
     );
     // Without public history, no public page or candidate is computed.
     assert.equal(await sql("SELECT count(*) FROM app_tracking.public_periods_v1"), "0");
@@ -503,7 +503,7 @@ export async function historyFailureIntegration(admin: string, runtime: string, 
     assert.equal(await page(), "t");
     assert.equal(await sql("SELECT count(*) FROM app_tracking.public_periods_v1"), "1");
     await runHistoryMaintenance(admin);
-    assert.equal(await sql("SELECT count(*) FROM app_tracking.public_periods_v1"), "14");
+    assert.equal(await sql("SELECT count(*) FROM app_tracking.public_periods_v1"), "18");
     // After source expiry, a saved period is never recomputed, so its failures are dropped.
     const expiredMonth = await sql(
       "SELECT (date_trunc('month',CURRENT_DATE)-interval '4 months')::date",
