@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.0](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.14.0...app-tracking-v0.15.0) (2026-12-25)
+
+
+### Features
+
+* register Ferrolex versions and opt-in usage ([#308](https://github.com/sebastian-software/app-tracking/issues/308)) ([f1472ea](https://github.com/sebastian-software/app-tracking/commit/f1472ea07832e30c611473ac12dd390f9994bcb3))
+
 ## [0.14.0](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.13.1...app-tracking-v0.14.0) (2026-12-19)
 
 
