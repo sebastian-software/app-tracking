@@ -354,7 +354,7 @@ The version service counts existing functional requests by reviewed route and
 response category. These route counts need no extra device access. Service
 statistics are on by default and independent of detailed usage consent. With
 them allowed, a check from a stable release of a catalog tool (`ardo`, `dalo`,
-`palamedes`, and future catalog tools) also reads the OS version and sends the
+`ferrolex`, `palamedes`, and future catalog tools) also reads the OS version and sends the
 running version, OS and OS version, a CI flag, and, when an npm launcher
 supplies it, the Node.js major in the User-Agent. When the host passes a Git origin to
 `check_with_repository_origin`, the check also sends a tool-scoped SHA-256

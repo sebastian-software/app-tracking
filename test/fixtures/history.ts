@@ -10,8 +10,10 @@ export function historyFixture(query: HistoryQuery): HistoryResult {
       ? query.stream === "legacy"
         ? ["dalo", "palamedes"]
         : query.metric === "cli.invocation"
-          ? ["ardo", "dalo", "palamedes"]
-          : ["ferriki"]
+          ? ["ardo", "dalo", "palamedes", "ferrolex"]
+          : query.metric === "resource.download"
+            ? ["ferriki", "ferrolex"]
+            : ["ferriki"]
       : [query.tool];
   const date = new Date(query.from + "T00:00:00Z");
   let index = 0;

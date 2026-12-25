@@ -280,6 +280,14 @@ It leaves migration 0008 and its data intact. During that rollback, unified
 clients retain bounded pending batches and back off; legacy clients continue
 using their original endpoints. Redeploy main to restore generic event delivery.
 
+A migration that registers a tool, such as `0014-ardo.sql` or `0028-ferrolex.sql`,
+stays in place too. Older bundles don't know the new tool and refuse aggregates
+that contain it. If you restore such a bundle, reports for all tools answer `503`,
+and `/v1/public/usage` does too as soon as the hourly maintenance has added the
+tool's months. The same reports can fail for the moment between the migration and
+the new bundle in a normal deployment. Version checks, event ingestion, and
+reports for a single older tool keep working. Redeploy main to restore the rest.
+
 ## Published unified-client verification
 
 Deploy migration 0008 and the generic event routes before publishing/adopting

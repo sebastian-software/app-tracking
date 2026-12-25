@@ -2361,6 +2361,19 @@ test("the shipped Ardo catalog gates and validates the shared invocation scenari
   assert.equal(await c.record(scenarios.metric, { command: "build" }), "suppressed");
 });
 
+test("the shipped Ferrolex catalog gates and validates the shared event scenarios", async () => {
+  const scenarios = require("../../../contracts/ferrolex-events.json");
+  const c = await client({ tool: scenarios.tool, version: scenarios.version });
+  const record = ({ metric, dimensions }) => c.record(metric, dimensions);
+  for (const event of scenarios.accepted) assert.equal(await record(event), "suppressed");
+  assert.deepEqual(await c.preview(), { open: [], batches: [] });
+  await c.setOptIn(true);
+  for (const event of scenarios.accepted) assert.equal(await record(event), "counted");
+  for (const event of scenarios.rejected)
+    await assert.rejects(record(event), { code: "Configuration" }, JSON.stringify(event));
+  assert.equal((await c.preview()).open.length, scenarios.accepted.length);
+});
+
 const updateContract = require("../../../contracts/update-client.json");
 const settingsContract = require("../../../contracts/cli-settings.json");
 function updateOptions(origin, cacheRoot, extra = {}) {

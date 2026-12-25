@@ -57,10 +57,13 @@ export function eventFixture(query: EventQuery): EventResult {
               dimension: query.metric === "cli.invocation" ? "command" : "kind",
               value:
                 query.metric === "cli.invocation"
-                  ? tool === "ardo"
-                    ? "build"
-                    : "extract"
-                  : "grammar",
+                  ? (new Map([
+                      ["ardo", "build"],
+                      ["ferrolex", "check"],
+                    ]).get(tool) ?? "extract")
+                  : tool === "ferrolex"
+                    ? "dictionary"
+                    : "grammar",
               count,
             },
           ],

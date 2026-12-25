@@ -61,7 +61,7 @@ withdrawal, then shows deletion as unverified if it was not acknowledged.
 A separate [service-statistics path](docs/service-statistics.md) can count
 functional version requests by day, tool, distribution/channel, and response
 category without usage consent. Eligible catalog tool clients (`ardo`, `dalo`,
-`palamedes`, and future catalog tools) can also supply their running stable
+`ferrolex`, `palamedes`, and future catalog tools) can also supply their running stable
 version, operating system, CI flag, and Node.js major when available for
 separate per-tool daily counts.
 Clients with explicit permission can also supply one tool-scoped repository–device hash
@@ -94,9 +94,9 @@ payloads and state:
   embedded timestamp. See the [event-batch contract](docs/event-batches.md).
 
 The [current event catalog](contracts/event-catalog.json) defines CLI invocation
-counts for Ardo, Dalo, and Palamedes, verified resource-download counts by kind for
-Ferriki, and Ferriki language-use counts by language and explicit/dependency
-source. All shipped definitions use `opt_in`, full system context, and optional
+counts for Ardo, Dalo, Ferrolex, and Palamedes, verified resource-download counts
+by kind for Ferriki and by kind and language for Ferrolex, and Ferriki
+language-use counts by language and explicit/dependency source. All shipped definitions use `opt_in`, full system context, and optional
 project context. Full system context includes OS family and normalized version,
 executable architecture, and CPU family; Linux also separates distribution,
 distribution version, and kernel version. Raw hardware model strings are not

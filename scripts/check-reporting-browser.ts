@@ -284,6 +284,7 @@ try {
   assert.equal(await page.locator("#service-total").innerText(), "");
   assert.equal(await page.locator("#mode-filter").isVisible(), false);
   assert.equal(await page.locator("#detail-report").isVisible(), false);
+  assert.equal(await page.locator("#ferrolex-option").getAttribute("disabled"), null);
   await page.getByLabel("Tool", { exact: true }).selectOption("palamedes");
   await page.getByRole("button", { name: "Apply filters" }).click();
   await page.getByText("42 requests", { exact: true }).waitFor();
@@ -330,6 +331,7 @@ try {
   await page.getByLabel("Report", { exact: true }).selectOption("legacy");
   assert.equal(await page.locator("#tool").inputValue(), "all");
   assert.notEqual(await page.locator("#ardo-option").getAttribute("disabled"), null);
+  assert.notEqual(await page.locator("#ferrolex-option").getAttribute("disabled"), null);
   await page.getByLabel("Report", { exact: true }).selectOption("events");
   await page.getByLabel("Metric", { exact: true }).selectOption("language.use");
   await page.getByText("source: dependency", { exact: false }).waitFor();

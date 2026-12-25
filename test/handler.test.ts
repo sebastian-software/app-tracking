@@ -79,6 +79,15 @@ test("all installation routes use the same GitHub release metadata", async () =>
       release_url: "https://github.com/sebastian-software/ardo/releases/tag/ardo-v6.0.0",
     });
   }
+  const ferrolex = await handle(request("/v1/versions/ferrolex/github/stable"));
+  assert.equal(ferrolex.status, 200);
+  assert.deepEqual(await ferrolex.json(), {
+    ...versionFixture(),
+    distribution: "github",
+    tool_id: "ferrolex",
+    latest_version: "0.5.0",
+    release_url: "https://github.com/sebastian-software/ferrolex/releases/tag/ferrolex-v0.5.0",
+  });
   assert.deepEqual(calls, ["https://metrics.sebastian-software.com/v1/metrics.json"]);
 });
 
@@ -98,6 +107,7 @@ test("invalid requests and unsupported mappings never perform an upstream lookup
     ["/v1/versions/__proto__/npm/stable", 404, "not_found"],
     ["/v1/versions/ardo/standalone/stable", 404, "unsupported_distribution"],
     ["/v1/versions/dalo/homebrew/stable", 404, "unsupported_distribution"],
+    ["/v1/versions/ferrolex/npm/stable", 404, "unsupported_distribution"],
     ["/v1/versions/palamedes/standalone/stable", 404, "unsupported_distribution"],
     ["/v1/versions/palamedes/crates/stable", 404, "unsupported_distribution"],
     ["/v1/versions/dalo/npm/beta", 404, "unsupported_channel"],
@@ -576,6 +586,7 @@ test("multiple catalog routes coalesce concurrent cold and stale refreshes into 
     "/v1/versions/dalo/github/stable",
     "/v1/versions/dalo/npm/stable",
     "/v1/versions/dalo/standalone/stable",
+    "/v1/versions/ferrolex/github/stable",
     "/v1/versions/palamedes/github/stable",
     "/v1/versions/palamedes/npm/stable",
   ];

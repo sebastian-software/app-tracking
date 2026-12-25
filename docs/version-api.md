@@ -24,6 +24,7 @@ app-tracking makes no separate GitHub, npm, Homebrew, or crates.io lookup.
 | ----------- | ---------------------- | -------- | -------------------------- |
 | `ardo`      | `github`               | `stable` | `github.ardo.release`      |
 | `dalo`      | `github`               | `stable` | `github.dalo.release`      |
+| `ferrolex`  | `github`               | `stable` | `github.ferrolex.release`  |
 | `palamedes` | `github`               | `stable` | `github.palamedes.release` |
 
 The Ardo `npm` route, Dalo `npm` and `standalone` routes, and Palamedes `npm` route are

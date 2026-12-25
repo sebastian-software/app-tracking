@@ -25,6 +25,15 @@ and profile-linking permissions remain independent and disabled by default.
 Registration prepares the service and SDKs; the CLI integration belongs in the
 [Ardo repository](https://github.com/sebastian-software/ardo).
 
+Ferrolex is registered as `ferrolex` and reports two opt-in metrics:
+
+- `cli.invocation` with `command=analyze|check|compile|dictionary|explain|inspect|suggest|validate|other`.
+- `resource.download` with `kind=dictionary` and the lowercase catalog locale as `language`, such as
+  `de_de`. Use `other` for a dictionary that is not in the shipped list.
+
+Never send checked words, suggestions, or paths. Like Ardo, Ferrolex uses the generic event
+stream only and keeps the additional permissions independent.
+
 ```rust
 use app_tracking::client::{Client, BACKGROUND_WORKER_ARGUMENT};
 use std::collections::BTreeMap;

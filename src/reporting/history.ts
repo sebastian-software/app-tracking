@@ -9,7 +9,7 @@ export const PUBLIC_USAGE_CACHE_SECONDS = 300;
 export interface HistoryQuery {
   from: string;
   until: string;
-  tool: "all" | "ardo" | "dalo" | "palamedes" | "ferriki";
+  tool: "all" | "ardo" | "dalo" | "palamedes" | "ferriki" | "ferrolex";
   stream: "legacy" | "events";
   metric: (typeof eventMetrics)[number];
   mode: "local" | "ci";
@@ -82,11 +82,12 @@ export function historyQuery(url: URL): HistoryQuery {
     !until.endsWith("-01") ||
     months < 1 ||
     months > 24 ||
-    !["all", "ardo", "dalo", "palamedes", "ferriki"].includes(tool) ||
+    !["all", "ardo", "dalo", "palamedes", "ferriki", "ferrolex"].includes(tool) ||
     !["legacy", "events"].includes(stream) ||
     !["local", "ci"].includes(mode) ||
     !eventMetrics.some((m) => m === metric) ||
-    (stream === "legacy" && (["ardo", "ferriki"].includes(tool) || metric !== "cli.invocation"))
+    (stream === "legacy" &&
+      (["ardo", "ferriki", "ferrolex"].includes(tool) || metric !== "cli.invocation"))
   )
     throw new Error("invalid_request");
   return { from, until, tool, stream, metric, mode } as HistoryQuery;
@@ -117,7 +118,7 @@ const array = (input: unknown, max: number) => {
 };
 const tool = (input: unknown) => {
   const value = text(input, 32);
-  if (!["ardo", "dalo", "palamedes", "ferriki"].includes(value))
+  if (!["ardo", "dalo", "palamedes", "ferriki", "ferrolex"].includes(value))
     throw new Error("Invalid history tool");
   return value;
 };
@@ -240,8 +241,8 @@ export function checkedPublicUsage(input: unknown): PublicUsageResult {
     window: "complete_utc_months",
     count_rounding: 10,
     snapshot_at: timestamp(value.snapshot_at),
-    // Seven registered stream/metric pairs, two contexts, 24 retained months.
-    series: array(value.series, 336).map((input) => {
+    // Nine registered stream/metric pairs, two contexts, 24 retained months.
+    series: array(value.series, 432).map((input) => {
       const row = object(input),
         start = month(row.month),
         tool_id = tool(row.tool_id),

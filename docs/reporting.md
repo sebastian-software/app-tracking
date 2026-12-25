@@ -58,7 +58,7 @@ Select **Generic events** in the same private view, or query
 `/v1/admin/events?from=2026-10-01&until=2026-10-28&tool=ferriki&mode=local&metric=language.use`.
 The same WorkOS permission, private cache policy, 1–90-date range, and separate
 aggregate-only database login apply. Besides `all`, `dalo`, and `palamedes`,
-this endpoint also accepts `ardo` and `ferriki` as tools. It never adds generic events to legacy invocation counts.
+this endpoint also accepts `ardo`, `ferriki`, and `ferrolex` as tools. It never adds generic events to legacy invocation counts.
 
 Choose exactly one registered metric: `cli.invocation`, `resource.download`, or
 `language.use`. Counts are respectively reported invocations, completed verified
