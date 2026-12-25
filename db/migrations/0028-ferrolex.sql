@@ -10,12 +10,7 @@ ALTER TABLE app_tracking.public_periods_v1 DROP CONSTRAINT public_periods_v1_too
 ALTER TABLE app_tracking.public_periods_v1 ADD CONSTRAINT public_periods_v1_tool_id_check
   CHECK(tool_id IN ('ardo','dalo','palamedes','ferriki','ferrolex'));
 
-ALTER TABLE app_tracking.service_requests_v1 DROP CONSTRAINT service_requests_v1_check;
-ALTER TABLE app_tracking.service_requests_v1 ADD CONSTRAINT service_requests_v1_check
-  CHECK((tool_id='dalo' AND distribution IN ('github','npm','standalone'))
-    OR (tool_id IN ('ardo','palamedes') AND distribution IN ('github','npm'))
-    OR (tool_id='ferrolex' AND distribution='github'));
-
+-- The locks follow the order in count_tool_service_request_v1: breakdowns first, routes last.
 ALTER TABLE app_tracking.tool_version_requests_v1 DROP CONSTRAINT tool_version_requests_v1_tool_id_check;
 ALTER TABLE app_tracking.tool_version_requests_v1 ADD CONSTRAINT tool_version_requests_v1_tool_id_check
   CHECK(tool_id IN ('ardo','dalo','palamedes','ferrolex'));
@@ -31,6 +26,12 @@ ALTER TABLE app_tracking.tool_context_requests_v1 ADD CONSTRAINT tool_context_re
 ALTER TABLE app_tracking.tool_repository_devices_v1 DROP CONSTRAINT tool_repository_devices_v1_tool_id_check;
 ALTER TABLE app_tracking.tool_repository_devices_v1 ADD CONSTRAINT tool_repository_devices_v1_tool_id_check
   CHECK(tool_id IN ('ardo','dalo','palamedes','ferrolex'));
+
+ALTER TABLE app_tracking.service_requests_v1 DROP CONSTRAINT service_requests_v1_check;
+ALTER TABLE app_tracking.service_requests_v1 ADD CONSTRAINT service_requests_v1_check
+  CHECK((tool_id='dalo' AND distribution IN ('github','npm','standalone'))
+    OR (tool_id IN ('ardo','palamedes') AND distribution IN ('github','npm'))
+    OR (tool_id='ferrolex' AND distribution='github'));
 
 -- The generic metrics that each tool reports. Ferrolex is the first tool that reports
 -- both invocations and downloads, so the tool alone no longer decides the metric.

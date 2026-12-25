@@ -474,7 +474,7 @@ and [Node policy](../packages/node-client/README.md#integrate-a-tool).
 
 A basic check needs only the update client.
 Both examples opt out of service statistics while keeping functional checks.
-For every catalog tool (`ardo`, `dalo`, `palamedes`, and future catalog tools),
+For every catalog tool (`ardo`, `dalo`, `ferrolex`, `palamedes`, and future catalog tools),
 service statistics are on by default and let both clients include the running
 stable version, OS and OS version, CI flag, and Node.js major when available in
 the User-Agent. Both examples turn them off and use the generic User-Agent. The host decides whether a check

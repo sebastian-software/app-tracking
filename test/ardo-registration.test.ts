@@ -34,6 +34,52 @@ test("Ardo reporting accepts generic invocations and version requests, but no le
   );
 });
 
+test("Ferrolex reporting accepts invocations and downloads, but no legacy stream", () => {
+  const eventURL = new URL(
+    "https://example.test/?from=2026-10-01&until=2026-10-02&tool=ferrolex&metric=cli.invocation",
+  );
+  const historyURL = new URL(
+    "https://example.test/?from=2026-01-01&until=2026-10-01&tool=ferrolex&stream=events",
+  );
+  for (const [metric, value] of [
+    ["cli.invocation", "check"],
+    ["resource.download", "dictionary"],
+  ] as const) {
+    eventURL.searchParams.set("metric", metric);
+    const query = eventQuery(eventURL);
+    const events = checkedEvents(eventFixture(query), query);
+    assert.equal(events.dimensions[0]!.value, value);
+    assert.equal(events.versions[0]!.tool_id, "ferrolex");
+    historyURL.searchParams.set("metric", metric);
+    const history = historyQuery(historyURL);
+    const months = checkedHistory(historyFixture(history), history).months;
+    assert.equal(months.length, 9);
+    assert.ok(months.every((row) => row.tool_id === "ferrolex"));
+  }
+  historyURL.searchParams.set("metric", "cli.invocation");
+  historyURL.searchParams.set("stream", "legacy");
+  assert.throws(() => historyQuery(historyURL));
+  assert.equal(
+    serviceQuery(new URL("https://example.test/?from=2026-10-01&until=2026-10-02&tool=ferrolex"))
+      .tool,
+    "ferrolex",
+  );
+});
+
+test("a history of all tools has room for 24 months of every tool with invocations", () => {
+  const query = historyQuery(
+    new URL(
+      "https://example.test/?from=2024-10-01&until=2026-10-01&tool=all&stream=events&metric=cli.invocation",
+    ),
+  );
+  const { months } = checkedHistory(historyFixture(query), query);
+  assert.equal(months.length, 4 * 24);
+  assert.deepEqual(
+    new Set(months.map((row) => row.tool_id)),
+    new Set(["ardo", "dalo", "ferrolex", "palamedes"]),
+  );
+});
+
 test("profile reports accommodate all combinations of the five registered tools", () => {
   const query = { from: "2026-10-01", until: "2026-10-02" };
   const tools = ["ardo", "dalo", "ferriki", "ferrolex", "palamedes"];
@@ -80,74 +126,76 @@ test("the public projection can validate 24 months of every registered stream an
   assert.equal(checkedPublicUsage({ ...fixture, series }).series.length, 432);
 });
 
-test("Ardo has the same independent history, publication, and profile permission routes", async () => {
-  const id = "a".repeat(64),
-    token = "b".repeat(64),
-    profile = "c".repeat(64),
-    at = Date.now();
-  const request = (path: string, revision: string, extra = {}) =>
-    new Request(`https://example.test/v1/${path}/events/${id}`, {
-      method: "PUT",
-      headers: {
-        "App-Tracking-Tool": "ardo",
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        schema_version: 1,
-        revision,
-        enabled: true,
-        changed_at: at,
-        ...extra,
-      }),
-    });
-  let calls = 0;
-  const storage = {
-    async setHistoryPermission(
-      tool: string,
-      stream: string,
-      received: string,
-      _hash: string,
-      enabled: boolean,
-      changed_at: number,
-    ) {
-      calls++;
-      assert.equal(tool, "ardo");
-      assert.equal(stream, "events");
-      assert.equal(received, id);
-      return { result: { status: "updated", enabled, changed_at } };
-    },
-  };
-  for (const kind of ["history", "public"] as const) {
-    const revision = kind === "history" ? "monthly-history-v1" : "public-usage-v1";
-    const response = await createHistoryPermissionHandler(
-      storage,
-      true,
-      kind,
-    )(request(`${kind}-permissions`, revision));
-    assert.equal(response.status, 200);
-  }
-  assert.equal(calls, 2);
-  const handler = createProfileHandler({
-    async setProfileLink(tool, _id, _hash, enabled, changed_at, profile_id) {
-      calls++;
-      assert.equal(tool, "ardo");
-      return { result: { status: "updated", enabled, changed_at, profile_id } };
-    },
-    async resetProfile() {
-      throw new Error("Must not reset a shared profile");
-    },
-  });
-  assert.equal(
-    (
-      await handler(
-        request("profile-links", "profile-linking-v1", {
-          profile_id: profile,
-          profile_token: token,
+for (const tool of ["ardo", "ferrolex"])
+  test(`${tool} has the same independent history, publication, and profile permission routes`, async () => {
+    const id = "a".repeat(64),
+      token = "b".repeat(64),
+      profile = "c".repeat(64),
+      at = Date.now();
+    const request = (path: string, revision: string, extra = {}, target = `events/${id}`) =>
+      new Request(`https://example.test/v1/${path}/${target}`, {
+        method: "PUT",
+        headers: {
+          "App-Tracking-Tool": tool,
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          schema_version: 1,
+          revision,
+          enabled: true,
+          changed_at: at,
+          ...extra,
         }),
-      )
-    ).status,
-    200,
-  );
-  assert.equal(calls, 3);
-});
+      });
+    let calls = 0;
+    const storage = {
+      async setHistoryPermission(
+        receivedTool: string,
+        stream: string,
+        received: string,
+        _hash: string,
+        enabled: boolean,
+        changed_at: number,
+      ) {
+        calls++;
+        assert.equal(receivedTool, tool);
+        assert.equal(stream, "events");
+        assert.equal(received, id);
+        return { result: { status: "updated", enabled, changed_at } };
+      },
+    };
+    for (const kind of ["history", "public"] as const) {
+      const revision = kind === "history" ? "monthly-history-v1" : "public-usage-v1";
+      const handler = createHistoryPermissionHandler(storage, true, kind);
+      const response = await handler(request(`${kind}-permissions`, revision));
+      assert.equal(response.status, 200);
+      const legacy = await handler(
+        request(`${kind}-permissions`, revision, {}, "legacy/01900000-0000-7000-8000-000000000000"),
+      );
+      assert.equal(legacy.status, 400);
+    }
+    assert.equal(calls, 2);
+    const handler = createProfileHandler({
+      async setProfileLink(receivedTool, _id, _hash, enabled, changed_at, profile_id) {
+        calls++;
+        assert.equal(receivedTool, tool);
+        return { result: { status: "updated", enabled, changed_at, profile_id } };
+      },
+      async resetProfile() {
+        throw new Error("Must not reset a shared profile");
+      },
+    });
+    assert.equal(
+      (
+        await handler(
+          request("profile-links", "profile-linking-v1", {
+            profile_id: profile,
+            profile_token: token,
+          }),
+        )
+      ).status,
+      200,
+    );
+    assert.equal(calls, 3);
+  });

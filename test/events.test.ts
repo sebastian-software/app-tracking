@@ -210,7 +210,21 @@ test("Ferrolex accepts only its finite opt-in invocation and download dimensions
   });
   assert.equal(eventBatch(batch(fixture.accepted)).rows.length, fixture.accepted.length);
   for (const event of fixture.rejected) assert.throws(() => eventBatch(batch([event])));
-  assert.throws(() => eventBatch({ ...batch(fixture.accepted), collection: "opt_out" }));
+  // Without consent, no Ferrolex metric is accepted, not even in a well-formed opt-out batch.
+  const { installation_id: _, consented_at: __, ...anonymous } = batch(fixture.accepted);
+  for (const { project_id: ___, project_id_version: ____, system: _____, ...row } of anonymous.rows)
+    assert.throws(
+      () =>
+        eventBatch({
+          ...anonymous,
+          collection: "opt_out",
+          rows: [{ ...row, collection: "opt_out" }],
+        }),
+      { code: "invalid_request" },
+    );
+  const { tools } = JSON.parse(await readFile("contracts/event-catalog.json", "utf8"));
+  for (const definition of Object.values<{ collection: string }>(tools.ferrolex))
+    assert.equal(definition.collection, "opt_in");
 });
 
 test("Ardo accepts only its finite opt-in invocation dimensions", async () => {

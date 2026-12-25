@@ -52,6 +52,10 @@ export async function ferrolexIntegration(admin: string) {
     `SELECT app_tracking.admin_events_v1(CURRENT_DATE,CURRENT_DATE+1,'ferrolex','local',${q(metric)});`;
   const service = (distribution: string, pair: string) =>
     `SELECT app_tracking.count_tool_service_request_v1('ferrolex',${q(distribution)},'stable',200,'0.6.0','macos/26.1',false,NULL,${q(pair)});`;
+  const refused = (call: string) =>
+    `DO $$ BEGIN PERFORM ${call};
+      RAISE EXCEPTION 'unregistered metric was finalized';
+      EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'invalid_history_scope' THEN RAISE; END IF; END $$;`;
   const statements = [
     "BEGIN;",
     `SET LOCAL ROLE "${owner}";`,
@@ -82,10 +86,13 @@ export async function ferrolexIntegration(admin: string) {
     "SELECT app_tracking.admin_service_requests_v1(CURRENT_DATE,CURRENT_DATE+1,'ferrolex');",
     `SELECT app_tracking.delete_events_v1('ferrolex',${q(id)},${q(tokenHash)});`,
     "SELECT jsonb_build_object('rows',count(*)) FROM app_tracking.reporting_events_v1 WHERE tool_id='ferrolex';",
-    "SAVEPOINT unregistered_metric;",
-    `DO $$ BEGIN PERFORM app_tracking.finalize_history_v1(${month},'ferrolex','events','language.use','local');
-      RAISE EXCEPTION 'unregistered metric was finalized';
-      EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'invalid_history_scope' THEN RAISE; END IF; END $$;`,
+    // finalize_history_v1 stops at the private check, so the public one needs its own call.
+    refused(
+      `app_tracking.finalize_history_v1(${month},'ferrolex','events','language.use','local')`,
+    ),
+    refused(
+      `app_tracking.finalize_public_history_v1(${month},'ferrolex','events','language.use','local')`,
+    ),
     "ROLLBACK;",
   ];
   const output = (await psql(admin, statements.join("\n")))
@@ -128,6 +135,13 @@ export async function ferrolexIntegration(admin: string) {
   const requests = next();
   assert.equal(requests.scope.tool, "ferrolex");
   assert.deepEqual(requests.versions, [{ tool_id: "ferrolex", version: "0.6.0", count: "1" }]);
+  // The breakdowns swallow their own errors, so a table that refuses the tool only shows here.
+  assert.deepEqual(requests.platforms, [{ platform: "macos/26.1", count: "1" }]);
+  assert.deepEqual(requests.context, [{ context: "ci/no", count: "1" }]);
+  assert.deepEqual(
+    requests.rows.map((row: Record<string, string>) => [row.tool_id, row.distribution, row.count]),
+    [["ferrolex", "github", "1"]],
+  );
   assert.deepEqual(requests.repository_devices, [{ tool_id: "ferrolex", count: "1" }]);
   assert.equal(next().status, "deleted");
   assert.deepEqual(next(), { rows: 0 });
