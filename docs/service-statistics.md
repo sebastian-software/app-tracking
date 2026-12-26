@@ -221,8 +221,8 @@ subtransaction isolation, fast-path pair lookups, and tighter version bounds for
 opt-out baseline event quota is exhausted so legitimate clients are not errored
 with `count_limit`.
 
-1. Publish the [English](https://sebastian-software.com/privacy#tool-version-statistics)
-   and [German](https://sebastian-software.de/privacy#tool-version-statistics)
+1. Publish the [English](https://app-tracking.sebastian-software.com/privacy#tool-version-statistics)
+   and [German](https://app-tracking.sebastian-software.de/privacy#tool-version-statistics)
    disclosures and confirm that both live pages show the version statistics section.
 2. Set `APP_TRACKING_SERVICE_METRICS_ENABLED=1` and run the normal main
    deployment. Confirm that its runtime configuration step reports

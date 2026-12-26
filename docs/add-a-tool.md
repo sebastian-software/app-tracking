@@ -51,11 +51,24 @@ registered Ardo, is a complete worked example.
 ## 3. Privacy notice and disclosure
 
 - The hosted disclosure (`hosted_reporting_notice` / `HOSTED_REPORTING_NOTICE`)
-  links to the Sebastian Software privacy notice. Confirm that the published
-  notice covers the new tool and its metrics before the tool asks anyone for
-  permission.
-- The host supplies a short purpose for its own prompts, for example
-  "Help prioritize Example Tool commands and platform support."
+  links to the [shared privacy notice](https://app-tracking.sebastian-software.com/privacy)
+  of all our tools. It covers what works in the same way everywhere: consent, usage
+  reports, update checks, providers, retention, deletion, and rights.
+- The tool publishes its own short notice at `/privacy/` on its website, and the shared
+  notice links to it. [ferrolex.dev/privacy](https://ferrolex.dev/privacy/) is a template
+  for tools with online services, and [ferriki.dev/privacy](https://ferriki.dev/privacy/)
+  for libraries. The notice says:
+  - who is responsible, with the contact address
+  - what the tool never sends
+  - which files it loads, from which server, and what the server learns
+  - what its usage reports count
+  - what it stores on the device
+  - who hosts the website, and what the website loads and stores
+  - which rights people have, with the right to object in its own paragraph
+- Both notices have to be online before the tool asks anyone for permission.
+- The host supplies a short purpose for its own prompts, with the address of the tool's
+  notice, for example "Help prioritize Example Tool commands and platform support. What
+  Example Tool sends: https://example.com/privacy/".
 
 ## 4. Integrate the client
 

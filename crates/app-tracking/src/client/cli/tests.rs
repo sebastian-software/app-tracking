@@ -480,7 +480,7 @@ fn execute_telemetry_manages_full_lifecycle_and_scopes() {
     assert!(err.to_string().contains("dalo telemetry enable --accept"));
     assert!(
         err.to_string()
-            .contains("https://sebastian-software.com/privacy")
+            .contains("https://app-tracking.sebastian-software.com/privacy")
     );
 
     // Enable with --accept grants usage reporting.
@@ -583,7 +583,7 @@ fn execute_telemetry_manages_full_lifecycle_and_scopes() {
     // Reminder message embeds command_name and privacy disclosure.
     let reminder = hosted_reporting_reminder_message(&config.purpose, &config.command_name);
     assert!(reminder.contains("dalo telemetry status"));
-    assert!(reminder.contains("https://sebastian-software.com/privacy"));
+    assert!(reminder.contains("https://app-tracking.sebastian-software.com/privacy"));
 }
 
 fn telemetry_contract() -> serde_json::Value {

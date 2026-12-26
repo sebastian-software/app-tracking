@@ -35,6 +35,6 @@ before reporting.
 
 For questions about personal data processed by the hosted service, or to
 exercise your data rights, use the contact in the
-[privacy policy](https://sebastian-software.com/privacy#tool-usage-reports).
+[privacy policy](https://app-tracking.sebastian-software.com/privacy).
 The [consent disclosure](docs/telemetry-consent.md#disclosure-supplied-before-opt-in)
 names the same operator and privacy contact.

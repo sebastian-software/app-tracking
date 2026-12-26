@@ -17,10 +17,12 @@ Use the overview or the section matching the reader's question:
 - Retention and processing: <https://app-tracking.sebastian-software.com/#privacy>
 - Further information: <https://app-tracking.sebastian-software.com/#questions>
 
-Use the matching `.de` host for German; section IDs are the same. Both versions
-link to the official Software privacy policy's tool-reporting section:
-[English](https://sebastian-software.com/privacy#tool-usage-reports) and
-[German](https://sebastian-software.de/privacy#tool-usage-reports).
+Use the matching `.de` host for German; section IDs are the same. The website also has
+the privacy notice for all our tools:
+[English](https://app-tracking.sebastian-software.com/privacy) and
+[German](https://app-tracking.sebastian-software.de/privacy). The clients link to it.
+The policy of the company website only covers that website. It keeps the old anchors, because
+earlier releases of the clients link to them.
 
 Keep each tool's controls and released consent/privacy notice beside its own
 opt-in flow. Linking to this overview alone does not complete that flow or
