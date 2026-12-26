@@ -203,7 +203,10 @@ mod tests {
         );
         assert!(!root.exists());
         assert!(!client.flush_in_background().unwrap());
-        assert!(hosted_reporting_notice().contains("https://sebastian-software.com/privacy"));
+        assert!(
+            hosted_reporting_notice()
+                .contains("https://app-tracking.sebastian-software.com/privacy")
+        );
     }
 
     #[test]

@@ -3723,7 +3723,7 @@ test("Node OS-idiomatic paths, unified CI detection, service statistics policy, 
 
   const reminder = hostedReportingReminderMessage(cfg.purpose, cfg.commandName);
   assert.ok(reminder.includes("dalo telemetry status"));
-  assert.ok(reminder.includes("https://sebastian-software.com/privacy"));
+  assert.ok(reminder.includes("https://app-tracking.sebastian-software.com/privacy"));
 });
 
 const telemetryCommandContract = require("../../../contracts/telemetry-command.json");
