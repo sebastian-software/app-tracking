@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "app-tracking"
-version = "0.15.0"
+version = "0.15.1"
 dependencies = [
  "clap",
  "getrandom 0.4.4",

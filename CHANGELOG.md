@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.1](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.15.0...app-tracking-v0.15.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* link to the privacy notice on the app-tracking website ([f4eaf02](https://github.com/sebastian-software/app-tracking/commit/f4eaf022bc6c9843f68cfaa4b991b5187d31b610))
+
 ## [0.15.0](https://github.com/sebastian-software/app-tracking/compare/app-tracking-v0.14.0...app-tracking-v0.15.0) (2026-12-25)
 
 
